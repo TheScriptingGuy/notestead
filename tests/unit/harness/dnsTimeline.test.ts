@@ -283,7 +283,7 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		});
 
 		test('h2 is reported when half or more of the episodes are single-series, or when they are ip-only', () => {
-			const singleReport = buildReport([{ runner: 'r', stack: 's', events: '', caddy: '', probe: probe(...lines([timeout(0, sA), timeout(20_000, sA), timeout(40_000, sB)])) }]);
+			const singleReport = buildReport([{ runner: 'r', stack: 's', events: '', caddy: '', probe: probe(...lines([timeout(0, sA), { t: 10_000, s: sA, ms: 1 }, timeout(20_000, sA), { t: 30_000, s: sA, ms: 1 }, timeout(40_000, sB)])) }]);
 			expect(singleReport.runners.r.h2).toEqual({ reported: true, singleSeriesEpisodes: 3, ipOnlyEpisodes: 0 });
 
 			const ipOnly = buildReport([{ runner: 'r', stack: 's', events: '', caddy: '', probe: probe(...lines([timeout(0, sA), timeout(0, sB), { t: 0, s: sA4, ms: 1 }, { t: 0, s: sB4, ms: 1 }])) }]);
@@ -303,7 +303,7 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		const allNs = (at: number, len = 5000): S[] => [timeout(at, sA, len), timeout(at, sB, len)];
 
 		test('a lookup line overlapped by an all-ns episode is matched, by a single-series one partial, by none unmatched', () => {
-			const episodes = findEpisodes(parsed(...lines(allNs(2000), [timeout(30_000, sA)])));
+			const episodes = findEpisodes(parsed(...lines(allNs(2000), [{ t: 15_000, s: sA, ms: 1 }, timeout(30_000, sA)])));
 			const joined = joinCaddyLines([caddy(0), caddy(29_000), caddy(100_000)].join('\n'), episodes);
 			expect(joined.map(j => j.result)).toEqual(['matched', 'partial', 'unmatched']);
 			expect(joined[0]).toMatchObject({ start: T0, end: T0 + 10_000, durationMs: 10_000, method: 'POST', path: '/joplin-server/api/sessions', clientIp: '10.89.0.9', status: 502 });
