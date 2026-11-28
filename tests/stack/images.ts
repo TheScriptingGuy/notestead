@@ -5,6 +5,7 @@
 //             podman build; NOTESTEAD_WEB_ARTIFACT selects a real bundle, the default is fixture F3)
 //   headless  NOTESTEAD_HEADLESS_IMAGE, else packages/headless/Containerfile built from a clean copy of the repository
 //   device    NOTESTEAD_DEVICE_IMAGE, else tests/fixtures/m1-s5/device (the CLI "other device", a fixture)
+//   dnsWatch  NOTESTEAD_DNS_WATCH_IMAGE, else tests/fixtures/dns-2/dns-watch (the DNS-2 probe, a Go fixture, built from its Containerfile)
 //   server    the pinned joplin/server tag (upstream/joplin-version.json), never built
 // Built images are recorded so the stack's teardown removes them (unless NOTESTEAD_KEEP_IMAGE=1).
 import { spawnSync } from 'node:child_process';
@@ -21,6 +22,7 @@ export interface StackImages {
 	web: string;
 	headless: string;
 	device: string;
+	dnsWatch: string;
 	// images this process built (removed at teardown unless NOTESTEAD_KEEP_IMAGE=1)
 	built: string[];
 }
@@ -28,6 +30,7 @@ export interface StackImages {
 export const builtTags = {
 	web: 'localhost/notestead-web:stack-test',
 	headless: 'localhost/notestead-headless:stack-test',
+	dnsWatch: 'localhost/notestead-dns-watch:stack-test',
 };
 
 const logged = (logsDir: string, label: string, cmd: string, args: string[], timeoutMs: number): { code: number | null; output: string; log: string } => {
@@ -74,6 +77,15 @@ const buildDevice = (logsDir: string): string => {
 	return tag;
 };
 
+// The DNS-2 probe image (docs/test-plans/DNS-2.md D1): built from the fixture; shared by the compose stack and the contract helpers.
+export const buildDnsWatch = (logsDir: string): string => {
+	const dir = join(findRepoRoot(), 'tests', 'fixtures', 'dns-2', 'dns-watch');
+	const r = logged(logsDir, 'build-dns-watch', 'podman', ['build', '-f', join(dir, 'Containerfile'),
+		'--label', `${testLabel}=stack`, '--layer-label', `${testLabel}=stack`, '-t', builtTags.dnsWatch, dir], 30 * 60_000);
+	if (r.code !== 0) throw new Error(`the dns-watch image failed to build (log ${r.log}): ${r.output.slice(-2000)}`);
+	return builtTags.dnsWatch;
+};
+
 export const resolveImages = (work: string, logsDir: string): StackImages => {
 	const pin = readVersionPin();
 	const built: string[] = [];
@@ -86,7 +98,8 @@ export const resolveImages = (work: string, logsDir: string): StackImages => {
 	const web = pick(process.env.NOTESTEAD_WEB_IMAGE, () => buildWeb(work, logsDir));
 	const headless = pick(process.env.NOTESTEAD_HEADLESS_IMAGE, () => buildHeadless(work, logsDir));
 	const device = pick(process.env.NOTESTEAD_DEVICE_IMAGE, () => buildDevice(logsDir));
-	return { server: `${pin.server.image}:${pin.server.tag}`, web, headless, device, built };
+	const dnsWatch = pick(process.env.NOTESTEAD_DNS_WATCH_IMAGE, () => buildDnsWatch(logsDir));
+	return { server: `${pin.server.image}:${pin.server.tag}`, web, headless, device, dnsWatch, built };
 };
 
 export const removeBuiltImages = (images: StackImages | undefined): void => {

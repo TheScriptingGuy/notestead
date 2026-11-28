@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# DNS-2 test fixture (docs/test-plans/DNS-2.md D1): the dns-watch probe. Not product code and not published.
+# The Go minor is the one the shipped Caddy binary is built with (dns2-c0 checks it against `caddy build-info`).
+# golang:1.26-alpine, pinned by its multi-arch index digest (linux/amd64 and linux/arm64 both listed; resolved 2026-11-28).
+FROM docker.io/library/golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+WORKDIR /src
+COPY go.mod main.go ./
+RUN go vet ./... && CGO_ENABLED=0 go build -trimpath -o /dns-watch .
+
+FROM scratch
+COPY --from=build /dns-watch /dns-watch
+USER 65534
+ENTRYPOINT ["/dns-watch"]

@@ -44,7 +44,7 @@ describe('stack descriptors', () => {
 	test('newStack records its owner, and marks a `cli.ts up` stack persistent', () => {
 		const saved = process.env.JOPLIN_SERVER_URL;
 		delete process.env.JOPLIN_SERVER_URL;
-		const images = { server: 's', web: 'w', headless: 'h', device: 'd', built: [] };
+		const images = { server: 's', web: 'w', headless: 'h', device: 'd', dnsWatch: 'n', built: [] };
 		const plain = newStack({ name: 'unit', images, logsDir: '/nonexistent' });
 		const dev = newStack({ name: 'unit', images, logsDir: '/nonexistent', persistent: true });
 		try {
@@ -62,7 +62,7 @@ describe('stack descriptors', () => {
 	test('c4r3 newStack saves its descriptor before anything starts, so a concurrent sweep keeps a stack that is still starting', () => {
 		const saved = process.env.JOPLIN_SERVER_URL;
 		delete process.env.JOPLIN_SERVER_URL;
-		const images = { server: 's', web: 'w', headless: 'h', device: 'd', built: [] };
+		const images = { server: 's', web: 'w', headless: 'h', device: 'd', dnsWatch: 'n', built: [] };
 		const stack = newStack({ name: 'unit', images, logsDir: '/nonexistent' });
 		try {
 			const file = descriptorPath(stack.project);
