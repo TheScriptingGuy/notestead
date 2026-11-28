@@ -14,6 +14,8 @@ const minute = 60_000;
 
 const nameservers = (resolvConf: string): string[] => resolvConf.split('\n').map(l => /^\s*nameserver\s+(\S+)/.exec(l)?.[1]).filter((x): x is string => x !== undefined);
 
+const listOf = (resolvConf: string, key: string): string[] => resolvConf.split('\n').flatMap(l => (l.trim().split(/\s+/)[0] === key ? l.trim().split(/\s+/).slice(1) : []));
+
 describe('dns2-s1 the compose stack carries dns-watch', () => {
 	test('dns2-s1 dns-watch is healthy, sees web\'s nameservers and answers; its log and the events log are in the logs dir after down', async () => {
 		const saved = { web: process.env.NOTESTEAD_WEB_IMAGE, headless: process.env.NOTESTEAD_HEADLESS_IMAGE, device: process.env.NOTESTEAD_DEVICE_IMAGE };
@@ -33,7 +35,11 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 			const header = parseProbeLog(containerLogs(probe)).header;
 			const webResolv = podmanSync(['exec', containers.web, 'cat', '/etc/resolv.conf']).stdout;
 			expect(nameservers(webResolv)).toHaveLength(2);
-			expect(header?.nameservers).toEqual(nameservers(webResolv));
+			// RU-D2: podman gives two containers on the same networks their nameservers in either order, so the claim is set equality
+			// (the probe asks the same nameservers as web), plus the same search and options lists
+			expect([...(header?.nameservers ?? [])].sort()).toEqual([...nameservers(webResolv)].sort());
+			expect(header?.search).toEqual(listOf(webResolv, 'search'));
+			expect(header?.options).toEqual(listOf(webResolv, 'options'));
 
 			const log = await waitFor('20 answered samples per nameserver series', async () => {
 				const parsed = parseProbeLog(containerLogs(probe));
@@ -50,11 +56,21 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 			expect(files).toContain('podman-events.jsonl');
 			const rows = readFileSync(join(logsDir, 'podman-events.jsonl'), 'utf8').split('\n').filter(l => l !== '').map(l => JSON.parse(l) as { status?: string; name?: string; unparsed?: boolean });
 			expect(rows.filter(r => r.unparsed)).toEqual([]);
+			// RU-D3b: the stream is held until the probe's own died or remove arrived; no incomplete-tail marker
+			expect(rows.some(r => (r.status === 'died' || r.status === 'remove') && r.name === containers['dns-watch'])).toBe(true);
+			expect(rows.filter(r => 'tail' in r)).toEqual([]);
+			// RU-D2: web's own resolv.conf is kept next to the logs
+			expect(readFileSync(join(logsDir, 'web-resolv.conf'), 'utf8')).toBe(webResolv);
 			for (const role of ['server', 'web', 'dns-watch']) expect(rows.some(r => r.status === 'start' && r.name === containers[role])).toBe(true);
 
 			const tool = spawnSync(process.execPath, [join(repoRoot, 'tests', 'harness', 'tools', 'dns-timeline.ts'), logsDir, '--out', join(logsDir, 'dns-timeline.json')], { encoding: 'utf8' });
 			expect({ code: tool.status, stderr: tool.stderr.slice(-300) }).toEqual({ code: 0, stderr: '' });
 			expect(existsSync(join(logsDir, 'dns-timeline.json'))).toBe(true);
+			const report = JSON.parse(readFileSync(join(logsDir, 'dns-timeline.json'), 'utf8')) as { runners: Record<string, { stacks: { resolvOrderMatchesWeb: unknown; eventsTail: unknown }[] }> };
+			const stacks = Object.values(report.runners).flatMap(r => r.stacks);
+			expect(stacks).toHaveLength(1);
+			expect(typeof stacks[0].resolvOrderMatchesWeb).toBe('boolean');
+			expect(stacks[0].eventsTail).toBe('complete');
 		} finally {
 			if (!downed) downStack(state);
 			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device]] as const) {

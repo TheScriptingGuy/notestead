@@ -381,6 +381,44 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		});
 	});
 
+	describe('dns2-u17 the probe\'s nameserver order against web\'s (RU-D2)', () => {
+		const web = (...ns: string[]): string => `search dns.podman\n${ns.map(n => `nameserver ${n}`).join('\n')}\n`;
+		const input = (webResolv?: string, caddy = ''): Parameters<typeof buildReport>[0][number] => ({ runner: 'r', stack: 's', events: '', caddy, probe: probe(line({ t: 0, s: sA, ms: 1 })), ...(webResolv === undefined ? {} : { webResolv }) });
+		const caddyAt = (startMs: number): string => JSON.stringify({ level: 'error', ts: (T0 + startMs) / 1000 + 10, msg: 'dial tcp: lookup server: i/o timeout', request: { remote_ip: '10.89.0.9', method: 'GET', uri: '/x' }, duration: 10, status: 502 });
+
+		test('the same order is true, the reverse is false, a missing or empty file is unknown', () => {
+			expect(buildReport([input(web(nsA, nsB))]).runners.r.stacks[0].resolvOrderMatchesWeb).toBe(true);
+			expect(buildReport([input(web(nsB, nsA))]).runners.r.stacks[0].resolvOrderMatchesWeb).toBe(false);
+			expect(buildReport([input()]).runners.r.stacks[0].resolvOrderMatchesWeb).toBe('unknown');
+			expect(buildReport([input('')]).runners.r.stacks[0].resolvOrderMatchesWeb).toBe('unknown');
+		});
+
+		test('a Caddy line reports which of web\'s nameservers came first, and null without the file', () => {
+			expect(buildReport([input(web(nsB, nsA), caddyAt(0))]).runners.r.stacks[0].caddy.lines[0].webFirstNameserver).toBe(nsB);
+			expect(buildReport([input(undefined, caddyAt(0))]).runners.r.stacks[0].caddy.lines[0].webFirstNameserver).toBeNull();
+		});
+	});
+
+	describe('dns2-u18 an incomplete events tail (RU-D3b)', () => {
+		const windows: [number, number][] = [[80_000, 81_000]];
+		const all = [...series(sA, 0, 100_000, windows), ...series(sB, 0, 100_000, windows)];
+		const ofEvents = (...rows: string[]) => buildReport([{ runner: 'r', stack: 's', probe: probe(...lines(all)), events: rows.join('\n'), caddy: '' }]).runners.r;
+		const start = JSON.stringify(ev(10_000, 'start'));
+
+		test('the marker is read and reported, and is not an unparsed line', () => {
+			const r = ofEvents(start, '{"tail":"incomplete"}');
+			expect(r.stacks[0].eventsTail).toBe('incomplete');
+			expect(r.stacks[0].unparsedEvents).toBe(0);
+			expect(ofEvents(start).stacks[0].eventsTail).toBe('complete');
+		});
+
+		test('an episode after the last event of an incomplete file counts in n and not in m', () => {
+			const r = ofEvents(start, '{"tail":"incomplete"}');
+			expect([r.n, r.m]).toEqual([1, 0]);
+			expect(r.stacks[0].episodes[0].within).toBe(false);
+		});
+	});
+
 	describe('dns2-u14 probe gaps', () => {
 		test('no sample start for 2.5 s outside a stall is a gap; exactly 2 s is not', () => {
 			const log = parsed(...lines([{ t: 0, s: sA, ms: 1 }, { t: 500, s: sA, ms: 1 }, { t: 3000, s: sA, ms: 1 }, { t: 5000, s: sA, ms: 1 }]));
