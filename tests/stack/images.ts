@@ -80,7 +80,7 @@ const buildDevice = (logsDir: string): string => {
 // The DNS-2 probe image (docs/test-plans/DNS-2.md D1): built from the fixture; shared by the compose stack and the contract helpers.
 export const buildDnsWatch = (logsDir: string): string => {
 	const dir = join(findRepoRoot(), 'tests', 'fixtures', 'dns-2', 'dns-watch');
-	const r = logged(logsDir, 'build-dns-watch', 'podman', ['build', '-f', join(dir, 'Containerfile'),
+	const r = logged(logsDir, 'build-dns-watch', 'podman', ['build', '--format', 'docker', '-f', join(dir, 'Containerfile'),
 		'--label', `${testLabel}=stack`, '--layer-label', `${testLabel}=stack`, '-t', builtTags.dnsWatch, dir], 30 * 60_000);
 	if (r.code !== 0) throw new Error(`the dns-watch image failed to build (log ${r.log}): ${r.output.slice(-2000)}`);
 	return builtTags.dnsWatch;

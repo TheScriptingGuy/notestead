@@ -70,7 +70,8 @@ services:
       start_period: 30s
 
   # DNS-2 (docs/test-plans/DNS-2.md D5): the probe that resolves `server` with Go's resolver, on `front` and `back` like web,
-  # so its resolv.conf has web's nameservers. Always on; it only observes. The image is scratch: its healthcheck is exec form.
+  # so its resolv.conf has web's nameservers. Always on; it only observes. The image is scratch (no shell) and podman-compose 1.3.0 wraps every compose
+  # healthcheck in `/bin/sh -c`, so the exec-form HEALTHCHECK is in the image (tests/fixtures/dns-2/dns-watch/Containerfile).
   dns-watch:
     image: ${NST_DNS_WATCH_IMAGE}
     read_only: true
@@ -91,12 +92,6 @@ services:
       io.github.thescriptingguy.notestead.test: stack
       io.github.thescriptingguy.notestead.test-run: ${NST_RUN}
       io.github.thescriptingguy.notestead.stack-role: dns-watch
-    healthcheck:
-      test: ["CMD", "/dns-watch", "-health"]
-      interval: 2s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 
 networks:
   front:
