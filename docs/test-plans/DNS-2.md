@@ -53,8 +53,8 @@ So the probe has to tell apart at least these mechanisms. I fix them **before** 
   - a **stalled sample**: duration of 1000 ms or more, or `err` `timeout`. Exactly 1000 ms is stalled; 999.9 ms is not. A fast `nxdomain` is not a stall (it is listed);
   - a **stall**: a maximal run of consecutive stalled samples in one series, from the first one's `t` to the last one's `t + ms`; `skip` lines inside it extend it;
   - an **episode**: the union of overlapping stalls of one probe. Its **scope** is `all-ns` when every `ns=<ip>,q=ip` series has a stall overlapping it, otherwise the list of stalled series. It is `ip-only` when no `q=ip4` series stalls in it;
-  - an **event**: a container `start` or a network `connect` from `podman-events.jsonl`. The **nearest event before** an episode is the latest event at or before the episode's start, with its gap in ms, or `none`;
-  - **coverage `c`**: the fraction of the probe's observed time that lies within **W = 3 s** after an event;
+  - an **event**: a container `start` or a network `connect` from `podman-events.jsonl`. The **nearest event before** an episode is the latest event at or before the episode's start, with its gap in ms, or `none`; *Amended by RU-D1:* "at or before" means at or before the episode's start **plus T = 500 ms** (one probe tick), and the gap is signed (negative when the event is stamped after the start).
+  - **coverage `c`**: the fraction of the probe's observed time that lies within **W = 3 s** after an event *Amended by RU-D1:* the window of an event is `[event − T, event + W]`, the same T as the join, so the chance rate and the join stay consistent;
   - a **probe gap**: no sample start in a series for more than 2 s outside a stall (so a frozen probe is never read as "no stall");
   - the **Caddy join**: each `lookup server … i/o timeout` line of the same stack's `*_web_1.log` covers `[ts − duration, ts]`. It is `matched` when an `all-ns` episode overlaps it, `partial` when another episode does, `unmatched` otherwise;
   - the **runner** comes from the `test-results-e2e-<runner>` folder name, else `NOTESTEAD_RUNNER`, else `local`.
@@ -150,6 +150,8 @@ So the minimum is **two branch pushes** (E1, R-3) and **one dispatch** (E2), plu
 None in this phase. The probe and the events log are harness-only. A seam for the mitigation (for example an injectable retry interval in the headless supervisor) is decided after AC3 and described here then.
 
 ## Decisions for the user (through the orchestrator)
+**Decided by the user on 2026-11-28 (relayed by the orchestrator):** **U1 = E1 + E2** (one branch push, then one `workflow_dispatch` at the same head; E2' and E3 only as the CI-run table says). **U2 = merge with AC4 PENDING-CI**, after R-3 passes AC5 with 0 lookup lines; DNS-2 **reopens as a FAIL on any `lookup server` line** in the merge run or the next two e2e runs on `main`. The texts below are kept as the questions that were asked.
+
 - **U1. The CI evidence budget for AC2.** The plan needs **one branch push (E1) and one `workflow_dispatch` at the same head (E2)**, and only if needed one fix push (E2') or one more dispatch (E3). Each is approved one at a time as usual; the question is whether the user accepts this budget up front. The alternative is to merge the investigation tooling (the probe, the events log, the tool, the AC1 step) to `main` first, after a separate lead review, and let the nightly e2e collect the AC2 evidence with no further pushes. **Recommendation: the branch budget (E1 + E2).** R0 shows 3 to 64 lookup lines per runner per run, so two runs are very likely enough; the nightly route stays the fallback if D7 gives `n < 3`.
 - **U2. AC4 can only be proven after the merge.** DNS2-AC4 asks for three consecutive e2e runs **on `main`** with the mitigation. So DNS-2 merges with AC4 PENDING-CI, after the branch run R-3 has passed AC5 and shows 0 lookup lines as a pre-check, and AC4 is then read from the merge run and the next two e2e runs on `main` (the nightly counts, so no extra push). If one of them has a lookup line, DNS-2 is reopened as a FAIL and comes back to the planner; no allowance applies. **Recommendation: accept this order.** The alternative, three dispatches of the branch before the merge, costs three more approvals and does not satisfy the AC's wording ("on `main`") anyway.
 
@@ -160,5 +162,68 @@ None in this phase. The probe and the events log are harness-only. A seam for th
 - WO-F1 (the dns-1 device log path) and F-H1: not part of this story unless the orchestrator adds them.
 - Reducing container churn in the harness to dodge stalls: not allowed as a fix (it would hide a user-facing defect). It may be discussed only as an AC3 trade-off.
 
+## Planner rulings on the WO-6 HARD STOP (2026-11-28)
+Read myself: the executor's findings above, the working-tree diff, and the committed GREEN code (`tests/support/dnsTimeline.ts` `nearestEventBefore`, `coverage`).
+
+### RU-D1. `dns2-c2`: the probe's own `start` event is stamped about 18 ms after its first lookup
+- **Cause.** Podman stamps `start` after the OCI runtime has started the process, so a process that works at once (the probe's first tick, or a fresh `web`'s first dial) can run before its own `start` event. This is podman's order, not a probe defect, and on the slower CI runners the lag may be larger than on the Pi.
+- **Ruling: a tolerance T = 500 ms (one probe tick, D2), applied the same way in the join and in the chance rate.**
+  - The nearest event of an episode is the latest `start`/`connect` with `t ≤ episode start + T`. The gap is signed: `gapMs = episode start − event t`, from −500 ms upwards.
+  - Coverage uses the window `[event − T, event + W]` (W = 3 s unchanged), so D7's binomial test compares like with like. `m` counts episodes whose nearest event has `−T ≤ gap ≤ W`.
+  - T, like W, is planner-owned. An event stamped more than T after the start is never "before".
+- **The NEG stays strict.** `dns2-c2` asserts that the nearest event of the sink episode is **the probe container's own** `start` (by name), with `−500 ≤ gapMs ≤ 3000`, and that the earlier container (`resolvprobe`) is **not** chosen. Its other assertions do not change.
+- **Unit tests first (RED, then GREEN):**
+  - `u09b`: an event 18 ms after the episode start is chosen over an earlier one 2 s before; an event 600 ms after is not chosen; an event exactly 500 ms after is chosen.
+  - `u10b`: the coverage of one event at `e` over the span `[e − 1 s, e + 5 s]` is exactly 3.5 s / 6 s.
+  - `u12` gets one more input where the only events are 0 to 500 ms after the episodes' starts, which must count in `m`.
+
+### RU-D2. `dns2-s1`: the probe and `web` get their two nameservers in different orders
+- **Fact.** Podman does not give two containers on the same networks the same nameserver order. So no compose setting makes the probe's file equal to `web`'s, and copying `web`'s file into the probe would need `web` to start first, which changes the stack's start order (and the trigger the probe is meant to observe).
+- **What matters for D7 does not depend on the order.** An `all-ns` episode is found from the per-nameserver series (`ns=<ip>,q=…`), each of which asks one nameserver directly. The 10 s Caddy failure needs both nameservers silent, whatever their order. Only `resolv,q=ip` depends on the order. It is a fidelity check of the 10 s cut, not an input to D7.
+- **Ruling:**
+  - `dns2-s1` compares the probe's nameservers with `web`'s **as sets** (same members, same count, two). It also asserts the `search` and `options` lines of the two files are equal as lists.
+  - The harness saves `web`'s own `/etc/resolv.conf` at `upCore` as `<logsDir>/web-resolv.conf` (every stack, so CI has it too). The tool reports, per stack, `resolvOrderMatchesWeb: true | false`, and for a Caddy line it prints which of `web`'s nameservers came first. Unit test `u17` (RED, then GREEN): equal order → true; reversed → false; missing file → `unknown`.
+  - This is not a weakened assertion. The ordered comparison was my design error: it asserted something podman does not promise. The claim the AC needs, "the probe asks the same nameservers as `web`", is still asserted in full.
+- **The duplicated `search dns.podman`:** recorded, not a defect. Both containers have it, and both resolve `server` through it first (no dot in the name), so the probe matches Caddy here.
+
+### RU-D3. The deviations
+- **(a) The probe's healthcheck in the image: ratified.** podman-compose 1.3.0 wraps every compose healthcheck in `/bin/sh -c`, and `scratch` has no shell. An exec-form `HEALTHCHECK` in the image, built with `--format docker` so the field survives, is the right place. The `ac18-stack` change ratified with it asserts that `dns-watch` has no compose check and that the Containerfile has the exec-form one. E1 must show `dns-watch` healthy on podman 4.9.3; if it is not, that is E2', not a waiver.
+- **(b) `dns2-c4` waits for the delivered events: ratified.** The journald logger delivers late; event times are stamped when the event happens, so waiting for delivery changes no timing assertion. The wait is bounded (1 min) and the assertions are unchanged.
+  - **Extended to teardown (new):** the same lag can drop the end of a stack's events. `downStack` stops the logger only after the compose `down`, and first waits (`waitFor`, bound 15 s) until the stream holds the `died` or `remove` event of the stack's own `dns-watch`. If it does not arrive, the file gets a final line `{"tail":"incomplete"}` and teardown continues; it never fails on this. The tool reports `eventsTail: complete | incomplete` per stack, and an episode after the last event of an incomplete file counts in `n` as "no event within W" (against H1, never excluded). `dns2-s1` asserts the file has `dns-watch`'s `died` or `remove` and no `tail` marker. Unit test `u18`: the marker is read and reported, and such an episode counts in `n` but not in `m`.
+- **(c) Already committed: ratified.**
+  - The events logger starts in `upCore` instead of `newStack`. Events before the first container start are not needed; D4's "the stack's lifetime" now means from `upCore`.
+  - `StackImages.dnsWatch`, and the three test literals that list the images.
+  - `ac18-stack` lists four services.
+  - The contract probe's name pattern `nst-<suite>-dnswatch-<role>-<run>`.
+  - The report's method and path, with the query string removed. The query must never be printed.
+  - `0ab522d`, the u12/u13 inputs: two stalls with no `ok` sample between them merge into one by D6, so the inputs did not express their cases. The assertions did not change.
+
+### What the executor resumes with
+1. Commit (a) and (b) as they stand in the working tree, as two commits: `test(stack): DNS-2 dns-watch healthcheck in the image, exec form (RU-D3a)` and `test(contract): DNS-2 c4 waits for the delivered events (RU-D3b)`. The RED record and the findings in this file are committed with these rulings.
+2. **RU-D1:** a RED commit with `u09b`, `u10b`, the extra `u12` input and the `dns2-c2` assertion as ruled. The RED run is logged under `red/`. Then the GREEN commit in `tests/support/dnsTimeline.ts`.
+3. **RU-D2 and the RU-D3(b) teardown rule:** a RED commit with `u17`, `u18` and the `dns2-s1` assertions as ruled. Then the GREEN commit: `web-resolv.conf` in `stack.ts`, the logger's tail wait and marker, and the tool's `resolvOrderMatchesWeb` and `eventsTail`. `stack.ts` is a shared module, so the `tests/unit/harness tests/integration/harness` set runs.
+4. **Resume WO-6 step 6 from `contract-dns2.log`**, then every remaining run of that step in order, one heavy job at a time: `contract-dns1`, `contract-stack`, `e2e-ws`, `timeline-pi`, `lint`. Then step 7 (the upload gate).
+5. WO-7, then WO-8. WO-8 records these rulings' runs in `## GREEN`.
+6. The HARD STOP rules are unchanged. A new deviation is a stop, not a fix.
+
 ## Disputes
 (none yet)
+
+## RED (DNS-2, 2026-11-28, Pi arm64)
+Logs: `test-results/verify/dns-2/red/`. Commits 773303b (WO-1), 82df0b4 (WO-2), 4927b26 (WO-3).
+- `acceptance.log` (5 s): fail `dns2-a1-01` ("job test needs exactly one step with id: runner-dns-evidence, found 0"), `dns2-a2-01`, `dns2-a2-02`, `dns2-a2-03` (step-count for `dns-timeline` and `aardvark-journal`); pass `dns2-a1-02`, `dns2-a1-n01..n07`, the committed-fixture check and the wiring positive control and NEGs (14 pass, 4 fail).
+- `unit.log` (7 s): both suites fail at the import, nothing else: `Cannot find module '../../support/dnsTimeline.ts'` and `'../../stack/podmanEvents.ts'`.
+- `contract.log` (12 s, exit 1, no leftovers): `dns-watch.test.ts` fails at `Cannot find module '../../stack/podmanEvents.ts'`; `stack-probe.test.ts` fails at `Cannot find module '../../support/dnsTimeline.ts'` (the import of a new module, WO-3's named alternative RED; the harness itself ran: the web image built in 29 s, no stack started).
+
+## Findings (executor)
+Pre-flight (WO-0), logs in `test-results/verify/dns-2/pre/`: podman 5.4.2, netavark 1.14.0, aardvark-dns 1.14.0, event logger `journald`, node v24.17.0; 5.8 GB RAM available, 162 GB free. None of the three kept stack-test tags existed; only the web image was built (29 s, from artifact `web-bundle-v3.7.21`). Caddy built with **go1.26.8**; probe base `docker.io/library/golang:1.26-alpine`, multi-arch **index digest `sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab`** (amd64 and arm64 listed; resolved by a registry HEAD, the local `.Digest` shows only the arm64 manifest). Real 5.4.2 events: `pre/events-5.4.2.jsonl` (a network `connect` event has `network` and the container ID, no name, `Attributes: null`; `podman events --filter network=` is invalid in 5.4.2, `--filter type=network` works).
+
+**HARD STOP at WO-6 step 6 (`contract-dns2.log`, run 2 of the code in the working tree; run 1 is `contract-dns2-first.log`).** c0, c1, c2 (up to the last assertion), c3 pass; c4 and s1 needed the two fixes below; two results need a planner ruling:
+1. **dns2-c2, nearest event.** The probe's first lookups start at the process start; podman's `start` event for the container is stamped ~18 ms later (probe header `started` 1795867327776, first sample 1795867327777, `start` event 1795867327794; `test-results/contract/dns-2/dns2-c2/`). So "the latest event at or before the episode's start" (D6) is the previous, unrelated container's `start` (`resolvprobe`), not the probe's own start. The assertion "nearest event before is the probe container's own start" fails. The same bias applies to every episode that begins at a container's first tick (the stall of a fresh `web`). Needs a D6 rule (a tolerance after the start, or a different anchor); I changed nothing.
+2. **dns2-s1, nameserver order.** In the same stack the `dns-watch` header lists `["10.89.1.1","10.89.2.1"]` while `podman exec web cat /etc/resolv.conf` lists the same two in the other order (`front` and `back` in both), so the probe's `resolv,q=ip` series does not use web's nameserver order. Podman does not give two containers on the same networks one order. The assertion compares the lists with order, so it fails; whether to compare as sets, or to mount web's resolv.conf order into the probe, is the planner's call. (The `search` list also shows `dns.podman` twice.)
+
+Two changes in the working tree, uncommitted, that are deviations from the work orders and need the planner's word:
+- **Healthcheck.** The compose `healthcheck: test: ["CMD","/dns-watch","-health"]` cannot work: podman-compose 1.3.0 rewrites every healthcheck to `/bin/sh -c …` (first s1 run: `healthcheck: CMD-SHELL /bin/sh -c /dns-watch' '-health`, unhealthy), and the scratch image has no shell. The exec-form `HEALTHCHECK` is now in the probe's Containerfile (built with `--format docker`), the compose service has none, and `ac18-stack.test.ts` expects exactly that for `dns-watch`. With it the service reached `healthy` in the second run.
+- **c4 wait.** The journald event logger delivers events late (the stop right after `podman run -d` lost the `init`/`start` of the last container). `EventLog` has a non-destructive `read()` and c4 waits (`waitFor`) for the unlabelled start before `stop()`. Assertions unchanged.
+Other deviations already committed: u12/u13 fixtures of 0ab522d (an ok sample between stalls; assertions unchanged); the events logger starts in `upCore`, not `newStack` (unit tests call `newStack` with a fake logs dir); `StackImages` gained `dnsWatch` and three test literals were updated; `ac18-stack` lists four services; a contract probe is named `nst-<suite>-dnswatch-<role>-<run>` for the tool's file pattern; the timeline report includes the Caddy line's method and path without query (as in R0).
+Not done (stopped): the contract-dns1 / contract-stack / e2e / timeline-pi / lint / upload-gate runs, the strategy entry (WO-7), the GREEN record (WO-8).
