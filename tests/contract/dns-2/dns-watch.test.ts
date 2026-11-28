@@ -181,6 +181,8 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 			stack.containers.push(unlabelled);
 			podman(['run', '-d', '--name', unlabelled, '--label', `${runLabel}=${runId()}`, nodeImage, ...idle]);
 			const output = await waitFor('the first output of the labelled container', async () => /^\d{13}$/m.exec(containerLogs(labelled))?.[0], { timeoutMs: minute });
+			// the journal delivers events with a delay: wait until the stream has the last of them
+			await waitFor('the start of the unlabelled container in the events stream', async () => (events.read().some(e => 'status' in e && e.status === 'start' && e.name === 'other') ? true : undefined), { timeoutMs: minute });
 			const file = await events.stop();
 
 			const rows = readEvents(file);

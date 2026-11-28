@@ -71,6 +71,8 @@ export interface EventLog {
 	stop(): Promise<string>;
 	// The same, synchronously (podman writes each event straight to the raw file, so SIGTERM loses nothing); for teardown code.
 	stopSync(): string;
+	// The events logged so far (non-destructive): the journal delivers events with a delay, so a test that needs one waits for it here.
+	read(): NormalisedEvent[];
 }
 
 const backstopSeconds = 3 * 3600;
@@ -107,5 +109,6 @@ export const startEventLog = (logsDir: string, opts: { workDir?: string } = {}):
 		if (!opts.workDir) rmSync(workDir, { recursive: true, force: true });
 		return file;
 	};
-	return { stopSync, stop: () => Promise.resolve().then(stopSync) };
+	const read = (): NormalisedEvent[] => normaliseEventStream(readFileSync(raw, 'utf8'), isHarnessName);
+	return { stopSync, read, stop: () => Promise.resolve().then(stopSync) };
 };
