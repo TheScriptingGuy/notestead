@@ -1,0 +1,66 @@
+// DNS2-AC2 (docs/test-plans/DNS-2.md dns2-s1): the compose test stack carries the dns-watch probe (plan D5). A real stack
+// (server, web, dns-watch): the probe is healthy and sees web's nameservers, answers, and after downStack the logs dir
+// holds its log and podman-events.jsonl, and the timeline tool runs over it. Only the web image of this contract run is
+// built (the headless and device images are not started here).
+import { describe, expect, test } from '@jest/globals';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { downStack, healthOf, newStack, podmanSync, projectContainers, upCore } from '../../stack/stack.ts';
+import { parseProbeLog } from '../../support/dnsTimeline.ts';
+import { containerLogs, repoRoot, waitFor, webImageInfo } from '../support/podman.ts';
+
+const minute = 60_000;
+
+const nameservers = (resolvConf: string): string[] => resolvConf.split('\n').map(l => /^\s*nameserver\s+(\S+)/.exec(l)?.[1]).filter((x): x is string => x !== undefined);
+
+describe('dns2-s1 the compose stack carries dns-watch', () => {
+	test('dns2-s1 dns-watch is healthy, sees web\'s nameservers and answers; its log and the events log are in the logs dir after down', async () => {
+		const saved = { web: process.env.NOTESTEAD_WEB_IMAGE, headless: process.env.NOTESTEAD_HEADLESS_IMAGE, device: process.env.NOTESTEAD_DEVICE_IMAGE };
+		process.env.NOTESTEAD_WEB_IMAGE = webImageInfo().image;
+		process.env.NOTESTEAD_HEADLESS_IMAGE = 'localhost/notestead-unused:headless';
+		process.env.NOTESTEAD_DEVICE_IMAGE = 'localhost/notestead-unused:device';
+		const logsDir = join(repoRoot, 'test-results', 'contract', 'dns-2', 'stack-probe');
+		const state = newStack({ name: 'dns2-s1', logsDir });
+		let downed = false;
+		try {
+			await upCore(state, 8 * minute);
+			const containers = projectContainers(state.project);
+			expect(Object.keys(containers).sort()).toEqual(['dns-watch', 'server', 'web']);
+			const probe = containers['dns-watch'];
+			expect(healthOf(['dns-watch'], containers)[0].status).toBe('healthy');
+
+			const header = parseProbeLog(containerLogs(probe)).header;
+			const webResolv = podmanSync(['exec', containers.web, 'cat', '/etc/resolv.conf']).stdout;
+			expect(nameservers(webResolv)).toHaveLength(2);
+			expect(header?.nameservers).toEqual(nameservers(webResolv));
+
+			const log = await waitFor('20 answered samples per nameserver series', async () => {
+				const parsed = parseProbeLog(containerLogs(probe));
+				const answered = (series: string): number => parsed.samples.filter(s => s.s === series && s.ok && s.n >= 1).length;
+				const series = (header?.nameservers ?? []).flatMap(ns => [`ns=${ns},q=ip`, `ns=${ns},q=ip4`]);
+				return series.every(s => answered(s) >= 20) ? parsed : undefined;
+			}, { timeoutMs: 2 * minute });
+			expect(log.malformed).toBe(0);
+
+			downStack(state);
+			downed = true;
+			const files = readdirSync(logsDir);
+			expect(files.filter(f => f.endsWith('_dns-watch_1.log'))).toHaveLength(1);
+			expect(files).toContain('podman-events.jsonl');
+			const rows = readFileSync(join(logsDir, 'podman-events.jsonl'), 'utf8').split('\n').filter(l => l !== '').map(l => JSON.parse(l) as { status?: string; name?: string; unparsed?: boolean });
+			expect(rows.filter(r => r.unparsed)).toEqual([]);
+			for (const role of ['server', 'web', 'dns-watch']) expect(rows.some(r => r.status === 'start' && r.name === containers[role])).toBe(true);
+
+			const tool = spawnSync(process.execPath, [join(repoRoot, 'tests', 'harness', 'tools', 'dns-timeline.ts'), logsDir, '--out', join(logsDir, 'dns-timeline.json')], { encoding: 'utf8' });
+			expect({ code: tool.status, stderr: tool.stderr.slice(-300) }).toEqual({ code: 0, stderr: '' });
+			expect(existsSync(join(logsDir, 'dns-timeline.json'))).toBe(true);
+		} finally {
+			if (!downed) downStack(state);
+			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device]] as const) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	}, 12 * minute);
+});
