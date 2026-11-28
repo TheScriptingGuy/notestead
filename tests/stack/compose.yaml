@@ -69,6 +69,35 @@ services:
       retries: 3
       start_period: 30s
 
+  # DNS-2 (docs/test-plans/DNS-2.md D5): the probe that resolves `server` with Go's resolver, on `front` and `back` like web,
+  # so its resolv.conf has web's nameservers. Always on; it only observes. The image is scratch: its healthcheck is exec form.
+  dns-watch:
+    image: ${NST_DNS_WATCH_IMAGE}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    mem_limit: 32m
+    networks:
+      - front
+      - back
+    depends_on:
+      server:
+        condition: service_started
+    labels:
+      io.github.thescriptingguy.notestead.test: stack
+      io.github.thescriptingguy.notestead.test-run: ${NST_RUN}
+      io.github.thescriptingguy.notestead.stack-role: dns-watch
+    healthcheck:
+      test: ["CMD", "/dns-watch", "-health"]
+      interval: 2s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 networks:
   front:
     name: ${NST_PROJECT}-front
