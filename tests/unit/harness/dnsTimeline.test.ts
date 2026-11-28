@@ -189,15 +189,34 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		});
 
 		test('an event after the time is never chosen, and died and remove are not triggers', () => {
-			expect(nearestEventBefore(events, T0 + 4999)?.event).toBe(events[1]);
+			expect(nearestEventBefore(events, T0 + 4499)?.event).toBe(events[1]); // 5000 is 501 ms after: out of the 500 ms tolerance (RU-D1)
 			expect(nearestEventBefore(events, T0 + 2600)?.event).toBe(events[1]);
 			expect(nearestEventBefore(events, T0 + 5000)).toEqual({ event: events[4], gapMs: 0 });
 		});
 
 		test('none before the first trigger', () => {
-			expect(nearestEventBefore(events, T0 + 999)).toBeNull();
+			expect(nearestEventBefore(events, T0 + 499)).toBeNull(); // the first start is 501 ms after
 			expect(nearestEventBefore([ev(10, 'died'), ev(20, 'remove')], T0 + 5000)).toBeNull();
 			expect(nearestEventBefore([], T0)).toBeNull();
+		});
+	});
+
+	describe('dns2-u09b the 500 ms tolerance after the start (RU-D1)', () => {
+		// podman stamps `start` after the process has begun: a first lookup can precede its own container's start event
+		const start = 10_000;
+		const earlier = ev(start - 2000, 'start', 'earlier');
+		test('an event 18 ms after the episode start is chosen over an earlier one 2 s before, with a negative gap', () => {
+			const own = ev(start + 18, 'start', 'own');
+			expect(nearestEventBefore([earlier, own], T0 + start)).toEqual({ event: own, gapMs: -18 });
+		});
+
+		test('an event exactly 500 ms after is chosen; 600 ms after is not', () => {
+			expect(nearestEventBefore([earlier, ev(start + 500, 'start', 'own')], T0 + start)).toEqual({ event: ev(start + 500, 'start', 'own'), gapMs: -500 });
+			expect(nearestEventBefore([earlier, ev(start + 600, 'start', 'own')], T0 + start)).toEqual({ event: earlier, gapMs: 2000 });
+		});
+
+		test('died and remove events after the start are still not triggers', () => {
+			expect(nearestEventBefore([earlier, ev(start + 10, 'died', 'own'), ev(start + 20, 'remove', 'own')], T0 + start)?.event).toBe(earlier);
 		});
 	});
 
@@ -205,9 +224,14 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		const span = { start: T0, end: T0 + 10_000 };
 
 		test('the fraction of the span within 3 s after a trigger; overlapping windows are not counted twice', () => {
-		// windows: [-2000,1000] cut to [0,1000]; [1000,4000] and [2000,5000] merge to [1000,5000]; [9000,12000] cut to [9000,10000]
+		// windows [e - 500, e + 3000] (RU-D1): [-2500,1000] cut to [0,1000]; [500,4000] and [1500,5000] merge with it to [0,5000]; [8500,12000] cut to [8500,10000]; 5000 + 1500 = 6500
 			const events = [ev(-2000, 'start'), ev(1000, 'start'), ev(2000, 'connect', 'x', 'network'), ev(9000, 'start')];
-			expect(coverage(events, span)).toBeCloseTo(0.6, 12);
+			expect(coverage(events, span)).toBeCloseTo(0.65, 12);
+		});
+
+		test('dns2-u10b one event at e over [e - 1 s, e + 5 s] covers exactly 3.5 s of 6 s (the window is [e - 500 ms, e + 3 s])', () => {
+			const e = T0 + 50_000;
+			expect(coverage([{ ...ev(50_000, 'start') }], { start: e - 1000, end: e + 5000 })).toBeCloseTo(3500 / 6000, 12);
 		});
 
 		test('died and remove events do not open a window; no events means 0', () => {
@@ -267,10 +291,21 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 			// observed span: the first sample start (0) to the last sample's end (99 500 + 1 ms)
 			expect(r.n).toBe(3);
 			expect(r.m).toBe(2);
-			expect(r.c).toBeCloseTo(6000 / 99_501, 6);
+			expect(r.c).toBeCloseTo(7000 / 99_501, 6); // two windows of 3.5 s ([e - 500, e + 3000])
 			expect(r.verdict).toEqual(verdict(3, 2, r.c));
 			expect(r.stacks[0].episodes.map(e => e.nearest === 'none' ? 'none' : e.nearest.gapMs)).toEqual([1000, 2000, 40_000]);
 			expect(r.stacks[0].episodes.map(e => e.within)).toEqual([true, true, false]);
+		});
+
+		test('events stamped 0 to 500 ms after the episodes\' starts count in m (RU-D1)', () => {
+			const windows: [number, number][] = [[11_000, 12_000], [42_000, 43_000], [80_000, 81_000]];
+			const all = [...series(sA, 0, 100_000, windows), ...series(sB, 0, 100_000, windows)];
+			// 0 ms, 200 ms and 500 ms after the starts: gaps 0, -200 and -500
+			const events = [ev(11_000, 'start'), ev(42_200, 'start'), ev(80_500, 'connect', 'x', 'network')].map(e => JSON.stringify({ ...e }));
+			const report = buildReport([{ runner: 'r', stack: 's', probe: probe(...lines(all)), events: events.join('\n'), caddy: '' }]);
+			expect(report.runners.r.n).toBe(3);
+			expect(report.runners.r.m).toBe(3);
+			expect(report.runners.r.stacks[0].episodes.map(e => e.nearest === 'none' ? 'none' : e.nearest.gapMs)).toEqual([0, -200, -500]);
 		});
 
 		test('an episode of 0 ms (one timeout sample at 0 ms on both ns series) is all-ns but not counted in n', () => {

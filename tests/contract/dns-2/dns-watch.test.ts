@@ -131,7 +131,10 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 			const nearest = episodes[0].nearest;
 			expect(nearest).not.toBe('none');
 			if (nearest !== 'none') {
+				// RU-D1: the probe's own start, even when podman stamps it a few ms after the first lookup; never the earlier container's
 				expect({ name: nearest.name, status: nearest.status }).toEqual({ name: probe, status: 'start' });
+				expect(nearest.gapMs).toBeGreaterThanOrEqual(-500);
+				expect(nearest.gapMs).toBeLessThanOrEqual(3000);
 			}
 		});
 
