@@ -5,6 +5,9 @@
 
 export const stalledMs = 1000;
 export const eventWindowMs = 3000;
+// RU-D1: podman stamps `start` after the process has begun, so an event up to one probe tick after an episode's start still
+// counts as before it, and the chance window opens as early.
+export const eventToleranceMs = 500;
 export const probeGapMs = 2000;
 export const preconditionShare = 0.8;
 export const confirmedTail = 0.01;
@@ -171,7 +174,8 @@ const isTrigger = (e: PodmanEvent): boolean => (e.type === 'container' && e.stat
 
 export const nearestEventBefore = (events: PodmanEvent[], t: number): { event: PodmanEvent; gapMs: number } | null => {
 	let best: PodmanEvent | undefined;
-	for (const e of events) if (isTrigger(e) && e.t <= t && (!best || e.t >= best.t)) best = e;
+	for (const e of events) if (isTrigger(e) && e.t <= t + eventToleranceMs && (!best || e.t >= best.t)) best = e;
+	// signed: negative when the event is stamped after the start
 	return best ? { event: best, gapMs: t - best.t } : null;
 };
 
@@ -179,7 +183,7 @@ export const coverage = (events: PodmanEvent[], span: { start: number; end: numb
 	const length = span.end - span.start;
 	if (length <= 0) return 0;
 	const windows = events.filter(isTrigger)
-		.map(e => [Math.max(e.t, span.start), Math.min(e.t + windowMs, span.end)] as [number, number])
+		.map(e => [Math.max(e.t - eventToleranceMs, span.start), Math.min(e.t + windowMs, span.end)] as [number, number])
 		.filter(([a, b]) => b > a)
 		.sort((a, b) => a[0] - b[0]);
 	let covered = 0;
@@ -389,7 +393,7 @@ const stackReport = (input: StackInput): StackReport => {
 			return {
 				...e,
 				nearest: near ? { t: near.event.t, type: near.event.type, status: near.event.status, name: near.event.name, gapMs: near.gapMs } : 'none',
-				within: near !== null && near.gapMs <= eventWindowMs,
+				within: near !== null && near.gapMs >= -eventToleranceMs && near.gapMs <= eventWindowMs,
 			};
 		}),
 		stalls: findStalls(log).length,
