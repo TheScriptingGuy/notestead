@@ -29,7 +29,7 @@ import { checkServerUrl, projectLabel, roleLabel, runLabel, testLabel } from './
 import type { HarnessServer } from './guard.ts';
 import { removeBuiltImages, resolveImages } from './images.ts';
 import { startEventLog } from './podmanEvents.ts';
-import type { EventLog } from './podmanEvents.ts';
+import type { EventLog, StopOptions } from './podmanEvents.ts';
 import { restartVerdict, startVerdict } from './restartReady.ts';
 import type { StackImages } from './images.ts';
 import { checkSeededInfo, missingSeedItems } from './seedCheck.ts';
@@ -343,11 +343,11 @@ export const newStack = (opts: NewStackOptions = {}): StackState => {
 // the events logger of each owned stack (a handle, never part of the saved descriptor)
 const eventLogs = new Map<string, EventLog>();
 
-const stopEvents = (state: StackState): void => {
+const stopEvents = async (state: StackState, opts?: StopOptions): Promise<void> => {
 	const log = eventLogs.get(state.project);
 	if (!log) return;
 	eventLogs.delete(state.project);
-	log.stopSync();
+	await log.stop(opts);
 };
 
 const coreFiles = (state: StackState): string[] => ['compose.yaml', ...state.overrides];
@@ -361,10 +361,18 @@ export const upCore = async (state: StackState, timeoutMs = 10 * 60_000): Promis
 	try {
 		containers = await composeUp(state, 'up-core', state.project, coreFiles(state), [...coreServices], {}, timeoutMs);
 	} catch (error) {
-		stopEvents(state);
+		await stopEvents(state);
 		throw error;
 	}
 	state.containers = { server: containers.server, web: containers.web, 'dns-watch': containers['dns-watch'] };
+	// RU-D2: web's own resolv.conf next to the logs, for the timeline tool (the probe's nameserver order may differ from it)
+	if (containers.web) {
+		const resolv = podmanSync(['exec', containers.web, 'cat', '/etc/resolv.conf'], { allowFail: true });
+		if (resolv.code === 0) {
+			mkdirSync(state.logsDir, { recursive: true });
+			writeFileSync(join(state.logsDir, 'web-resolv.conf'), resolv.stdout);
+		}
+	}
 	state.serverUrl = `http://127.0.0.1:${hostPortOf(containers.server, 22300)}`;
 	state.webUrl = `http://127.0.0.1:${hostPortOf(containers.web, 8080)}`;
 	const seeded = await serverRequest(state, '/api/debug', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'createTestUsers' }) });
@@ -739,15 +747,17 @@ export const writeLogs = (state: StackState): void => {
 };
 
 // Safe on a partly started stack. A stack attached through JOPLIN_SERVER_URL is left running for its owner.
-export const downStack = (state: StackState | undefined): void => {
+export const downStack = async (state: StackState | undefined): Promise<void> => {
 	if (!state || !state.owned) return;
 	try {
 		writeLogs(state);
 	} finally {
-		// before the label sweep, so the removals are in the log and the stream is closed
-		stopEvents(state);
 		for (const service of [...state.headless]) downHeadless(state, service);
 		composeDown(state, 'down-core', state.project, coreFiles(state), {});
+		// before the label sweep, so the removals are in the log; the journal delivers late, so wait (bounded) for the end of the
+		// probe's own life, else the file is marked incomplete (RU-D3b)
+		const probe = state.containers['dns-watch'];
+		await stopEvents(state, probe ? { until: events => events.some(e => 'status' in e && (e.status === 'died' || e.status === 'remove') && e.name === probe) } : undefined);
 		sweepRun(state.run);
 		rmSync(state.workDir, { recursive: true, force: true });
 		rmSync(descriptorPath(state.project), { force: true });

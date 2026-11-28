@@ -30,14 +30,14 @@ const globalSetup = async (): Promise<() => Promise<void>> => {
 		for (const account of state.accounts) registerSecrets(accountSecrets(account));
 		if (state.defaultHeadless) registerToken(state.defaultHeadless);
 	} catch (error) {
-		downStack(state);
+		await downStack(state);
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Notestead test harness: aborting before any test runs.\n${message}`);
 	}
 	process.env[stackEnv] = JSON.stringify(state);
 	const owned = state;
 	return async () => {
-		downStack(owned);
+		await downStack(owned);
 	};
 };
 

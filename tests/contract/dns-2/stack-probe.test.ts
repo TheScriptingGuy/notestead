@@ -49,7 +49,7 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 			}, { timeoutMs: 2 * minute });
 			expect(log.malformed).toBe(0);
 
-			downStack(state);
+			await downStack(state);
 			downed = true;
 			const files = readdirSync(logsDir);
 			expect(files.filter(f => f.endsWith('_dns-watch_1.log'))).toHaveLength(1);
@@ -72,7 +72,7 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 			expect(typeof stacks[0].resolvOrderMatchesWeb).toBe('boolean');
 			expect(stacks[0].eventsTail).toBe('complete');
 		} finally {
-			if (!downed) downStack(state);
+			if (!downed) await downStack(state);
 			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device]] as const) {
 				if (value === undefined) delete process.env[key];
 				else process.env[key] = value;

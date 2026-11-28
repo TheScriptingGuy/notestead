@@ -231,6 +231,8 @@ export interface CaddyLine {
 	path: string;
 	clientIp: string;
 	status: number | null;
+	// the first nameserver of web's own resolv.conf (null when the stack kept no copy); filled in by buildReport
+	webFirstNameserver: string | null;
 	result: 'matched' | 'partial' | 'unmatched';
 }
 
@@ -260,6 +262,7 @@ export const joinCaddyLines = (text: string, episodes: Episode[]): CaddyLine[] =
 			path: typeof req.uri === 'string' ? req.uri.split('?')[0] : '',
 			clientIp: typeof req.client_ip === 'string' ? req.client_ip : typeof req.remote_ip === 'string' ? req.remote_ip : '',
 			status: typeof o.status === 'number' ? o.status : null,
+			webFirstNameserver: null,
 			result: overlapping.some(e => e.scope === 'all-ns') ? 'matched' : overlapping.length > 0 ? 'partial' : 'unmatched',
 		});
 	}
@@ -309,6 +312,8 @@ export interface StackInput {
 	probe: string;
 	events: string;
 	caddy: string;
+	// web's /etc/resolv.conf of the same stack (web-resolv.conf), when the stack kept it
+	webResolv?: string;
 }
 
 export interface EpisodeReport extends Episode {
@@ -324,6 +329,10 @@ export interface StackReport {
 	malformed: number;
 	events: number;
 	unparsedEvents: number;
+	// `incomplete` when the events file ends with the {"tail":"incomplete"} marker (the journal had not delivered the last events)
+	eventsTail: 'complete' | 'incomplete';
+	// whether the probe's nameserver order is web's (RU-D2: podman does not promise it); `unknown` without web's file
+	resolvOrderMatchesWeb: boolean | 'unknown';
 	episodes: EpisodeReport[];
 	stalls: number;
 	coverage: { c: number; observedMs: number; coveredMs: number };
@@ -346,14 +355,17 @@ export interface Report {
 	runners: Record<string, RunnerReport>;
 }
 
-const parseEvents = (text: string): { events: PodmanEvent[]; unparsed: number } => {
+const parseEvents = (text: string): { events: PodmanEvent[]; unparsed: number; incomplete: boolean } => {
 	const events: PodmanEvent[] = [];
 	let unparsed = 0;
+	let incomplete = false;
 	for (const raw of text.split('\n')) {
 		if (raw.trim() === '') continue;
 		try {
 			const o = JSON.parse(raw) as Record<string, unknown>;
-			if (typeof o.t === 'number' && typeof o.status === 'string' && typeof o.type === 'string') {
+			if (o.tail === 'incomplete') {
+				incomplete = true;
+			} else if (typeof o.t === 'number' && typeof o.status === 'string' && typeof o.type === 'string') {
 				events.push({ t: o.t, type: o.type, status: o.status, name: typeof o.name === 'string' ? o.name : 'other', test: o.test === true, ...(typeof o.network === 'string' ? { network: o.network } : {}) });
 			} else {
 				unparsed++;
@@ -362,18 +374,19 @@ const parseEvents = (text: string): { events: PodmanEvent[]; unparsed: number } 
 			unparsed++;
 		}
 	}
-	return { events: events.sort((a, b) => a.t - b.t), unparsed };
+	return { events: events.sort((a, b) => a.t - b.t), unparsed, incomplete };
 };
 
 const stackReport = (input: StackInput): StackReport => {
 	const log = parseProbeLog(input.probe);
-	const { events, unparsed } = parseEvents(input.events);
+	const { events, unparsed, incomplete } = parseEvents(input.events);
+	const webNs = (input.webResolv ?? '').split('\n').map(l => /^\s*nameserver\s+(\S+)/.exec(l)?.[1]).filter((x): x is string => x !== undefined);
 	const episodes = findEpisodes(log);
 	const gaps = probeGaps(log);
 	const first = log.samples.length > 0 ? Math.min(...log.samples.map(s => s.t)) : 0;
 	const last = log.samples.length > 0 ? Math.max(...log.samples.map(s => s.t + s.ms)) : 0;
 	const c = coverage(events, { start: first, end: last });
-	const lines = joinCaddyLines(input.caddy, episodes);
+	const lines = joinCaddyLines(input.caddy, episodes).map(l => ({ ...l, webFirstNameserver: webNs[0] ?? null }));
 	const errors: Record<string, Record<string, number>> = {};
 	for (const s of log.samples) {
 		if (s.error === null) continue;
@@ -388,6 +401,8 @@ const stackReport = (input: StackInput): StackReport => {
 		malformed: log.malformed,
 		events: events.length,
 		unparsedEvents: unparsed,
+		eventsTail: incomplete ? 'incomplete' : 'complete',
+		resolvOrderMatchesWeb: webNs.length === 0 || !log.header ? 'unknown' : log.header.nameservers.length === webNs.length && log.header.nameservers.every((n, i) => n === webNs[i]),
 		episodes: episodes.map(e => {
 			const near = nearestEventBefore(events, e.start);
 			return {

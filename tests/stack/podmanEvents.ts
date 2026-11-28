@@ -12,6 +12,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PodmanEvent } from '../support/dnsTimeline.ts';
+import { waitFor } from '../support/poll.ts';
 import { testLabel } from './guard.ts';
 
 export interface UnparsedEvent {
@@ -66,9 +67,16 @@ export const normaliseEventStream = (text: string, isTestName: (name: string) =>
 
 export const isHarnessName = (name: string): boolean => name.startsWith('nst-');
 
+export interface StopOptions {
+	until?: (events: NormalisedEvent[]) => boolean;
+	timeoutMs?: number;
+}
+
 export interface EventLog {
 	// Stops the stream, writes <logsDir>/podman-events.jsonl, deletes the raw file and returns the normalised file's path.
-	stop(): Promise<string>;
+	// With `until`, first waits (waitFor, bounded by timeoutMs, default 15 s) until the stream satisfies it; if it never does, the
+	// file ends with the {"tail":"incomplete"} marker and the stop goes on (teardown never fails on this).
+	stop(opts?: StopOptions): Promise<string>;
 	// The same, synchronously (podman writes each event straight to the raw file, so SIGTERM loses nothing); for teardown code.
 	stopSync(): string;
 	// The events logged so far (non-destructive): the journal delivers events with a delay, so a test that needs one waits for it here.
@@ -96,6 +104,7 @@ export const startEventLog = (logsDir: string, opts: { workDir?: string } = {}):
 		exit = code;
 	});
 	let file: string | undefined;
+	let tailIncomplete = false;
 	const stopSync = (): string => {
 		if (file) return file;
 		if (exit === undefined && !failure) child.kill('SIGTERM');
@@ -103,12 +112,25 @@ export const startEventLog = (logsDir: string, opts: { workDir?: string } = {}):
 		const rows: NormalisedEvent[] = normaliseEventStream(readFileSync(raw, 'utf8'), isHarnessName);
 		// A stream that died on its own (not by our SIGTERM) is visible, value-free.
 		if (failure || (exit !== null && exit !== undefined && exit !== 0)) rows.push({ unparsed: true, keys: [`podman-events-exit-${failure ? 'error' : String(exit)}`] });
+		const lines = rows.map(r => JSON.stringify(r));
+		if (tailIncomplete) lines.push(JSON.stringify({ tail: 'incomplete' }));
 		file = join(logsDir, 'podman-events.jsonl');
-		writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length > 0 ? '\n' : ''));
+		writeFileSync(file, lines.join('\n') + (lines.length > 0 ? '\n' : ''));
 		rmSync(raw, { force: true });
 		if (!opts.workDir) rmSync(workDir, { recursive: true, force: true });
 		return file;
 	};
 	const read = (): NormalisedEvent[] => normaliseEventStream(readFileSync(raw, 'utf8'), isHarnessName);
-	return { stopSync, read, stop: () => Promise.resolve().then(stopSync) };
+	const stop = async (stopOpts: StopOptions = {}): Promise<string> => {
+		if (stopOpts.until && !file) {
+			const { until } = stopOpts;
+			try {
+				await waitFor('the end of the stack in the events stream', async () => (until(read()) ? true : undefined), { timeoutMs: stopOpts.timeoutMs ?? 15_000, intervalMs: 250 });
+			} catch {
+				tailIncomplete = true;
+			}
+		}
+		return stopSync();
+	};
+	return { stopSync, read, stop };
 };

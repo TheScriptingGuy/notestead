@@ -45,7 +45,7 @@ describe('M1-AC19 real-server guard', () => {
 	});
 
 	afterAll(async () => {
-		downStack(stack);
+		await downStack(stack);
 		await new Promise<void>(resolve => (canary ? canary.close(() => resolve()) : resolve()));
 	});
 

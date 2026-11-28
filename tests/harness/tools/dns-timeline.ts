@@ -42,6 +42,7 @@ try {
 			const where = dirname(probe);
 			const siblings = probes.filter(p => dirname(p) === where);
 			const eventsFile = join(where, 'podman-events.jsonl');
+			const webResolvFile = join(where, 'web-resolv.conf');
 			const web = files.filter(f => dirname(f) === where && f.endsWith('_web_1.log'));
 			inputs.push({
 				runner: runnerOfPath(probe),
@@ -49,6 +50,7 @@ try {
 				probe: readFileSync(probe, 'utf8'),
 				events: existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '',
 				caddy: web.map(f => readFileSync(f, 'utf8')).join('\n'),
+				...(existsSync(webResolvFile) ? { webResolv: readFileSync(webResolvFile, 'utf8') } : {}),
 			});
 		}
 	}
