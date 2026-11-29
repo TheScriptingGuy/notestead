@@ -447,6 +447,29 @@ Record only: `both` (a rolling stall in web's order) occurs on one line; four li
 
 Commits of WO-10: `55db207`, `a6a6da8`, `eb1402e`, `e6768ee`, `2837d15`, and this record. Not pushed: the orchestrator's push of this head is E2 (RU-D10).
 
+## Planner check of WO-10 and ruling RU-D13 (2026-11-29): E2 cleared
+Read and run myself, at head `2f1c7bb`:
+- the commits `55db207`, `a6a6da8`, `eb1402e`, `e6768ee`, `2837d15` and `2f1c7bb`, all with `Agent: qa-specialist`;
+- `jest tests/unit/harness/dnsTimeline.test.ts tests/unit/harness/podmanEvents.test.ts`: 75 of 75 pass.
+
+### RU-D13. The two input corrections in `e6768ee`: both accepted under RU-D7's rule
+- **(1) The reversed-order case.** The RED input put `sA`'s stall at `+1000 ms`, inside `[start, start + 5 s]`. With `web`'s order reversed, `sA` is `web`'s **second** nameserver, and RU-D11 defines `second-only` by a stall of the second nameserver overlapping `[start + 5 s, end]`. So the old expectation contradicted the definition. Moving the stall to `+6000 ms` makes the input express the case.
+  - The correction follows from the test's own input under the plan's definition. It landed before the GREEN (`e6768ee` before `2837d15`). The assertion stays exact.
+  - It also **added** an assertion: in `web`'s own order, the same stall is `none`. That is stronger, not weaker.
+- **(2) `undefined` → `null` for "no `web-resolv.conf`".** In JavaScript, passing `undefined` to a parameter with a default takes the default (`webText`), so the RED's "missing file" case never had a missing file. This is a harness bug in the test helper; the asserted value (`unknown`) is unchanged.
+- **The other checks pass:**
+  - `dns2-c0`: F1 compares as sets and F2 compares in order against the `podman cp` copy, as RU-D9 ordered. Its sensitivity run failed on F2 as required and was reverted.
+  - `u02`'s expected values are unchanged; `u02b` holds E1's real lines, and its sensitivity run failed as required (RU-D12).
+  - The GREEN `2837d15` only adds `webOrder` and the Caddy line's `nearest`. It removes one line (the old `lines` map, now extended) and leaves D7, the precondition and the runner figures untouched. The tool over E1 reproduces V-E1's figures on both runners.
+- **E1's `webOrder` classes** (`both` 1, `first-only` 4, `none` 1) are data for the finding. They are not read here.
+
+### Verdict
+**The branch head `2f1c7bb` is cleared for the E2 push**, or a head whose diff from it touches only `docs/**`. Next:
+1. the orchestrator's push, with the user's approval;
+2. CC-4 (ci-cd) for E2;
+3. V-E2 (QA executor), pooled over E1 and E2;
+4. the AC2 finding (QA planner), or the call for E3 if a runner has `n < 3` pooled.
+
 ## Disputes
 (none yet)
 
