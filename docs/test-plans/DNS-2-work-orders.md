@@ -14,6 +14,7 @@ These orders implement `docs/test-plans/DNS-2.md`. Read that plan first: the sto
 | 7 | WO-6 probe fixture, events logger, stack service (GREEN) | QA executor | `test(harness)`, `test(stack)` | contract dns-2 green, shared sets green |
 | 8 | WO-7 strategy entry | QA executor | `docs(testing)` | |
 | 9 | WO-8 record, HARD STOP | QA executor | `docs(test-plans)` | planner check (signed off, RU-D4) |
+| 9b | WO-10 after V-E1 (RU-D9, RU-D11); its push is E2 (RU-D10) | QA executor | `test(contract)`, `test(harness)` ×3, `docs(test-plans)` | planner check, then the push |
 | 9a | WO-9 the tool keeps contract probes out of D7 (RED → GREEN, RU-D6) | QA executor | `test(harness)` ×2 | must land before E1; independent of CC-1/CC-2 |
 | 10 | CC-1 `runner-dns-evidence` step (AC1) | ci-cd | `ci:` | `dns2-a1-01` green |
 | 11 | CC-2 `dns-timeline` and `aardvark-journal` steps | ci-cd | `ci:` | `dns2-a2-*` green |
@@ -169,6 +170,30 @@ In `docs/test-plans/DNS-2.md`: complete `## RED (DNS-2, …)` and add `## GREEN 
 - **GREEN** (`test(harness)`): `buildReport` classifies a stack by its probe-log name (`_dns-watch_1.log` → `compose`, `nst-*-dnswatch-*.log` → `contract-probe`), computes the runner figures over `compose` stacks only, and lists the others under `controls`. The Caddy join is unchanged (contract probes have no stack `web` log).
 - Runs: `corepack yarn jest tests/unit/harness tests/integration/harness` (green), and the tool once more over the Pi tree (`timeline-pi-wo9.log`): the runner `local` must show `n = 0` with the contract probes under `controls`.
 - Record both in `## GREEN` of the plan (`docs(test-plans)` commit). Then stop and report.
+
+## WO-10: After V-E1: `dns2-c0`, the real 4.9.3 sample and the web-order join (RU-D9, RU-D11)
+The rules of Part A apply. Evidence: `~/joplin-web-app-work/ci-evidence/46245643358/`.
+1. **`dns2-c0` (RU-D9), one `test(contract)` commit:**
+   - F1: `expect([...header.nameservers].sort()).toEqual([...nameservers(base)].sort())`, keeping `toHaveLength(2)`;
+   - F2: `podman cp <probe>:/etc/resolv.conf <logsDir>/probe-resolv.conf` (labelled names only), then `expect(header.nameservers).toEqual(nameservers(<that file>))` in order;
+   - the commit message cites RU-D9 and RU-D7's rule.
+
+   **Sensitivity (no commit):** reverse the F2 expected list in a scratch edit, run `tests/contract/dns-2` once, and confirm `dns2-c0` fails on F2 with the reversed list. Then `git checkout -- tests/contract/dns-2/dns-watch.test.ts`. Log it as `sens/c0-f2.log`.
+2. **`u02` (RU-D9), one `test(harness)` commit:** replace the synthesized 4.9.3 sample with the real container-filtered line or lines from E1's AC1 step, from `x64-job-141292153185.log`. Keep test names only; the container name `nst-runner-evidence-ctr` and its label are test names. Every assertion of `u02` must stay unchanged and pass. If one would have to change: **HARD STOP**.
+3. **RU-D11 (RED → GREEN):**
+   - RED, `test(harness)`: `u21` and `u22` in `tests/unit/harness/dnsTimeline.test.ts`, as the ruling defines them.
+   - GREEN, `test(harness)`: in `tests/support/dnsTimeline.ts`, `webOrder` and `nearest` on each Caddy line, from `web-resolv.conf`; `unknown` when that file is missing.
+   - D7, the precondition and the runner figures are **unchanged**. A diff that touches them is a stop.
+4. **Runs** (one at a time):
+   - `corepack yarn jest tests/unit/harness tests/integration/harness`;
+   - `corepack yarn jest -c jest.contract.config.js tests/contract/dns-2`;
+   - `corepack yarn lint`;
+   - the tool over E1's artifacts: `node tests/harness/tools/dns-timeline.ts ~/joplin-web-app-work/ci-evidence/46245643358/test-results-e2e-ubuntu-24.04 ~/joplin-web-app-work/ci-evidence/46245643358/test-results-e2e-ubuntu-24.04-arm --out test-results/ci/46245643358/dns-timeline-wo10.json`. Check that its `n`, `m`, `c`, precondition and verdict equal V-E1's for each runner. Any difference: **HARD STOP**.
+5. **Record:** add `## WO-10` to the plan (commands, durations, exits, logs, the sensitivity result, and the `webOrder` classes of E1's six Caddy lines with their nearest events, no verdict), commit it as `docs(test-plans)`, and stop. No push: the orchestrator's push of this head is E2 (RU-D10).
+
+## V-E2 (QA executor; after CC-4 for E2)
+- As V-E1, for E2, plus the tool's report pooled over E1 and E2 per runner: pass both runs' artifact dirs in one call.
+- **No verdict.** If a runner has `n < 3` pooled, say so; the planner decides on E3.
 
 ---
 

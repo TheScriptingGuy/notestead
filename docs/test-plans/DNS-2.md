@@ -355,6 +355,51 @@ Runner figures: x64 **n = 1, m = 0, c = 0.302**, tool says `not-established` (`n
 
 **Recommendation: F1 plus F2.** The fix is a `test(contract)` change in `dns-watch.test.ts` only (RU-D7's rule for correcting an expected value applies: it follows from the plan's own RU-D2 and the commit message would say why). **Run bookkeeping for the planner:** the arm64 data and the x64 data are complete and valid, c2, c3, c4 and s1 prove the probe and the events log on 4.9.3 on both runners, and the only red is this assertion. A test commit touches `tests/**`, so a push re-runs e2e (not `docs/**`); whether E1 stays "run 1" with E2 dispatched at the fix head, or the fix push is E2' per the plan table, is the planner's ruling. E2 needs its own CC-3 approval either way.
 
+## Planner rulings RU-D9 to RU-D11 on V-E1 (run 46245643358; 2026-11-29)
+Read myself:
+- `## V-E1` above (commit `cfe9b17`);
+- both runners' `test-results/dns-timeline.json`, including each Caddy line's join class and each `all-ns` episode;
+- `tests/contract/dns-2/dns-watch.test.ts:69-77`.
+
+### RU-D9. `dns2-c0` on x64: the same design error as RU-D2; fix F1 plus F2
+- **Cause, confirmed.** Two containers started with identical `--network A --network B` flags on podman 4.9.3 got their two nameservers in opposite orders. The AC1 step shows the same on the two runners. Podman promises no order, and `dns2-c0`'s ordered comparison asserted one. This is my design error, and the same one RU-D2 corrected in `dns2-s1`. It is not a probe defect: the probe ran, and its data is used in D7 only through the per-nameserver series.
+- **Ruling:**
+  - **F1:** `dns2-c0` compares the header's nameservers with `resolv.base` **as sets**, with the count 2 kept.
+  - **F2:** it adds an **ordered** check of the header against the probe's **own** `/etc/resolv.conf`, read with `podman cp <probe>:/etc/resolv.conf` (the scratch image has no `cat`). The header must be a faithful parse, in order, of the file the probe actually has. This is deterministic and stronger than the old claim.
+  - F3 (mount `resolv.base`) and F4 (one network) are rejected, for the reasons the executor gave: c1 has to run on podman's own two-nameserver file.
+- **F1 is not a weakening** under RU-D7's rule: it follows from the plan's own RU-D2 fact, and the claim the AC needs is still asserted in full. F2 cannot be RED (the probe parses correctly today). Its power to fail is shown by a **sensitivity run**: a scratch edit that reverses the expected list must make F2 fail; it is reverted with `git checkout`. That is in WO-10.
+- **The `u02` 4.9.3 sample:** my word, as RU-D3 reserved. Replace the synthesized sample with E1's real one, from the AC1 step's container-filtered line, with test names only, in the same order (WO-10). Its expected values must stay what the test asserts today (same clock, same fields). If they do not, stop.
+
+### RU-D10. Run bookkeeping
+- **E1 (46245643358) stays run 1 on both runners.** Its compose-stack data is complete and valid on x64 too. The only red is a self-check of the contract probe pair's order. `c1` to `c4` and `s1` passed on podman 4.9.3, which proves the probe, the events log and the tail on both runners. So V-E1's E2' condition (a missing probe log or events file, or `unparsed` lines) did not fire.
+- **The WO-10 push is E2.** A `tests/**` commit triggers `e2e` on push, so the planned `workflow_dispatch` is not needed. This saves one approval; the orchestrator pushes with the user's approval as before. CC-3 is dropped unless E3 is needed.
+- **The AC2 finding needs exactly E1 and E2, pooled per runner (D7).** **E3**, one `workflow_dispatch` at E2's head, is needed only if a runner still has `n < 3` over E1 and E2. Today arm64 has `n = 3` from E1 alone; x64 has `n = 1`.
+- D7's thresholds and verdict rule are **unchanged**. Nothing below changes them after seeing data.
+
+### RU-D11. What E1 shows that needs an order before the finding
+- **The Caddy join on arm64 is mostly `partial`.** Of the 5 lines, 1 is `matched`, 3 are `partial` (the probe shows only a single-nameserver episode in the line's window) and 1 is `unmatched` (`m1-s6a/c1`, the same headless client 40 s after a `partial` line, with no probe stall at all). The precondition passes at exactly 80 %, because D6 counts `partial` as covered.
+  - RU-D5 already said a `partial` line contradicts the simple reading "both nameservers silent at once" and goes into the finding.
+  - A 10.0 s Caddy failure needs web's **first** nameserver silent for 5 s and then its **second** for 5 s. A *rolling* stall, one nameserver after the other, does that without an `all-ns` overlap.
+  - D6's `all-ns` overlap cannot tell a rolling stall from a single-nameserver loss, so the finding needs a descriptive join **in web's order**.
+- **Ordered in WO-10 (RED → GREEN, descriptive only, not part of D7's verdict):**
+  - every Caddy line gets `webOrder`: `both` when web's first nameserver's `ns=…,q=ip` series has a stall overlapping `[start, start + 5 s]` and the second's has one overlapping `[start + 5 s, end]`; otherwise `first-only`, `second-only` or `none`;
+  - every Caddy line also gets its nearest event before (D6's rule, with the 500 ms tolerance of RU-D1);
+  - unit tests `u21` (the four `webOrder` classes, and the 5 s boundary on each side) and `u22` (the Caddy line's nearest event; an event 600 ms after its start is not chosen).
+  - V-E2 re-runs the new tool over E1's artifacts too, so the finding has both runs on one footing.
+- **The empty `podman events --filter type=network` on 4.9.3: no change.** The AC1 container joins its networks at creation, which emits no `connect`; `dns2-c4`, an explicit `podman network connect`, passed on 4.9.3 on both runners. So on CI the triggers are container `start`s, which is what the compose stacks produce. D6 already takes both.
+- **The empty aardvark journal: no change.** aardvark-dns 1.4.0 logs nothing at its default level, and raising it is a runner configuration change, outside AC1 and D8. The finding records the absence.
+- **The many single-nameserver episodes** (arm64 `e2e/stack` 22 of 24; x64 9 of 10): the tool already reports them as H2. They are evidence for the finding, not a defect, and need no order.
+- **A first reading, for the record only (no verdict before E2):** the three arm64 `all-ns` episodes last 5.5 s, 61.5 s and 37.5 s. Two of them start 63 ms and 2 ms after a container `start` (a headless and an extra `web`). The x64 one lasts 55 s and starts 7.0 s after a headless start. Stalls of 30 to 60 s match R0's back-to-back 10 s failures.
+
+### The next dispatches, in order
+1. **QA executor: WO-10** (the work orders): RU-D9 (F1, F2 and the sensitivity run), the `u02` sample, RU-D11 (`u21`, `u22` RED → GREEN), the runs, the record, then stop.
+2. **QA planner:** a short check of WO-10.
+3. **Orchestrator:** push the branch (the user approves). That run is **E2**.
+4. **ci-cd: CC-4** for E2.
+5. **QA executor: V-E2**, with the new tool over E1 and E2.
+6. **QA planner:** the AC2 finding by D7, pooled over E1 and E2 per runner, or the call for E3 if a runner has `n < 3`.
+7. **Architect: AC3.**
+
 ## Disputes
 (none yet)
 
