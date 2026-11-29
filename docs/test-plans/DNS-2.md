@@ -568,6 +568,98 @@ Pooled `h2` (the tool's H2 flag): x64 reported, 26 single-series episodes and 1 
 ### 5. The E3 trigger (RU-D10)
 **Neither runner has `n < 3` after pooling:** x64 `n = 4`, arm64 `n = 4`. So the registered trigger for E3 does not fire. The rest is the planner's. (Single-run values, for the record: E2 alone gave x64 `n = 3` and arm64 `n = 1`.)
 
+## The AC2 finding (QA planner, 2026-11-29; D7 as pre-registered)
+Inputs:
+- the E1 and E2 reports (runs 46245643358 and 46267123357, heads `118ee19` and `bec85fc`, runners `ubuntu-24.04` and `ubuntu-24.04-arm`), with the tool at `bec85fc` over both artifacts (V-E2 §3: identical to the CI JSON, apart from 1 ulp);
+- the pooled run (V-E2 §4);
+- the Pi control (WO-8, WO-9);
+- my own read of both artifacts' `dns-timeline.json` for the episode durations.
+
+### The verdict per runner (D7, pooled over E1 and E2; D7 is never applied to one run alone)
+| runner | precondition (Caddy lines covered) | n | m | c | tail P(X ≥ m; n, c) | **H1** | H2 |
+|---|---|---|---|---|---|---|---|
+| x64 (podman 4.9.3, aardvark-dns 1.4.0) | 27 of 30 = 0.90, no gap: **met** | 4 | 3 | 0.2513 | 0.0515 | **NOT ESTABLISHED** | **reported** (26 of 30 episodes single-series, 1 ip-only) |
+| arm64 (podman 4.9.3, aardvark-dns 1.4.0) | 4 of 5 = 0.80, no gap: **met** | 4 | 2 | 0.2649 | 0.2872 | **REFUTED** | **reported** (50 of 54 episodes single-series, 1 ip-only) |
+| Pi control (podman 5.4.2, aardvark-dns 1.14.0) | no Caddy line | 0 | 0 | 0.09 | | (no stall to judge) | 0 episodes of any kind in 10 795 samples |
+
+- **E2 alone gave "confirmed" on x64** (n 3, m 3, tail 0.0099). That is **not** the verdict: D7 pools every CI run with probe evidence, and the pooled tail is 0.0515.
+- **No E3.** Its registered trigger (`n < 3` on a runner) did not fire. Running more until x64 crosses 0.01 would be optional stopping, which D7 was written to prevent.
+- **What "not established" and "refuted" mean here.** All-nameserver stalls do often begin near a container start: 5 of 8 within 3 s, three of them within 333 ms (gaps 63 ms, 2 ms, −333 ms). But in this harness a container starts so often that 25 to 26 % of all probe time lies in such a window. So the pre-registered test cannot tell the association from chance on x64, and on arm64 it is no better than chance. **"A stall follows a container join" is not supported as the mechanism.**
+
+### What the probe did show (descriptive; D6 definitions)
+- **The failure is specific to the runners' podman stack.** On the Pi there are no stalls at all. On the runners, every CI run had 12 to 27 episodes per runner; the episode lists are in V-E1 §4 and V-E2 §2.
+- **Most silence is per nameserver, and long.** 4 of 30 (x64) and 4 of 54 (arm64) episodes covered both nameservers at once. The single-nameserver episodes last 5 to 60 s (medians 10 to 27 s per run and runner). The all-nameserver episodes last 44 to 80.5 s on x64 (E1: 55; E2: 80.5, 50, 44) and 5.0 to 61.5 s on arm64 (E1: 5.5, 61.5, 37.5; E2: 5.0).
+- **Caddy's 10.0 s failures mostly do not line up with a shared stall the probe saw.** Of the 35 Caddy lines in E1 and E2 (x64 30, arm64 5), in `web`'s own nameserver order (RU-D11):
+
+  | `webOrder` | lines |
+  |---|---|
+  | `first-only` | 25 |
+  | `both` | 5 |
+  | `second-only` | 1 |
+  | `none` | 4 |
+
+  - **`first-only` (25 lines).** The probe saw `web`'s first nameserver silent in the first 5 s. Over the same next 5 s, the probe's own queries to `web`'s second nameserver were answered in under 1 s (about 10 of them), yet `web`'s query to it went unanswered.
+  - **`none` (4 lines).** The probe saw no stall at all in the window.
+
+  So in at least 29 of 35 failures, a nameserver that answered the probe did not answer `web` at the same time. **The silence is per nameserver and, at least in part, per client container**, not one aardvark-wide pause.
+- **This is H2 (queries lost per nameserver), plus an H3 element (per client).** H3's strict form, "the probe is blind", is ruled out by the precondition (0.90 and 0.80, with no probe gaps).
+- **One mechanism this points to, as a hypothesis only:** per-flow state on the 4.9.3 networking path between the client container and the aardvark gateway, such as netavark 1.4.0's firewall and conntrack handling while containers come and go. It is consistent with the Pi (netavark and aardvark 1.14.0) showing nothing. It was **not** tested here, and no further QA run is ordered for it.
+- **Who sees it, as listed in V-E1 and V-E2:**
+  - the headless readiness ping, through `back`, right after a headless start;
+  - the browser's `POST /api/sessions` (device and E2E logins) through `front`;
+  - an E2E share read.
+
+  The 100 MiB `PUT` of RU-26 is in the same class.
+
+### DNS2-AC1 and DNS2-AC2 status
+- **DNS2-AC1: PASS.**
+  - The static checks `dns2-a1-01`, `n01…n07` and `a1-02` are green.
+  - The CI values are recorded in V-E1 §1 and §2, and V-E2 §1: on both runners podman `4.9.3+ds1-1ubuntu0.2`, netavark `1.4.0-4`, aardvark-dns `1.4.0-5`, event logger `journald`; the two-network `resolv.conf` has `search dns.podman dns.podman` and the two gateways, in an order that varies between runs.
+  - The step changed nothing: every fallback stayed silent.
+- **DNS2-AC2: PASS**, pending the lead's review.
+  - The probe, the events log and the timeline join are built and unit-tested (u01 to u22, u02b).
+  - The planted-stall NEG (`dns2-c2`, `c3`) and the no-fault control (`dns2-c1`) are green on the Pi and on both runners (E2; E1 also green, apart from x64 `c0`'s order assertion, which RU-D9 fixed).
+  - There is CI evidence from two runs per runner.
+  - The written finding is above, per runner, with the excerpts in V-E1 §4 and V-E2 §2 (the 29-line x64 table) and the episode list here.
+- **The story rule is untouched:** every `lookup server` line of E1 and E2 is listed with its duration (all 10.000 to 10.002 s), and none is excused.
+
+### Hand-off to the architect for DNS2-AC3
+The decision is the architect's. QA only states what the evidence implies for each candidate, and what QA needs from the decision.
+
+**Facts the decision must cover:**
+- per-nameserver silences of 5 to 60 s;
+- shared silences of up to 80 s;
+- failures that are per client;
+- no silence at all on podman 5.4.2 / aardvark-dns 1.14.0 in our sample;
+- users on Ubuntu 24.04's distro podman are on the affected versions.
+
+**The candidates in the backlog, against the evidence:**
+1. **Caddy dial retries (`lb_try_duration` / `lb_try_interval`).**
+   - Safe for POST, because a failed lookup sends nothing.
+   - Each retry is a new lookup, and so a new chance on the same nameservers. With silences of 5 to 60 s, a try duration that covers most of them would push the dead-server bound well past DNS1-AC3's **15 s**: at least the 10 s of one lookup plus one retry, so 20 s or more, and 60 s or more to cover the long ones. **Any value above 15 s needs an ADR-0002 amendment with the new bound, approved before work starts.**
+   - It helps the browser path and the headless path alike.
+2. **A faster first retry in the headless supervisor.** It shortens the visible window, now 30 s plus the dial, on the headless path only. It does not remove the 502, and it does not help the browser's login.
+3. **A newer aardvark-dns or netavark on the runner (ci-cd P4).** The Pi control suggests the version matters, but this is a supply-chain change of the environment under test, and it does nothing for users on the distro packages. At most it is a CI choice, made **together with** a user-facing answer.
+4. **The DNS-1 rejections, re-read.**
+   - `dns_opt timeout:1` was rejected because "a shared stall silences both gateways". The new data show that most failures are **not** shared stalls. But the per-nameserver silences last 5 to 60 s, much longer than a resolver retransmit window, so faster retransmits alone are unlikely to help either. QA sees no reason to reopen it unless the architect has a mechanism.
+   - A longer `dial_timeout` stays rejected, for the same AC3 reason.
+5. **Not in the backlog list; for the architect to weigh or to reject on the record:**
+   - (a) keep the last good address of `server` across a resolver failure, so that a failed lookup does not fail a dial. This applies to `web`'s upstream only, and only if Caddy or the image can do it without forking upstream;
+   - (b) state the affected podman/aardvark versions as a known limitation for self-hosting users (M5 compose docs), with the version where it is not seen.
+
+**What QA needs in the decision record, to write WO-L1 and WO-L2:**
+- the chosen mitigation or mitigations, per path (browser, headless);
+- **the dead-server bound in force** (15 s, or the amended value with its ADR-0002 amendment);
+- the expected behaviour during a silence shorter than the bound and during one longer than it (a 200, or a 502 within what time);
+- whether the runner environment changes (P4) and, if so, which runs count for AC4 before and after.
+
+**QA's fixtures for AC5, planned:**
+- F-STALL: one nameserver silent for a set time, then answering;
+- an added "per client" variant: the sink silent only for the client under test;
+- both used against the image with and without the mitigation (the NEG), plus `tests/contract/dns-1` unchanged except for an amended bound.
+
+QA writes the regression tests (RED) after the decision and before the SE starts.
+
 ## Disputes
 (none yet)
 
