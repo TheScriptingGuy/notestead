@@ -1,9 +1,10 @@
 # ADR-0012: Name-resolution stalls on podman 4.x (aardvark-dns 1.4.0): move the container CI jobs to Ubuntu 26.04 runners, keep the proxy's bounds, state the affected versions as a known limitation
 
 ## Status
-**Proposed** (architect, 2026-11-29). This is the DNS2-AC3 decision record (`docs/backlog/M2.md` §DNS-2; `docs/test-plans/DNS-2.md`, "The AC2 finding" and its hand-off). It is **not in force** until the user approves it, because it changes two things the user decided or accepted:
-- the CI runners (gate-1 decision Q5, and ADR-0007 §Where things run: `ubuntu-24.04` and `ubuntu-24.04-arm`). The amendment is written into ADR-0007 as **Proposed** and is not applied;
-- the user-facing known limitations (a new L23, text below, added to ARCHITECTURE §9 only on approval).
+**Accepted** by the user on 2026-11-29, as recommended on both questions of O7 (ARCHITECTURE §14.3): (1) the e2e `test` job moves to `ubuntu-26.04` and `ubuntu-26.04-arm`, with `@playwright/test` 1.59.1 → 1.61.1, and the proxy gets no retry; (2) known limitation L23 is accepted, and the 15 s bound stays. Proposed by the architect on 2026-11-29 as the DNS2-AC3 decision record (`docs/backlog/M2.md` §DNS-2; `docs/test-plans/DNS-2.md`, "The AC2 finding" and its hand-off). With it, the user accepted:
+- ADR-0007 amendment A5 (the CI runners; it updates gate-1 decision Q5);
+- L23, now in ARCHITECTURE §9;
+- M5-AC15 (the deploy guide states L23).
 
 **DNS1-AC3's 15 s cap does not change.** No ADR-0002 amendment is needed: the `web` proxy keeps `dial_timeout 10s` and gets no retries (ADR-0002 rule set and `deploy/web/Caddyfile` unchanged).
 
@@ -45,7 +46,7 @@
 2. **Browser path (browser → `web` → `server`): no change.** No `lb_try_duration`, `lb_try_interval` or `lb_retries`, and no `dns_opt`. `dial_timeout` stays 10 s.
 3. **Headless path (headless → `web:8089` → `server`): no change.** The supervisor's 30 s retry (`packages/headless/src/stopTheWorldStrategy.ts:76`) stays. A faster first retry (DNS-1 worklog follow-up d) is not part of DNS-2, because it removes no lookup line. It stays available as a separate UX story if the user wants it.
 4. **The dead-server bound in force stays DNS1-AC3's: 502 or 504 within 15 s.** The proxy actually ends a lookup that gets no answer at about 10 s.
-5. **The affected versions become known limitation L23** (text below), added to ARCHITECTURE §9 on approval. The deploy guide states it (M5-AC15, Proposed).
+5. **The affected versions become known limitation L23** (text below), now in ARCHITECTURE §9. The deploy guide states it (M5-AC15).
 6. **The probe stays.** `dns-watch`, the events log, the timeline step and the AC1 evidence step stay in every compose stack and every e2e run. They are the detection if a later runner image or podman release brings the stalls back.
 
 ### What QA tests (for WO-L1 and WO-L2)
@@ -80,7 +81,7 @@
   - A run qualifies only if its AC1 block shows podman 5.x and aardvark-dns ≥ 1.14 on both runners. A run that doesn't qualify goes to the planner; it is not skipped silently.
   - Probe episodes in AC4 runs are recorded, and any episode is routed to the architect. They do not change AC4's verdict, which the user defined on lookup lines.
 
-### Proposed known limitation L23 (for ARCHITECTURE §9; applied on approval)
+### Known limitation L23 (accepted 2026-11-29; the text in ARCHITECTURE §9)
 > **L23. On podman 4.x hosts (aardvark-dns 1.4.0: Ubuntu 24.04's and Debian 12's distribution podman, and Raspberry Pi OS based on Debian 12), a request through the web proxy sometimes fails with a 502 after 10 s.** On those versions, podman's DNS service sometimes stops answering one container for 5 to 75 s, which we measured on Ubuntu 24.04 (DNS-2). It affects every container name that a container resolves: the web proxy's `JOPLIN_SERVER_URL` when it names a container, the headless service's `web`, and `cloudflared`'s `web`. A failed request reaches nothing, so nothing is applied twice or lost. The web app and the headless service try again on their next sync, and a login that fails can be retried. **Use podman 5.4 or newer (aardvark-dns 1.14 or newer, for example Debian 13 or Ubuntu 26.04), or Docker.** On an older podman, an IP address in `JOPLIN_SERVER_URL` removes the proxy's own lookup, but the other two names remain. We did not see this on podman 5.4.2, and we have not tested Debian 12.
 
 ## Alternatives considered

@@ -1,7 +1,7 @@
 # ADR-0007: Test strategy and harness
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day and on 2026-10-16 for M1 as built (see Amendments). Proposed in Phase A (2026-10-03). The QA specialist owns and expands it in `docs/testing/strategy.md` once the plan is approved.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day, on 2026-10-16 for M1 as built, and on 2026-11-29 (A5, ADR-0012: container CI on Ubuntu 26.04) (see Amendments). Proposed in Phase A (2026-10-03). The QA specialist owns and expands it in `docs/testing/strategy.md` once the plan is approved.
 
 ## Context
 - **Upstream has no tests for the web build and no CI job builds it** (findings §1). Our suite is therefore the only gate between an upstream bump and the user's notes.
@@ -73,7 +73,7 @@
 - **Never point a test at the user's real server.** The harness refuses any `JOPLIN_SERVER_URL` that isn't a container it started.
 
 ### Where things run
-- **CI (GitHub Actions):** `ubuntu-24.04` (x64) and `ubuntu-24.04-arm` (arm64) run lint, unit, integration, contract and E2E. The web bundle is built **once on x64** (ADR-0001) and both architectures consume it as an artifact.
+- **CI (GitHub Actions):** `ubuntu-24.04` (x64) and `ubuntu-24.04-arm` (arm64) run lint, unit, integration, contract and E2E. *(Amended 2026-11-29, A5: the contract and E2E job, which starts podman stacks, runs on `ubuntu-26.04` and `ubuntu-26.04-arm`.)* The web bundle is built **once on x64** (ADR-0001) and both architectures consume it as an artifact.
 - **Pi:** the same commands, one heavy job at a time, Playwright with `workers: 1`.
   - Locally, Playwright uses the installed Chromium (`~/.cache/ms-playwright`). An explicit `executablePath` is allowed when the revision differs, which S4 proved works.
   - CI uses the official multi-arch Playwright container image at the pinned Playwright version. *(Superseded 2026-10-16: Chromium is installed on the runner. See Amendments (2026-10-16).)*
@@ -129,14 +129,14 @@ Playwright reserves `headless` for its own browser option, so a fixture with tha
 - **Enforcement:** the QA test plan names each disruptive test and how it is isolated, and the lead checks it in review. Writing a lint rule for this is not worth it yet.
 
 ### A4. CI installs Playwright's pinned Chromium on the runner (replaces "the official Playwright container image" in §Where things run)
-- **As built** (M1-S8, `.github/workflows/e2e.yml`, step "Playwright's Chromium"): the contract and E2E jobs run directly on `ubuntu-24.04` and `ubuntu-24.04-arm`. They install the browser with `corepack yarn playwright install --with-deps chromium`. That is the browser revision that the repo's pinned `@playwright/test` (`package.json`, 1.59.1) expects, with the OS packages from Playwright's own dependency list. It is the same revision the matching container image would carry.
+- **As built** (M1-S8, `.github/workflows/e2e.yml`, step "Playwright's Chromium"): the contract and E2E jobs run directly on `ubuntu-24.04` and `ubuntu-24.04-arm`. They install the browser with `corepack yarn playwright install --with-deps chromium`. That is the browser revision that the repo's pinned `@playwright/test` (`package.json`, 1.59.1; 1.61.1 from A5) expects, with the OS packages from Playwright's own dependency list. It is the same revision the matching container image would carry.
 - **`NOTESTEAD_CHROMIUM` is never set in CI.** With `CI` set, `tests/e2e/support/chromium.ts` uses the pinned Playwright browser and never falls back to another revision. The acceptance test `M1-S8-E07` checks that the workflow installs only Playwright's own Chromium and sets no `NOTESTEAD_CHROMIUM`. Locally, the S4 rule is unchanged: the installed revision, through `executablePath` when it differs.
 - **Why not the container image:** the harness's globalSetup starts the stack with rootless podman compose. A job container can't host nested rootless podman unless we grant it privileges we must not grant (`docs/worklog/M1-S8.md` §ADR deviations).
 - **Upgrade impact:** a Playwright bump changes the CI browser revision in the same commit, because it's tied to the lockfile. `--with-deps` also pulls apt packages at job time, which is a moving input. If that breaks a run, the fix is in CI, not in the product.
 - **Verification:** M1-S8 X1–X9 on runs 38874722165 and 38881804121 (`docs/test-plans/M1-S8.md`). Both runners showed 3/3 E2E with no retry.
 
-## Amendment A5 (PROPOSED 2026-11-29, DNS2-AC3, ADR-0012; not in force until the user approves it)
-This amendment is not applied. §Where things run and A4 stay as written until the user approves ADR-0012.
+## Amendment A5 (Accepted by the user on 2026-11-29; DNS2-AC3, ADR-0012)
+This amendment replaces the runner names in §Where things run and the Playwright version in A4.
 - **Container CI runs on Ubuntu 26.04.** The `e2e.yml` job `test`, which is the only job that starts podman stacks or installs Playwright, runs on `ubuntu-26.04` (x64) and `ubuntu-26.04-arm` (arm64).
   - The reason: Ubuntu 24.04's podman 4.9.3 with aardvark-dns 1.4.0 loses DNS answers for 5 to 75 s, per nameserver and per client (DNS-2's AC2 finding). The Pi, on podman 5.4.2, shows none.
   - Jobs that start no containers (`ci.yml`, `web-bundle.yml`, the `bundle` job) may stay on `ubuntu-24.04`. The web bundle is still built once on x64 (ADR-0001).
