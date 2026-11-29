@@ -460,9 +460,9 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		const webText = `search dns.podman\nnameserver ${nsA}\nnameserver ${nsB}\n`;
 		const caddyLine = JSON.stringify({ level: 'error', ts: (T0 + S) / 1000 + 10, msg: 'dial tcp: lookup server: i/o timeout', request: { remote_ip: '10.89.0.9', method: 'GET', uri: '/x' }, duration: 10, status: 502 });
 		// a stall is one timeout sample [t, t + ms]; both series exist and are otherwise healthy
-		const withStalls = (stalls: S[], webResolv: string | undefined = webText, events = ''): ReturnType<typeof buildReport>['runners'][string]['stacks'][number]['caddy']['lines'][number] => {
+		const withStalls = (stalls: S[], webResolv: string | null = webText, events = ''): ReturnType<typeof buildReport>['runners'][string]['stacks'][number]['caddy']['lines'][number] => {
 			const log = probe(...lines([{ t: 0, s: sA, ms: 1 }, { t: 0, s: sB, ms: 1 }, ...stalls, { t: 90_000, s: sA, ms: 1 }, { t: 90_000, s: sB, ms: 1 }]));
-			return buildReport([{ runner: 'r', stack: 's', probe: log, events, caddy: caddyLine, ...(webResolv === undefined ? {} : { webResolv }) }]).runners.r.stacks[0].caddy.lines[0];
+			return buildReport([{ runner: 'r', stack: 's', probe: log, events, caddy: caddyLine, ...(webResolv === null ? {} : { webResolv }) }]).runners.r.stacks[0].caddy.lines[0];
 		};
 		const stallOf = (series_: string, t: number, ms = 1000): S => ({ t, s: series_, ms, ok: false, n: 0, error: 'timeout' });
 
@@ -478,8 +478,10 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 
 		test('u21 web\'s order, not the probe\'s: with web\'s nameservers reversed the same stalls are second-only first', () => {
 			const reversed = `nameserver ${nsB}\nnameserver ${nsA}\n`;
-			expect(withStalls([stallOf(sA, S + 1000)], reversed).webOrder).toBe('second-only');
-			expect(withStalls([stallOf(sA, S + 1000)], reversed).webFirstNameserver).toBe(nsB);
+			// sA stalls in the second half: its web's second nameserver when reversed, so second-only; in web's own order (sA first) it is none
+			expect(withStalls([stallOf(sA, S + 6000)]).webOrder).toBe('none');
+			expect(withStalls([stallOf(sA, S + 6000)], reversed).webOrder).toBe('second-only');
+			expect(withStalls([stallOf(sA, S + 6000)], reversed).webFirstNameserver).toBe(nsB);
 		});
 
 		test('u21 the 5 s boundary, on each side, inclusive: a first-nameserver stall starting at +5000 counts, at +5001 not', () => {
@@ -493,7 +495,7 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		});
 
 		test('u21 unknown without web-resolv.conf', () => {
-			expect(withStalls([stallOf(sA, S + 1000), stallOf(sB, S + 6000)], undefined).webOrder).toBe('unknown');
+			expect(withStalls([stallOf(sA, S + 1000), stallOf(sB, S + 6000)], null).webOrder).toBe('unknown');
 			expect(withStalls([stallOf(sA, S + 1000)], '').webOrder).toBe('unknown');
 		});
 
