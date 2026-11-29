@@ -48,6 +48,7 @@ try {
 				runner: runnerOfPath(probe),
 				stack: siblings.length > 1 ? `${stackOfPath(probe)}#${probe.slice(probe.lastIndexOf('/') + 1)}` : stackOfPath(probe),
 				probe: readFileSync(probe, 'utf8'),
+				probeFile: probe.slice(probe.lastIndexOf('/') + 1),
 				events: existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '',
 				caddy: web.map(f => readFileSync(f, 'utf8')).join('\n'),
 				...(existsSync(webResolvFile) ? { webResolv: readFileSync(webResolvFile, 'utf8') } : {}),

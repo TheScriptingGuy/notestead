@@ -314,6 +314,8 @@ export interface StackInput {
 	caddy: string;
 	// web's /etc/resolv.conf of the same stack (web-resolv.conf), when the stack kept it
 	webResolv?: string;
+	// the probe log's file name: `*_dns-watch_1.log` is a compose stack, `nst-*-dnswatch-*.log` a contract probe (RU-D6); none means compose
+	probeFile?: string;
 }
 
 export interface EpisodeReport extends Episode {
@@ -321,9 +323,12 @@ export interface EpisodeReport extends Episode {
 	within: boolean;
 }
 
+export type StackKind = 'compose' | 'contract-probe';
+
 export interface StackReport {
 	runner: string;
 	stack: string;
+	kind: StackKind;
 	header: ProbeHeader | null;
 	samples: number;
 	malformed: number;
@@ -341,8 +346,17 @@ export interface StackReport {
 	errors: Record<string, Record<string, number>>;
 }
 
+export interface Control {
+	stack: string;
+	kind: 'contract-probe';
+	episodes: number;
+}
+
 export interface RunnerReport {
+	// compose stacks only: the only data of the decision rule
 	stacks: StackReport[];
+	// the contract probes (no-fault control and planted stalls), judged by their own tests, never part of n, m or c
+	controls: Control[];
 	n: number;
 	m: number;
 	c: number;
@@ -377,6 +391,8 @@ const parseEvents = (text: string): { events: PodmanEvent[]; unparsed: number; i
 	return { events: events.sort((a, b) => a.t - b.t), unparsed, incomplete };
 };
 
+const kindOf = (probeFile: string | undefined): StackKind => (probeFile !== undefined && /(^|\/)nst-.*-dnswatch-.*\.log$/.test(probeFile) ? 'contract-probe' : 'compose');
+
 const stackReport = (input: StackInput): StackReport => {
 	const log = parseProbeLog(input.probe);
 	const { events, unparsed, incomplete } = parseEvents(input.events);
@@ -396,6 +412,7 @@ const stackReport = (input: StackInput): StackReport => {
 	return {
 		runner: input.runner,
 		stack: input.stack,
+		kind: kindOf(input.probeFile),
 		header: log.header,
 		samples: log.samples.length,
 		malformed: log.malformed,
@@ -422,7 +439,9 @@ const stackReport = (input: StackInput): StackReport => {
 export const buildReport = (inputs: StackInput[]): Report => {
 	const runners: Record<string, RunnerReport> = {};
 	for (const runner of [...new Set(inputs.map(i => i.runner))]) {
-		const stacks = inputs.filter(i => i.runner === runner).map(stackReport);
+		const all = inputs.filter(i => i.runner === runner).map(stackReport);
+		const stacks = all.filter(x => x.kind === 'compose');
+		const controls: Control[] = all.filter(x => x.kind === 'contract-probe').map(x => ({ stack: x.stack, kind: 'contract-probe', episodes: x.episodes.length }));
 		const allNsEpisodes = stacks.flatMap(s => s.episodes).filter(e => e.scope === 'all-ns' && e.durationMs >= stalledMs);
 		const n = allNsEpisodes.length;
 		const m = allNsEpisodes.filter(e => e.within).length;
@@ -437,6 +456,7 @@ export const buildReport = (inputs: StackInput[]): Report => {
 		const ipOnly = episodes.filter(e => e.ipOnly).length;
 		runners[runner] = {
 			stacks,
+			controls,
 			n,
 			m,
 			c,
