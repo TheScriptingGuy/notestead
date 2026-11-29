@@ -452,6 +452,7 @@ Routed to the architect by channels.md §11 and recorded: the D7 rule (above), a
 | **O2** | **Approve the repo rename** to `TheScriptingGuy/notestead` **and the first push** | when CI is needed: M1-AC9 and M1-AC22 (M1-S3/S8) | Approve both together once M1-S1…S7 are green on the Pi, so the first push already contains a working skeleton. |
 | **O3** | **Confirm the Docker Hub and npm accounts `thescriptingguy` are yours**, with 2FA on | npm before Phase 1b; Docker Hub before Phase 2 | Confirm before M5-S3 starts. |
 | **O4** | **How claude.ai connectors authenticate through Access.** Not verified yet: as far as we know, claude.ai custom connectors use OAuth and can't send static headers (`Authorization: Bearer …`, `CF-Access-Client-Id/-Secret`). Cloudflare Access can act as the OAuth server for a self-hosted MCP application (Cloudflare changelog 2025-08-26). The origin then receives a `Cf-Access-Jwt-Assertion` and not our bearer token. | M5-S4, before M5-AC14 is finalised | A short spike in M5-S4 with the user's Cloudflare account. If claude.ai can't send our bearer token, **keep the bearer mandatory for header-capable clients** (Claude Code, Claude Desktop) and add an opt-in second credential for the tunnel path only: an Access JWT that `web` validates (team JWKS, application AUD) and that maps to a separately revocable MCP identity. This relaxes ADR-0008's "bearer always mandatory" rule, so it needs your explicit OK. |
+
 ### 14.3 Decided after gate 1
 
 | # | Question | The user's decision | Applied in |
