@@ -240,6 +240,46 @@ Read myself: `## GREEN` above, `git log 4c6c479..62ad907` (9 commits, all `Agent
 ### Can ci-cd start?
 **Yes.** CC-1 and CC-2 (in the work orders, now complete with the checker's exact requirements) touch only `.github/**`, and WO-9 only `tests/**`, so they are independent. Whichever the orchestrator dispatches first, **E1 is pushed only after both are committed and I have checked them** (a short check, no new runs beyond the static tests and the WO-9 unit set).
 
+## Pre-E1 check and rulings RU-D7, RU-D8 (planner, 2026-11-29)
+Read and run myself, at head `01d4170`:
+- the commits `6056835`, `934b81a`, `6059e36`, `8bfcbf3`, `ccbab5b`, `0e9a6a4` and `01d4170`;
+- `node --test 'tests/acceptance/dns-2/*.test.mts'`: 18 of 18 pass;
+- `jest tests/unit/harness/dnsTimeline.test.ts tests/unit/harness/podmanEvents.test.ts`: 62 of 62 pass.
+
+Every commit since `d478073` that touches `tests/**` carries `Agent: qa-specialist`. The ci-cd commits touch only `.github/workflows/e2e.yml` and `docs/worklog/DNS-2.md`.
+
+### RU-D7. `934b81a` (u19/u20 expected episode count 1 → 3): accepted, not a weakening
+- **The input says 3.** The planted probe in the test file has three stall windows (`[11 000, 12 000]`, `[42 000, 43 000]`, `[80 000, 81 000]`) on both series. D6 makes each window its own `all-ns` episode, because `ok` samples lie between them. So the correct count is 3, and the RED's 1 was a typo in the expectation, not a property of the tool.
+- **The RED failed for the right reason.** `red/unit-wo9.log` failed on the missing `kind` and `controls`, before any episode count was compared.
+- **The fix came before the GREEN** (`934b81a` before `6059e36`), so it could not have been fitted to the implementation's output.
+- **The assertion is still an exact equality**, now with the right value. The figures that matter for RU-D6, that the runner's `n`, `m`, `c` and verdict equal those of the compose stack alone, did not change.
+- **Rule for the future:** a RED test's expected value may be corrected after the RED commit only when all of these hold:
+  - the correction follows from the test's own input under the plan's definitions;
+  - it lands before the GREEN;
+  - the assertion stays exact;
+  - the commit message says why.
+
+  Anything else is a stop for the planner.
+
+### RU-D8. The ci-cd deviations: all accepted
+- **The fallback text `network-remove exit $?`: accepted.** The checker flags `rm ` anywhere on a line outside `podman network rm` / `podman rm`. It is stricter than needed, and in a read-only check that is the safe direction, so the checker stays as it is.
+- **The evidence step right after `id: podman`, with `continue-on-error: true` and no `if:`: accepted.** That is the CC-1 order. It runs before the browser install and before every test, so it can never be skipped on a normal run, and it cannot block the tests.
+- **`dns-timeline` and `aardvark-journal` after `l20` and before "Job summary": accepted.** Both are after `gate` and before the upload, which is what `dns2-a2-01…03` require. The timeline uses `NOTESTEAD_RUNNER` because the CI folder is `test-results`, as the L20 step does.
+- **The gate duration read from the job log and the jobs API, with no workflow change: accepted** (RU-D4 asked only for the number).
+- **`podman events --filter type=network` is unverified on 4.9.3: accepted, as a RECORD for E1.** If 4.9.3 rejects the filter, the fallback prints the exit code, and the container-filtered line still gives `u02` its real 4.9.3 sample.
+- **What E1 must show, each item a RECORD for V-E1 or an E2' trigger as V-E1 says:**
+  - the evidence block in both job summaries;
+  - the network events line's exit code;
+  - `dns-watch` healthy on podman 4.9.3 (RU-D3a);
+  - the `dns-timeline` step's summary present on both runners. GitHub drops a step summary over 1 MiB; if that happens, it is a RECORD, and the JSON in the artifact is the evidence;
+  - `test-results/dns-timeline.json` in both artifacts;
+  - the journal step's output or its permission error.
+
+### Verdict
+**E1 is cleared to push** at head `01d4170`, or at a head whose diff from it touches only `docs/**`, which `e2e.yml` ignores.
+- After E1: CC-4 downloads the evidence, then V-E1 (QA executor) tabulates it per compose stack (RU-D6).
+- E2, the `workflow_dispatch` at the same head, follows only if V-E1 finds no E2' trigger.
+
 ## Disputes
 (none yet)
 
