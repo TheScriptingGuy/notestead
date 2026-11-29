@@ -293,3 +293,10 @@ The `e2e` run used the kept images `notestead-web:stack-test`, `notestead-dns-wa
 - `downStack` is now async (the tail wait uses `waitFor`; the lint rule forbids a sync sleep). Its callers (`globalSetup`, `cli.ts`, `ac19-guard`, `stack-probe`) await it. The events logger is stopped after the compose `down` and before the label sweep.
 - The upload gate takes about 30 minutes over the whole local `test-results` (3 200 files of old stories' evidence, CPU-bound in the redaction); on a CI tree it is small. Not a defect of this story; recorded for the planner.
 - WO-L2's F-STALL and the AC1/AC2 CI steps are not started.
+
+## WO-9 (RU-D6, 2026-11-29, Pi arm64): the report keeps contract probes out of D7
+- **RED** (`red/unit-wo9.log`, 5 s): `u19` (two tests) and `u20` fail, 3 failed and 51 passed (no `kind`, no `controls`).
+- **GREEN** (`green/unit-wo9.log`, 35 s, exit 0): `corepack yarn jest tests/unit/harness tests/integration/harness`, 44 suites, 352 tests. `corepack yarn lint`: 85 s, exit 0 (`green/lint-wo9.log`). One test-data fix between them: the planted log has three stall windows, so the control's count is 3, not 1 (assertions on the classification unchanged).
+- `buildReport` classifies a stack by the probe-log name (`StackInput.probeFile`, set by the tool): `_dns-watch_1.log` or no name is `compose`, `nst-*-dnswatch-*.log` is `contract-probe`. The runner's `stacks`, `n`, `m`, `c`, verdict, `precondition` and `h2` come from compose stacks only; the probes are under `controls` as `{stack, kind, episodes}`.
+- **The tool over the Pi tree** (`green/timeline-pi-wo9.log`, `dns-timeline-pi-wo9.json`): runner `local` has `n = 0`, `m = 0`, `c = 0.091`, verdict `not-established` (`n-below-3`), 6 compose stacks, and 12 controls (`dns2-c1` 0 episodes, `dns2-c2` 8 planted episodes). The earlier misleading `n = 4, refuted` is gone.
+- RU-D5 reporting fields are already in the report (`resolvOrderMatchesWeb` and `webFirstNameserver` per Caddy line, from `3cd9f35`); WO-9 names no further field.
