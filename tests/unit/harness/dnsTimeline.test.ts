@@ -419,6 +419,42 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		});
 	});
 
+	describe('dns2-u19 dns2-u20 contract probes are controls, not data (RU-D6)', () => {
+		const composeFile = 'nst-e2e-abc_dns-watch_1.log';
+		const probeFile = 'nst-dns2-c2-dnswatch-probe-only-run1.log';
+		const windows: [number, number][] = [[11_000, 12_000], [42_000, 43_000], [80_000, 81_000]];
+		const stalled = probe(...lines(series(sA, 0, 100_000, windows), series(sB, 0, 100_000, windows)));
+		const healthy = probe(...lines(series(sA, 0, 100_000), series(sB, 0, 100_000)));
+		const events = [ev(10_000, 'start'), ev(40_000, 'start')].map(e => JSON.stringify(e)).join('\n');
+		const compose = { runner: 'r', stack: 'nst-e2e-abc', probe: healthy, events, caddy: '', probeFile: composeFile };
+		const planted = { runner: 'r', stack: 'contract/dns-2/dns2-c2#probe', probe: stalled, events, caddy: '', probeFile };
+
+		test('u19 the runner figures are those of the compose stack alone; the probe is listed as a control', () => {
+			const alone = buildReport([compose]).runners.r;
+			const both = buildReport([compose, planted]).runners.r;
+			expect([both.n, both.m, both.c, both.verdict]).toEqual([alone.n, alone.m, alone.c, alone.verdict]);
+			expect(both.n).toBe(0);
+			expect(both.stacks.map(x => [x.stack, x.kind])).toEqual([['nst-e2e-abc', 'compose']]);
+			expect(both.controls).toEqual([{ stack: 'contract/dns-2/dns2-c2#probe', kind: 'contract-probe', episodes: 1 }]);
+			expect(both.h2).toEqual(alone.h2);
+			expect(both.precondition).toEqual(alone.precondition);
+		});
+
+		test('u19 the classification follows the probe-log name; without a name a stack is a compose stack', () => {
+			expect(buildReport([{ ...planted, probeFile: undefined }]).runners.r.stacks.map(x => x.kind)).toEqual(['compose']);
+			expect(buildReport([{ ...compose, probeFile: 'x_dns-watch_1.log' }, { ...planted, stack: 'p2' }]).runners.r.controls.map(c => c.stack)).toEqual(['p2']);
+		});
+
+		test('u20 a runner with only contract probes has n = 0, is not established (n below 3) and lists them as controls', () => {
+			const r = buildReport([planted, { ...planted, stack: 'contract/dns-2/dns2-c1#probe', probe: healthy }]).runners.r;
+			expect([r.n, r.m]).toEqual([0, 0]);
+			expect(r.verdict.verdict).toBe('not-established');
+			expect(r.verdict.reason).toBe('n-below-3');
+			expect(r.stacks).toEqual([]);
+			expect(r.controls.map(c => [c.stack, c.episodes])).toEqual([['contract/dns-2/dns2-c2#probe', 1], ['contract/dns-2/dns2-c1#probe', 0]]);
+		});
+	});
+
 	describe('dns2-u14 probe gaps', () => {
 		test('no sample start for 2.5 s outside a stall is a gap; exactly 2 s is not', () => {
 			const log = parsed(...lines([{ t: 0, s: sA, ms: 1 }, { t: 500, s: sA, ms: 1 }, { t: 3000, s: sA, ms: 1 }, { t: 5000, s: sA, ms: 1 }]));
