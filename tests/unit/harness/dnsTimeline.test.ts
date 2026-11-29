@@ -455,6 +455,74 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 		});
 	});
 
+	describe('dns2-u21 dns2-u22 the Caddy line in web\'s order (RU-D11, descriptive, not part of D7)', () => {
+		const S = 20_000;
+		const webText = `search dns.podman\nnameserver ${nsA}\nnameserver ${nsB}\n`;
+		const caddyLine = JSON.stringify({ level: 'error', ts: (T0 + S) / 1000 + 10, msg: 'dial tcp: lookup server: i/o timeout', request: { remote_ip: '10.89.0.9', method: 'GET', uri: '/x' }, duration: 10, status: 502 });
+		// a stall is one timeout sample [t, t + ms]; both series exist and are otherwise healthy
+		const withStalls = (stalls: S[], webResolv: string | undefined = webText, events = ''): ReturnType<typeof buildReport>['runners'][string]['stacks'][number]['caddy']['lines'][number] => {
+			const log = probe(...lines([{ t: 0, s: sA, ms: 1 }, { t: 0, s: sB, ms: 1 }, ...stalls, { t: 90_000, s: sA, ms: 1 }, { t: 90_000, s: sB, ms: 1 }]));
+			return buildReport([{ runner: 'r', stack: 's', probe: log, events, caddy: caddyLine, ...(webResolv === undefined ? {} : { webResolv }) }]).runners.r.stacks[0].caddy.lines[0];
+		};
+		const stallOf = (series_: string, t: number, ms = 1000): S => ({ t, s: series_, ms, ok: false, n: 0, error: 'timeout' });
+
+		test('u21 both: web\'s first nameserver stalls in the first 5 s and its second in the rest', () => {
+			expect(withStalls([stallOf(sA, S + 1000), stallOf(sB, S + 6000)]).webOrder).toBe('both');
+		});
+
+		test('u21 first-only, second-only and none', () => {
+			expect(withStalls([stallOf(sA, S + 1000)]).webOrder).toBe('first-only');
+			expect(withStalls([stallOf(sB, S + 6000)]).webOrder).toBe('second-only');
+			expect(withStalls([stallOf(sA, S + 50_000), stallOf(sB, S + 50_000)]).webOrder).toBe('none');
+		});
+
+		test('u21 web\'s order, not the probe\'s: with web\'s nameservers reversed the same stalls are second-only first', () => {
+			const reversed = `nameserver ${nsB}\nnameserver ${nsA}\n`;
+			expect(withStalls([stallOf(sA, S + 1000)], reversed).webOrder).toBe('second-only');
+			expect(withStalls([stallOf(sA, S + 1000)], reversed).webFirstNameserver).toBe(nsB);
+		});
+
+		test('u21 the 5 s boundary, on each side, inclusive: a first-nameserver stall starting at +5000 counts, at +5001 not', () => {
+			expect(withStalls([stallOf(sA, S + 5000), stallOf(sB, S + 7000)]).webOrder).toBe('both');
+			expect(withStalls([stallOf(sA, S + 5001), stallOf(sB, S + 7000)]).webOrder).toBe('second-only');
+		});
+
+		test('u21 the 5 s boundary on the second side: a second-nameserver stall ending at +5000 counts, ending at +4999 not', () => {
+			expect(withStalls([stallOf(sA, S + 1000), stallOf(sB, S + 4000)]).webOrder).toBe('both');
+			expect(withStalls([stallOf(sA, S + 1000), stallOf(sB, S + 3999)]).webOrder).toBe('first-only');
+		});
+
+		test('u21 unknown without web-resolv.conf', () => {
+			expect(withStalls([stallOf(sA, S + 1000), stallOf(sB, S + 6000)], undefined).webOrder).toBe('unknown');
+			expect(withStalls([stallOf(sA, S + 1000)], '').webOrder).toBe('unknown');
+		});
+
+		const eventsAt = (...rows: PodmanEvent[]): string => rows.map(r => JSON.stringify(r)).join('\n');
+
+		test('u22 each line has its nearest event before, with the signed gap (the 500 ms tolerance of RU-D1)', () => {
+			const near = withStalls([], webText, eventsAt(ev(S - 2000, 'start', 'earlier'), ev(S + 18, 'start', 'own'))).nearest;
+			expect(near).toMatchObject({ name: 'own', status: 'start', gapMs: -18 });
+		});
+
+		test('u22 an event 600 ms after the line\'s start is not chosen; 500 ms after is', () => {
+			expect(withStalls([], webText, eventsAt(ev(S - 2000, 'start', 'earlier'), ev(S + 600, 'start', 'late'))).nearest).toMatchObject({ name: 'earlier', gapMs: 2000 });
+			expect(withStalls([], webText, eventsAt(ev(S - 2000, 'start', 'earlier'), ev(S + 500, 'start', 'edge'))).nearest).toMatchObject({ name: 'edge', gapMs: -500 });
+		});
+
+		test('u22 none without events, and died or remove are not triggers', () => {
+			expect(withStalls([], webText, '').nearest).toBe('none');
+			expect(withStalls([], webText, eventsAt(ev(S - 100, 'died', 'x'), ev(S - 50, 'remove', 'x'))).nearest).toBe('none');
+		});
+
+		test('the runner figures do not change with the new fields: n, m, c, the precondition and the verdict are those of a log without web-resolv.conf', () => {
+			const stalls = [stallOf(sA, S + 1000, 60_000), stallOf(sB, S + 1000, 60_000)];
+			const make = (webResolv?: string) => buildReport([{ runner: 'r', stack: 's', probe: probe(...lines([{ t: 0, s: sA, ms: 1 }, { t: 0, s: sB, ms: 1 }, ...stalls])), events: eventsAt(ev(S, 'start')), caddy: caddyLine, ...(webResolv === undefined ? {} : { webResolv }) }]).runners.r;
+			const a = make(webText);
+			const b = make();
+			expect([a.n, a.m, a.c, a.verdict, a.precondition, a.h2]).toEqual([b.n, b.m, b.c, b.verdict, b.precondition, b.h2]);
+		});
+	});
+
 	describe('dns2-u14 probe gaps', () => {
 		test('no sample start for 2.5 s outside a stall is a gap; exactly 2 s is not', () => {
 			const log = parsed(...lines([{ t: 0, s: sA, ms: 1 }, { t: 500, s: sA, ms: 1 }, { t: 3000, s: sA, ms: 1 }, { t: 5000, s: sA, ms: 1 }]));
