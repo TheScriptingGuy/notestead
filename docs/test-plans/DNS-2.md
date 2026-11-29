@@ -280,6 +280,81 @@ Every commit since `d478073` that touches `tests/**` carries `Agent: qa-speciali
 - After E1: CC-4 downloads the evidence, then V-E1 (QA executor) tabulates it per compose stack (RU-D6).
 - E2, the `workflow_dispatch` at the same head, follows only if V-E1 finds no E2' trigger.
 
+## V-E1 (QA executor, 2026-11-29): run 46245643358, head 118ee19, branch feat/DNS-2-proxy-dns
+Evidence: `~/joplin-web-app-work/ci-evidence/46245643358/` (job logs `x64-job-141292153185.log`, `arm64-job-141292153155.log`, the two `test-results-e2e-*` artifacts). Read only; nothing copied from the logs but versions, addresses of test networks, test names and counts. I read the artifacts' `dns-timeline.json` (the tool's own output, per runner) and the jest JSON. **No verdict is given here (RU-D6): the planner writes the finding.** One HARD STOP item: `dns2-c0` on x64 (below).
+
+### 1. Outcome per runner
+| | x64 `ubuntu-24.04` | arm64 `ubuntu-24.04-arm` |
+|---|---|---|
+| contract (jest) | 105 of 106 pass; **1 fail: `dns2-c0`** | 106 of 106 |
+| dns-2 tests | c1, c2, c3, c4, s1 pass; c0 fails | c0 to c4 and s1 pass |
+| e2e | 52 passed, 1 flaky (21.4 m) | 52 passed, 1 flaky (26.3 m) |
+| `dns-watch` healthy on 4.9.3 | yes: `dns2-s1` passed (`upCore` waits for `healthy` of all three services) and every one of the 7 compose stacks has a probe log | same |
+| podman / netavark / aardvark-dns | 4.9.3+ds1-1ubuntu0.2 / 1.4.0-4 / 1.4.0-5 (amd64) | same versions (arm64); event logger `journald` on both |
+
+### 2. AC1 evidence block (job log; the step also tees it into the summary)
+- Present on both runners, all commands ran, **no fallback line printed on either runner, so every exit code was 0**, including `podman events --stream=false --since 5m --filter type=network --format json`: **podman 4.9.3 accepts `type=network`** and it returned **no rows**. A `podman run --network a --network b` produces no `network` events on 4.9.3 (only `create`, `init`, `start`, `attach`, `died`, `remove` of the container).
+- **The real 4.9.3 events format** (container events): `{"ID","Image","Name","Status","Time":"<RFC 3339, ns>","Type":"container","Attributes":{<labels>}}`, no `time` or `timeNano`, no `health_status` row in that short life. This is the shape of the synthesized sample of `u02` (RU-D3 asked to replace it only on the planner's word; the replacement would be this verbatim text with test names only).
+- The two-network `resolv.conf` of the evidence container (same command, same flag order `--network front --network back`): x64 `search dns.podman dns.podman`, nameservers **`10.89.1.1`, `10.89.0.1`**; arm64 the same search, nameservers **`10.89.0.1`, `10.89.1.1`**. So the same command gave opposite orders on the two runners.
+
+### 3. Steps after the tests
+| item | x64 | arm64 |
+|---|---|---|
+| `dns-timeline` step | ran, exit 0 (no error line) | same |
+| `test-results/dns-timeline.json` in the artifact | yes, 18 932 bytes | yes, 31 129 bytes |
+| 1 MiB summary limit | no RECORD: the report (the same text goes to the summary) is 19 KB and 31 KB. The summary page itself is not in the job log | same |
+| `aardvark-journal` | `-- No entries --`, no permission error, exit 0 | same |
+| upload gate | 09:43:37.6 to 09:43:40.1 = **2.5 s** (run 46125470188: 1.9 s) | 09:52:21.5 to 09:52:24.0 = **2.6 s** (run 46125470188: 2.0 s); +0.6 s each, nowhere near +2 min |
+| gate result | OK, 0 files redacted or removed | same |
+
+### 4. Timeline per runner (tool output, compose stacks only per RU-D6; 7 stacks on each runner)
+Runner figures: x64 **n = 1, m = 0, c = 0.302**, tool says `not-established` (`n-below-3`), Caddy precondition 1 of 1 covered (ok), `h2.reported` true (11 single-series episodes of 12, 0 ip-only). arm64 **n = 3, m = 2, c = 0.2455**, tail 0.151, tool says `not-established` (`tail-between`), precondition 4 of 5 = 0.80 (ok), `h2.reported` true (24 single-series of 28, 1 ip-only). Controls on both: `dns2-c1` 0 episodes; `dns2-c2` probe-first 1 and probe-only 1 (the planted ones, left out of n).
+
+| stack | runner | samples | probe order = web's (`resolvOrderMatchesWeb`) | episodes (all-ns / other) | Caddy lookup lines | events tail, unparsed | probe gaps |
+|---|---|---|---|---|---|---|---|
+| contract/dns-2/stack-probe | x64 | 100 | false | 0 | 0 | complete, 0 | 0 |
+| contract/m1-s6/ac18-up | x64 | 160 | true | 0 | 0 | complete, 0 | 0 |
+| contract/m1-s6/ac20 | x64 | 300 | false | 0 | 0 | complete, 0 | 0 |
+| contract/m1-s6a/c1 | x64 | 285 | false | 0 | 0 | complete, 0 | 0 |
+| contract/m1-s7/c1r1 | x64 | 555 | false | 1 (0 / 1) | 0 | complete, 0 | 0 |
+| e2e/stack | x64 | 12 271 | true | 10 (1 / 9) | 1 | complete, 0 | 0 |
+| nst-guardpos (m1-s6/ac19-pos) | x64 | 170 | true | 1 (0 / 1) | 0 | complete, 0 | 0 |
+| contract/dns-2/stack-probe | arm64 | 100 | false | 0 | 0 | complete, 0 | 0 |
+| contract/m1-s6/ac18-up | arm64 | 190 | true | 0 | 0 | complete, 0 | 0 |
+| contract/m1-s6/ac20 | arm64 | 350 | true | 1 (0 / 1) | 0 | complete, 0 | 0 |
+| contract/m1-s6a/c1 | arm64 | 1 210 | true | 2 (1 / 1) | 2 | complete, 0 | 0 |
+| contract/m1-s7/c1r1 | arm64 | 625 | false | 0 | 0 | complete, 0 | 0 |
+| e2e/stack | arm64 | 14 880 | false | 24 (2 / 22) | 3 | complete, 0 | 0 |
+| nst-guardpos | arm64 | 205 | false | 0 | 0 | complete, 0 | 0 |
+
+- **Every compose stack on both runners has a probe log and an events file, no unparsed lines, every tail complete, no probe gaps, no malformed probe line.** So the E2' trigger of V-E1 ("a stack has no probe log or events file, or `unparsed` lines") does not fire, apart from the c0 assertion below.
+- **All-ns episodes** (the D7 data): x64 one, in `e2e/stack`, 55.0 s, nearest event 6 977 ms before, not within W. arm64 three: `m1-s6a/c1` 5.5 s (nearest 5 645 ms, not within), `e2e/stack` 61.5 s (nearest 63 ms, within) and 37.5 s (nearest 2 ms, within).
+- **Caddy lines** (`lookup server … i/o timeout`): x64 1 (matched or partial: precondition 1 of 1), arm64 5 (4 matched or partial of 5). The planner lists them per RU-D5 (web's order is in `web-resolv.conf` in each stack dir).
+- **Nameserver order per stack:** the probe's order equals web's in 3 of 7 stacks on x64 and 3 of 7 on arm64 (the `dns-watch` header and `web-resolv.conf`). The probe's own header differs between stacks on the same runner too (x64 `["10.89.0.1","10.89.1.1"]` in four stacks, the reverse in three; arm64 the reverse in five, `["10.89.0.1","10.89.1.1"]` in two). Order is a coin toss on 4.9.3, and RU-D2/RU-D5 already treat it that way for D7.
+- **Many single-nameserver episodes** (24 on arm64 `e2e/stack`, mostly 5 s and 10 s on the `10.89.0.1` series) are the planner's to read (H2 is reported by the tool); I only record that they exist, and that each is at most one series of the two nameservers.
+
+### 5. `dns2-c0` on x64: analysis
+**The assertion** (`tests/contract/dns-2/dns-watch.test.ts:76`, after the Go-minor check, which passed): the probe header's nameservers equal `nameservers(base)` as ordered lists, where `base` is `resolv.base`. The failure: header `["10.89.200.1","10.89.201.1"]`, expected `["10.89.201.1","10.89.200.1"]`.
+
+**Source of each list.** Both are podman's own `/etc/resolv.conf`, parsed from a file; neither comes from `podman inspect` or a network list.
+- `base` = `resolvBaseFor(stack, [stack.net, second])`: a throwaway `node` container started in `beforeAll` with `--network A --network B`; its `cat /etc/resolv.conf` is saved as `resolv.base` (x64: `nameserver 10.89.201.1`, then `10.89.200.1`).
+- header = the `nameservers` of the dns-watch probe, which reads **its own** `/etc/resolv.conf` (a second container, started seconds later with the same two `--network` flags in the same order); x64: `10.89.200.1`, `10.89.201.1`.
+- So the two containers, started with identical flags, got opposite orders. On arm64 the same two files agree (`10.89.200.1`, `10.89.201.1`), and c0 passed there.
+
+**Is it nondeterministic on 4.9.3? Yes, with three independent observations in this one run:** (1) the two c0 containers on x64 (above); (2) the AC1 step, the same command on both runners, gave `[1.1, 0.1]` on x64 and `[0.1, 1.1]` on arm64; (3) the probe's order against web's is true in only 3 of 7 compose stacks on each runner. The cause is most likely netavark/podman building the nameserver list by iterating a Go map of the container's networks (an inference from the behaviour; I did not read 4.9.3's source). On the Pi (podman 5.4.2) c0 passed in all of my runs and the probe-vs-web order differed in 4 of 6 stacks (RU-D5), so 5.4.2 is not reliable either for different containers; for two containers with identical flags it happened to agree, which proves nothing.
+
+**Relation to RU-D2.** The same design error: `dns2-s1` asserted the order and was corrected to set equality (RU-D2: podman does not promise the order). `dns2-c0` repeats it for the contract pair. The claim the AC needs, "the probe asks the nameservers podman gave that network pair", holds in both runs (same two addresses, count 2); only the order claim is false.
+
+### 6. Fix candidates for the planner (I edit no test; this is a HARD STOP for the planner)
+| | change | what it keeps | AC2 impact |
+|---|---|---|---|
+| **F1** (RU-D2's rule) | compare `header.nameservers` with `nameservers(base)` as **sets** (same members, count 2) | the claim that the probe sees the same nameservers podman gave the pair | none for D6/D7 (per-nameserver series do not depend on order); consistent with `dns2-s1`; c0 still proves the Go minor |
+| **F2** | keep an **ordered** check, but against the probe's **own** file: `podman cp <probe>:/etc/resolv.conf` (works on a scratch container) and compare the header with it in order | the stronger claim "the header is a faithful parse of the file the probe has" | none; adds a deterministic ordered check; I would combine F1 and F2 |
+| F3 | mount `resolv.base` into the probe (as c2/c3 do with their variants) so the order is equal by construction | an ordered equality | weaker: the probe no longer runs on podman's own file for its pair, so c1 (the no-fault control) stops testing podman's generated file |
+| F4 | give the pair a deterministic order (one network, or one at a time) | | rejected: c1 exists to give the probe two nameservers like `web` |
+
+**Recommendation: F1 plus F2.** The fix is a `test(contract)` change in `dns-watch.test.ts` only (RU-D7's rule for correcting an expected value applies: it follows from the plan's own RU-D2 and the commit message would say why). **Run bookkeeping for the planner:** the arm64 data and the x64 data are complete and valid, c2, c3, c4 and s1 prove the probe and the events log on 4.9.3 on both runners, and the only red is this assertion. A test commit touches `tests/**`, so a push re-runs e2e (not `docs/**`); whether E1 stays "run 1" with E2 dispatched at the fix head, or the fix push is E2' per the plan table, is the planner's ruling. E2 needs its own CC-3 approval either way.
+
 ## Disputes
 (none yet)
 
