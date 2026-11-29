@@ -400,6 +400,18 @@ Read myself:
 6. **QA planner:** the AC2 finding by D7, pooled over E1 and E2 per runner, or the call for E3 if a runner has `n < 3`.
 7. **Architect: AC3.**
 
+## Planner ruling RU-D12 on the WO-10 step 2 HARD STOP (2026-11-29): the 4.9.3 events sample
+- **The conflict is real, and my order caused it.** RU-D9 said "replace the sample and keep every assertion". But `u02`'s assertions are the synthesized sample's own literal values (its time, its names, its `connect` line), and E1 has no real 4.9.3 `connect` line at all (RU-D11: a container that joins its networks at creation emits none). The stop was right.
+- **Ruling: the executor's proposal.**
+  - **`u02` stays unchanged.** Its comment is reworded to say what it now is: built from podman v4.9.3's source (the paths and tag stay cited). E1 confirms its container shape (`ID`, `Image`, `Name`, `Status`, `Time` as RFC 3339 with nanoseconds, `Type`, `Attributes`). Its `connect` shape stays synthesized. The real 4.9.3 `connect` is covered at the contract layer by `dns2-c4`, which parsed a real `podman network connect` event on podman 4.9.3 on both runners in E1. Its expected values do **not** change.
+  - **New `u02b`, the real E1 sample.** The `start`, `died` and `remove` lines of `nst-runner-evidence-ctr`, from the AC1 step's container-filtered output in `x64-job-141292153185.log`, verbatim except that nothing but test names and the test label remain (they hold nothing else today). It asserts:
+    - the `start` line normalises to `t = Date.UTC(2026, 10, 29, 9, 6, 13, 954)` (the nanoseconds `.954711588` cut to 954 ms, never rounded up), `type: 'container'`, `status: 'start'`, `name: 'nst-runner-evidence-ctr'`, `test: true`;
+    - `died` and `remove` normalise on the same clock, in order, with the same name;
+    - the normalised rows carry only D4's fields: no `ID`, `Image` or `Attributes` survive. `u16`'s rule, checked on real input.
+- **Test-first:** `u02b` adds data to code that already exists. There is no new decision logic, so it is one `test(harness)` commit that passes at once. Its power to fail comes from its exact values. **Sensitivity (no commit):** change the expected millisecond to 955 in a scratch edit, see `u02b` fail, and revert. Log it as `sens/u02b.log`.
+- **This is not an allowance to change `u02`'s values.** RU-D7's rule stands, and no expected value of `u02` changes.
+- **WO-10 resumes at step 2,** with this ruling in place of the replacement. Steps 3 to 5 are unchanged.
+
 ## Disputes
 (none yet)
 

@@ -179,7 +179,7 @@ The rules of Part A apply. Evidence: `~/joplin-web-app-work/ci-evidence/46245643
    - the commit message cites RU-D9 and RU-D7's rule.
 
    **Sensitivity (no commit):** reverse the F2 expected list in a scratch edit, run `tests/contract/dns-2` once, and confirm `dns2-c0` fails on F2 with the reversed list. Then `git checkout -- tests/contract/dns-2/dns-watch.test.ts`. Log it as `sens/c0-f2.log`.
-2. **`u02` (RU-D9), one `test(harness)` commit:** replace the synthesized 4.9.3 sample with the real container-filtered line or lines from E1's AC1 step, from `x64-job-141292153185.log`. Keep test names only; the container name `nst-runner-evidence-ctr` and its label are test names. Every assertion of `u02` must stay unchanged and pass. If one would have to change: **HARD STOP**.
+2. **Amended by RU-D12 (in the plan), which replaces this step:** `u02` stays unchanged except its comment; add `u02b` with E1's real `start`/`died`/`remove` lines, then the `sens/u02b.log` sensitivity run. *Original text, superseded:* **`u02` (RU-D9), one `test(harness)` commit:** replace the synthesized 4.9.3 sample with the real container-filtered line or lines from E1's AC1 step, from `x64-job-141292153185.log`. Keep test names only; the container name `nst-runner-evidence-ctr` and its label are test names. Every assertion of `u02` must stay unchanged and pass. If one would have to change: **HARD STOP**.
 3. **RU-D11 (RED → GREEN):**
    - RED, `test(harness)`: `u21` and `u22` in `tests/unit/harness/dnsTimeline.test.ts`, as the ruling defines them.
    - GREEN, `test(harness)`: in `tests/support/dnsTimeline.ts`, `webOrder` and `nearest` on each Caddy line, from `web-resolv.conf`; `unknown` when that file is missing.
