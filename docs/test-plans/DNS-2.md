@@ -470,6 +470,104 @@ Read and run myself, at head `2f1c7bb`:
 3. V-E2 (QA executor), pooled over E1 and E2;
 4. the AC2 finding (QA planner), or the call for E3 if a runner has `n < 3` pooled.
 
+## V-E2 (QA executor, 2026-11-29): run 46267123357, head bec85fc, set beside E1 (46245643358)
+Evidence: `~/joplin-web-app-work/ci-evidence/46267123357/` (job logs `x64-job-141359572300.log`, `arm64-job-141359572337.log`, both `test-results-e2e-*` artifacts). The tool is the committed one at this head (`bec85fc`, with `webOrder` and `nearest`). Tool output only; **no interpretation beyond what the tool computes (RU-D6, RU-D10).** Nothing copied from the logs but versions, test-network addresses, test names and counts.
+
+### 1. Outcome and the other items, per runner (as V-E1)
+| | x64 `ubuntu-24.04` | arm64 `ubuntu-24.04-arm` |
+|---|---|---|
+| contract (jest) | 106 of 106, 18 suites (all of `dns2-c0` to `c4` and `s1`) | 106 of 106, 18 suites |
+| e2e | 53 passed (29.0 m), no flaky | 53 passed (21.5 m), no flaky |
+| `dns-watch` healthy on 4.9.3 | yes (`dns2-s1` passed; probe log in all 7 compose stacks) | same |
+| podman / netavark / aardvark-dns | 4.9.3 / 1.4.0-4 / 1.4.0-5, journald | same |
+| AC1 block | present; **no fallback line, every exit 0**, the `type=network` events line again empty; the container events: 6 rows | same |
+| evidence container's nameserver order (`--network front --network back`) | `10.89.0.1`, `10.89.1.1` (E1: `10.89.1.1`, `10.89.0.1`) | `10.89.0.1`, `10.89.1.1` (same as E1) |
+| `dns-timeline` step and `dns-timeline.json` | present, 42 937 bytes (E1: 18 932) | present, 29 138 bytes (E1: 31 129); no 1 MiB RECORD on either |
+| `aardvark-journal` | `-- No entries --`, exit 0 | same |
+| upload gate | 14:11:15.4 to 14:11:16.8 = 1.5 s (E1 2.5 s) | 14:03:56.4 to 14:03:57.9 = 1.5 s (E1 2.6 s) |
+
+So on x64 the same command gave a different nameserver order in E1 and E2, which is the nondeterminism of RU-D9 again.
+
+### 2. E2 per compose stack (the tool at this head over each artifact; 7 stacks and 3 controls per runner)
+Every stack on both runners has a probe log and an events file, 0 unparsed event lines, 0 malformed probe lines, 0 probe gaps and a complete events tail. `dns2-c1` 0 episodes, `dns2-c2` probe-first 1 and probe-only 1 (planted controls, left out of n).
+
+| runner | stack | samples | probe order = web's | episodes (all-ns) | Caddy lines |
+|---|---|---|---|---|---|
+| x64 | contract/dns-2/stack-probe | 100 | true | 0 (0) | 0 |
+| x64 | contract/m1-s6/ac18-up | 985 | false | 1 (0) | 2 |
+| x64 | contract/m1-s6/ac20 | 346 | false | 0 (0) | 0 |
+| x64 | contract/m1-s6a/c1 | 310 | false | 1 (0) | 0 |
+| x64 | contract/m1-s7/c1r1 | 565 | true | 0 (0) | 0 |
+| x64 | e2e/stack | 16 560 | false | 16 (3) | 27 |
+| x64 | nst-guardpos | 180 | true | 0 (0) | 0 |
+| arm64 | contract/dns-2/stack-probe | 100 | false | 0 (0) | 0 |
+| arm64 | contract/m1-s6/ac18-up | 190 | false | 1 (0) | 0 |
+| arm64 | contract/m1-s6/ac20 | 414 | true | 1 (1) | 0 |
+| arm64 | contract/m1-s6a/c1 | 345 | true | 0 (0) | 0 |
+| arm64 | contract/m1-s7/c1r1 | 615 | true | 1 (0) | 0 |
+| arm64 | e2e/stack | 12 160 | true | 24 (0) | 0 |
+| arm64 | nst-guardpos | 200 | true | 0 (0) | 0 |
+
+**All-ns episodes of E2** (the D7 data): x64 three, all in `e2e/stack`: 80.5 s (nearest event 1 898 ms before, a headless start, within), 50.0 s (gap -333 ms, a headless start, within), 44.0 s (gap 1 395 ms, a `web` start, within). arm64 one, in `contract/m1-s6/ac20`: 5.0 s, nearest event 5 347 ms before (a device start), not within.
+
+**E2 runner figures from the tool.** x64: `n = 3, m = 3, c = 0.2148`, tail 0.009907, verdict `confirmed` (`tail-at-most-0.01`), precondition 26 of 29 = 0.897 ok, `h2` 15 single-series and 1 ip-only. arm64: `n = 1, m = 0, c = 0.2893`, tail 1, `not-established` (`n-below-3`), precondition 0 lines ok, `h2` 26 single-series and 0 ip-only.
+
+**Caddy lookup lines in E2** (`lookup server … i/o timeout`; all remain listed): x64 **29** (all 10.000 to 10.002 s: 6, 17 and 6 lines at 10.000, 10.001 and 10.002 s), arm64 **0**. Join class x64: 9 matched, 17 partial, 3 unmatched. `webOrder` x64: `first-only` 21, `both` 4, `second-only` 1, `none` 3; by join class and `webOrder`: partial/first-only 17, matched/first-only 4, matched/both 4, matched/second-only 1, unmatched/none 3. Web's first nameserver is `10.89.0.1` on all 29. The nearest event before each line is within -500..3000 ms for 15 lines and farther for 14.
+
+x64 E2 lines (start offset is only an ordering index; times from the artifact; "gap" is the signed distance to the nearest start before the line):
+
+| # | stack | class | `webOrder` | nearest event (gap) | request |
+|---|---|---|---|---|---|
+| 1 | m1-s6 (ac18-up) | partial | first-only | 1 465 ms, headless start | GET `/api/ping` |
+| 2 | m1-s6 (ac18-up) | unmatched | none | 41 472 ms, the same headless start | GET `/api/ping` |
+| 3 | e2e/stack | partial | first-only | 1 726 ms, headless start | GET `/api/ping` |
+| 4 | e2e/stack | unmatched | none | 41 732 ms, headless start | GET `/api/ping` |
+| 5 | e2e/stack | matched | both | 3 054 ms, device start | POST `/api/sessions` |
+| 6 | e2e/stack | matched | both | 2 696 ms, device start | POST `/api/sessions` |
+| 7 | e2e/stack | matched | both | 3 893 ms, device start | POST `/api/sessions` |
+| 8 | e2e/stack | matched | second-only | 19 372 ms, web-extra start | POST `/api/sessions` |
+| 9 | e2e/stack | partial | first-only | -31 ms, web-extra start | GET `/api/share_users` |
+| 10 | e2e/stack | partial | first-only | 9 978 ms, web-extra start | GET `/api/shares` |
+| 11 | e2e/stack | partial | first-only | 2 733 ms, device start | POST `/api/sessions` |
+| 12 | e2e/stack | partial | first-only | 2 764 ms, device start | POST `/api/sessions` |
+| 13 | e2e/stack | partial | first-only | 2 832 ms, device start | POST `/api/sessions` |
+| 14 | e2e/stack | partial | first-only | 1 552 ms, headless start | GET `/api/ping` |
+| 15 | e2e/stack | unmatched | none | 23 280 ms, device start | POST `/api/sessions` |
+| 16 | e2e/stack | partial | first-only | 1 697 ms, headless start | GET `/api/ping` |
+| 17 | e2e/stack | matched | first-only | 904 ms, headless start | GET `/api/ping` |
+| 18 | e2e/stack | matched | first-only | 1 787 ms, headless start | GET `/api/ping` |
+| 19 | e2e/stack | matched | first-only | 40 913 ms, headless start | GET `/api/ping` |
+| 20 | e2e/stack | matched | first-only | 41 793 ms, headless start | GET `/api/ping` |
+| 21 | e2e/stack | partial | first-only | 3 129 ms, device start | POST `/api/sessions` |
+| 22 | e2e/stack | partial | first-only | 13 138 ms, device start | POST `/api/sessions` |
+| 23 | e2e/stack | partial | first-only | 17 258 ms, device start | POST `/api/sessions` |
+| 24 | e2e/stack | partial | first-only | 1 598 ms, headless start | GET `/api/ping` |
+| 25 | e2e/stack | partial | first-only | 386 ms, headless start | GET `/api/ping` |
+| 26 | e2e/stack | partial | first-only | 2 791 ms, device start | POST `/api/sessions` |
+| 27 | e2e/stack | partial | first-only | 12 801 ms, device start | POST `/api/sessions` |
+| 28 | e2e/stack | partial | first-only | 1 284 ms, headless start | GET `/api/ping` |
+| 29 | e2e/stack | matched | both | 3 568 ms, device start | POST `/api/sessions` |
+
+### 3. The tool at this head equals the artifact JSON
+Run per runner: `node tests/harness/tools/dns-timeline.ts ~/joplin-web-app-work/ci-evidence/46267123357/test-results-e2e-<r> --out test-results/ci/46267123357/dns-timeline-<r>.json` (1 s each, exit 0, `green/timeline-e2-*.log`). Compared by value with each artifact's `dns-timeline.json`: n, m, c, the precondition, `h2`, the stack and control counts, every stack's samples, episodes, Caddy lines, tail, and every line's join class and `webOrder`: **identical on both runners**. The only difference is the last digit of one float: x64's tail is `0.009907154098839582` here and `0.00990715409883958` in the CI artifact (a 1 ulp difference between the CI x64 machine and the Pi in the binomial sum). The tail is 1 % below the 0.01 threshold, so the class does not change; both values are recorded.
+
+### 4. E1 and E2 per runner, and pooled (D7 as registered)
+Pooled run: `node tests/harness/tools/dns-timeline.ts <E1 dir> <E2 dir> --out test-results/ci/pooled-e1-e2/dns-timeline-<r>.json`, per runner (both dirs in one call; `green/timeline-pooled-*.log`, exit 0). `n` and `m` are the sums over the runs; `c` is the observed-time-weighted mean over all 14 stacks; the tail and verdict are D7's, computed by the tool.
+
+| runner | run | n | m | c | tail | verdict (tool) | Caddy lines (precondition) |
+|---|---|---|---|---|---|---|---|
+| x64 | E1 | 1 | 0 | 0.3017 | 1 | not-established (`n-below-3`) | 1 (1 of 1) |
+| x64 | E2 | 3 | 3 | 0.2148 | 0.009907 | confirmed (`tail-at-most-0.01`) | 29 (26 of 29) |
+| **x64** | **E1+E2** | **4** | **3** | **0.2513** | **0.05154** | **not-established (`tail-between`)** | 30 (27 of 30 = 0.90, ok) |
+| arm64 | E1 | 3 | 2 | 0.2455 | 0.1512 | not-established (`tail-between`) | 5 (4 of 5, ok) |
+| arm64 | E2 | 1 | 0 | 0.2893 | 1 | not-established (`n-below-3`) | 0 (ok) |
+| **arm64** | **E1+E2** | **4** | **2** | **0.2649** | **0.2872** | **refuted (`tail-at-least-0.2`)** | 5 (4 of 5 = 0.80, ok) |
+
+Pooled `h2` (the tool's H2 flag): x64 reported, 26 single-series episodes and 1 ip-only; arm64 reported, 50 single-series and 1 ip-only. Pooled controls: 6 per runner (three per run), left out of n.
+
+### 5. The E3 trigger (RU-D10)
+**Neither runner has `n < 3` after pooling:** x64 `n = 4`, arm64 `n = 4`. So the registered trigger for E3 does not fire. The rest is the planner's. (Single-run values, for the record: E2 alone gave x64 `n = 3` and arm64 `n = 1`.)
+
 ## Disputes
 (none yet)
 
