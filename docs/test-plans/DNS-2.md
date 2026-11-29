@@ -412,6 +412,41 @@ Read myself:
 - **This is not an allowance to change `u02`'s values.** RU-D7's rule stands, and no expected value of `u02` changes.
 - **WO-10 resumes at step 2,** with this ruling in place of the replacement. Steps 3 to 5 are unchanged.
 
+## WO-10 (2026-11-29, Pi arm64, podman 5.4.2): `dns2-c0`, the real 4.9.3 sample, the web-order join
+Logs under `test-results/verify/dns-2/` (`sens/`, `red/`, `green/`); no byparr object touched; no stack container left after the contract run.
+
+| Step | Commit | Command | Duration | Exit | Result | Log |
+|---|---|---|---|---|---|---|
+| 1 F1 + F2 | `55db207` | | | | `dns2-c0` compares the nameservers with `resolv.base` as sets (count 2 kept) and the header with `podman cp <probe>:/etc/resolv.conf` in order | |
+| 1 sensitivity (scratch, reverted) | none | `jest -c jest.contract.config.js tests/contract/dns-2/dns-watch.test.ts` with the F2 expected list reversed | 69 s | 1 | **`dns2-c0` fails on the F2 line** with the reversed list (`10.89.201.1` first expected, `10.89.200.1` received); F1 and the four other tests pass; reverted by `git checkout` | `sens/c0-f2.log` |
+| 2 `u02b` | `a6a6da8` | `jest tests/unit/harness/podmanEvents.test.ts` | 5 s | 0 | 11 of 11; `u02` values unchanged, only its comment; `u02b` asserts E1's real `start` (954 ms, cut not rounded), `died`, `remove`, and only D4's fields | `green/unit-u02b.log` |
+| 2 sensitivity (scratch, reverted) | none | the same with the expected ms 955 | 5 s | 1 | `u02b` start test fails (1 failed, 10 passed); reverted | `sens/u02b.log` |
+| 3 RED | `eb1402e` | `jest tests/unit/harness/dnsTimeline.test.ts` | 6 s | 1 | 9 of the new `u21`/`u22` tests fail (no `webOrder`, no `nearest`) | `red/unit-wo10.log` |
+| 3 input fix | `e6768ee` | | | | two `u21` inputs corrected before the GREEN (RU-D7 rule: a stall in the first 5 s of web's second nameserver is not second-only; `undefined` took the default). Assertions exact | |
+| 3 GREEN | `2837d15` | `jest tests/unit/harness tests/integration/harness` | 35 s | 0 | 44 suites, 365 tests | `green/unit-wo10.log` |
+| 4 contract | | `jest -c jest.contract.config.js tests/contract/dns-2` | 107 s | 0 | 6 of 6 (c0 to c4, s1) | `green/contract-dns2-wo10.log` |
+| 4 lint | | `corepack yarn lint` | 85 s | 0 | clean | `green/lint-wo10.log` |
+| 4 tool over E1 | | `NOTESTEAD_RUNNER=<r> node tests/harness/tools/dns-timeline.ts ~/joplin-web-app-work/ci-evidence/46245643358/test-results-e2e-<r> --out test-results/ci/46245643358/dns-timeline-wo10-<r>.json`, once per runner (the folder is named `test-results`, so the runner comes from the env var as in CI) | 1 s and 0 s | 0 | **figures equal V-E1 and the artifacts' own `dns-timeline.json`** | `green/timeline-e1-*.log` |
+
+`GREEN` touched only `stackReport` in `tests/support/dnsTimeline.ts` (the new `webSplitMs`, `webOrder`, `nearest`); D7, the precondition, `h2` and the runner figures are unchanged and `u21` checks that (a log with and without `web-resolv.conf` gives the same `n`, `m`, `c`, verdict, precondition and `h2`).
+
+**Equality with V-E1** (both compared by value, from the new JSON and from each artifact's `dns-timeline.json`): x64 `n = 1, m = 0, c = 0.30169`, `not-established` (`n-below-3`), precondition 1 of 1 ok, `h2` 11 single-series and 0 ip-only; arm64 `n = 3, m = 2, c = 0.24549`, tail 0.15121, `not-established` (`tail-between`), precondition 4 of 5 (0.8) ok, `h2` 24 and 1; 7 compose stacks and 3 controls on each runner.
+
+**The six Caddy lines of E1 in web's order** (the new fields; no verdict). `webOrder` is read against web's own `resolv.conf`; "first" is `webFirstNameserver`; the gap is the signed distance from the nearest event before the line's start.
+
+| runner | stack | start (epoch ms) | dur | join class | `webOrder` | web's first ns | nearest event before (gap, event) | request |
+|---|---|---|---|---|---|---|---|---|
+| x64 | e2e/stack | 1795944248569 | 10.001 s | matched | first-only | 10.89.1.1 | 22 285 ms, a `device` start | POST `/joplin-server/api/sessions` |
+| arm64 | m1-s6a/c1 | 1795943971013 | 10.001 s | partial | first-only | 10.89.0.1 | 1 860 ms, `hl-default_headless_1` start | GET `/joplin-server/api/ping` |
+| arm64 | m1-s6a/c1 | 1795944011022 | 10.001 s | unmatched | none | 10.89.0.1 | 41 869 ms, `hl-default_headless_1` start | GET `/joplin-server/api/ping` |
+| arm64 | e2e/stack | 1795944458075 | 10.001 s | partial | first-only | 10.89.0.1 | 1 839 ms, `hl-45895cf3_headless_1` start | GET `/joplin-server/api/ping` |
+| arm64 | e2e/stack | 1795945321117 | 10.002 s | partial | first-only | 10.89.0.1 | 1 618 ms, `hl-ba0948ec_headless_1` start | GET `/joplin-server/api/ping` |
+| arm64 | e2e/stack | 1795945618765 | 10.002 s | matched | both | 10.89.0.1 | 2 921 ms, a `device` start | POST `/joplin-server/api/sessions` |
+
+Record only: `both` (a rolling stall in web's order) occurs on one line; four lines are `first-only` (web's first nameserver stalled in the first 5 s window, with no stall of its second in the rest of the line's window); the `unmatched` arm64 line has no stall of either nameserver. The planner reads them.
+
+Commits of WO-10: `55db207`, `a6a6da8`, `eb1402e`, `e6768ee`, `2837d15`, and this record. Not pushed: the orchestrator's push of this head is E2 (RU-D10).
+
 ## Disputes
 (none yet)
 
