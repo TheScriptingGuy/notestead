@@ -134,3 +134,12 @@ Playwright reserves `headless` for its own browser option, so a fixture with tha
 - **Why not the container image:** the harness's globalSetup starts the stack with rootless podman compose. A job container can't host nested rootless podman unless we grant it privileges we must not grant (`docs/worklog/M1-S8.md` §ADR deviations).
 - **Upgrade impact:** a Playwright bump changes the CI browser revision in the same commit, because it's tied to the lockfile. `--with-deps` also pulls apt packages at job time, which is a moving input. If that breaks a run, the fix is in CI, not in the product.
 - **Verification:** M1-S8 X1–X9 on runs 38874722165 and 38881804121 (`docs/test-plans/M1-S8.md`). Both runners showed 3/3 E2E with no retry.
+
+## Amendment A5 (PROPOSED 2026-11-29, DNS2-AC3, ADR-0012; not in force until the user approves it)
+This amendment is not applied. §Where things run and A4 stay as written until the user approves ADR-0012.
+- **Container CI runs on Ubuntu 26.04.** The `e2e.yml` job `test`, which is the only job that starts podman stacks or installs Playwright, runs on `ubuntu-26.04` (x64) and `ubuntu-26.04-arm` (arm64).
+  - The reason: Ubuntu 24.04's podman 4.9.3 with aardvark-dns 1.4.0 loses DNS answers for 5 to 75 s, per nameserver and per client (DNS-2's AC2 finding). The Pi, on podman 5.4.2, shows none.
+  - Jobs that start no containers (`ci.yml`, `web-bundle.yml`, the `bundle` job) may stay on `ubuntu-24.04`. The web bundle is still built once on x64 (ADR-0001).
+- **A4 then reads:** the browser comes from `corepack yarn playwright install --with-deps chromium` at the pinned `@playwright/test` **1.61.1**. Ubuntu 26.04 needs Playwright 1.61 or later. Locally, the S4 rule is unchanged.
+- **Detection:** the DNS-2 AC1 evidence step and the `dns-watch` probe stay in every run. A run whose AC1 block does not show podman 5.x and aardvark-dns ≥ 1.14 on both runners does not count as DNS-2 AC4 evidence.
+- **Upgrade impact:** the runner label floats weekly. A podman change on the image shows up in the AC1 block, and any return of the stalls shows up in the probe's episodes and in the scan.

@@ -400,6 +400,7 @@ Before filing: check upstream's issues for an existing report, and re-check the 
 | [0009](../adr/0009-repository-layout-and-tooling.md) | Repository layout and tooling |
 | [0010](../adr/0010-branding-overlay-and-source-offer.md) | Branding overlay (trademark) and AGPL source offer |
 | [0011](../adr/0011-plugins-on-web-compatibility-route.md) | Desktop-only plugins on web: an opt-in plugin compatibility repackager, no patches, upstream contributions deferred (accepted 2026-11-19) |
+| [0012](../adr/0012-proxy-name-resolution-stalls-on-podman-4.md) | Name-resolution stalls on podman 4.x: container CI moves to Ubuntu 26.04 runners, the proxy's bounds stay, the affected versions become known limitation L23 (**Proposed** 2026-11-29, DNS2-AC3; awaiting the user, O7) |
 
 ## 13. Delivery plan and ownership
 
@@ -450,6 +451,7 @@ Routed to the architect by channels.md §11 and recorded: the D7 rule (above), a
 | **O2** | **Approve the repo rename** to `TheScriptingGuy/notestead` **and the first push** | when CI is needed: M1-AC9 and M1-AC22 (M1-S3/S8) | Approve both together once M1-S1…S7 are green on the Pi, so the first push already contains a working skeleton. |
 | **O3** | **Confirm the Docker Hub and npm accounts `thescriptingguy` are yours**, with 2FA on | npm before Phase 1b; Docker Hub before Phase 2 | Confirm before M5-S3 starts. |
 | **O4** | **How claude.ai connectors authenticate through Access.** Not verified yet: as far as we know, claude.ai custom connectors use OAuth and can't send static headers (`Authorization: Bearer …`, `CF-Access-Client-Id/-Secret`). Cloudflare Access can act as the OAuth server for a self-hosted MCP application (Cloudflare changelog 2025-08-26). The origin then receives a `Cf-Access-Jwt-Assertion` and not our bearer token. | M5-S4, before M5-AC14 is finalised | A short spike in M5-S4 with the user's Cloudflare account. If claude.ai can't send our bearer token, **keep the bearer mandatory for header-capable clients** (Claude Code, Claude Desktop) and add an opt-in second credential for the tunnel path only: an Access JWT that `web` validates (team JWKS, application AUD) and that maps to a separately revocable MCP identity. This relaxes ADR-0008's "bearer always mandatory" rule, so it needs your explicit OK. |
+| **O7** | **DNS-2 mitigation (ADR-0012, Proposed).** (a) Move the e2e `test` job from `ubuntu-24.04`/`-arm` to `ubuntu-26.04`/`-arm` (podman 5.7.0 from the Ubuntu archive), with `@playwright/test` 1.59.1 → 1.61.1, instead of a product retry. This changes gate-1 decision Q5 and ADR-0007 (amendment A5, Proposed). (b) Accept podman 4.x / aardvark-dns 1.4.0 hosts (Ubuntu 24.04, Debian 12) as known limitation L23, with no product mitigation and the dead-server bound kept at 15 s. | before DNS-2's R-3 push | **Approve both.** No proxy setting fits inside the 15 s bound and covers the measured 5–80 s silences. Covering them would make every dead-server error take 60–90 s for every user, and the 90 s Cloudflare rule would still be broken. |
 
 ### 14.3 Decided after gate 1
 
