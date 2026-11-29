@@ -335,6 +335,25 @@ jobs:
           NOTESTEAD_RUNNER: ${{ matrix.runner }}
         run: node tests/harness/tools/scan-l20.ts test-results >> "$GITHUB_STEP_SUMMARY"
 
+      # DNS-2 AC2: the per-runner DNS timeline. Like the L20 step it runs after the gate, so the gate never inspected
+      # test-results/dns-timeline.json: it is value-free by construction (times, durations, series, test-network
+      # addresses, test container names, method and path without the query), and the upload below takes it uninspected.
+      - name: DNS timeline (report, never blocking)
+        id: dns-timeline
+        if: always()
+        continue-on-error: true
+        env:
+          NOTESTEAD_RUNNER: ${{ matrix.runner }}
+        run: node tests/harness/tools/dns-timeline.ts test-results --out test-results/dns-timeline.json >> "$GITHUB_STEP_SUMMARY"
+
+      # DNS-2 AC2: the aardvark-dns and netavark journal of this boot (each job has a fresh runner VM). Read-only, no
+      # sudo (a permission error is evidence too), and it prints to the job log only, never into test-results/.
+      - name: Aardvark-dns and netavark journal (job log only)
+        id: aardvark-journal
+        if: always()
+        run: |
+          journalctl -t aardvark-dns -t netavark --no-pager -o short-iso-precise -b || echo "journalctl exit $?"
+
       - name: Job summary
         if: always() && steps.gate.outcome == 'success'
         run: |
