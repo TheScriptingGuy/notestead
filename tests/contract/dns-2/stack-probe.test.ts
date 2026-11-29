@@ -4,7 +4,7 @@
 // built (the headless and device images are not started here).
 import { describe, expect, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { downStack, healthOf, newStack, podmanSync, projectContainers, upCore } from '../../stack/stack.ts';
 import { parseProbeLog } from '../../support/dnsTimeline.ts';
@@ -23,6 +23,8 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 		process.env.NOTESTEAD_HEADLESS_IMAGE = 'localhost/notestead-unused:headless';
 		process.env.NOTESTEAD_DEVICE_IMAGE = 'localhost/notestead-unused:device';
 		const logsDir = join(repoRoot, 'test-results', 'contract', 'dns-2', 'stack-probe');
+		// this test's own results dir: a log of an earlier run must not count
+		rmSync(logsDir, { recursive: true, force: true });
 		const state = newStack({ name: 'dns2-s1', logsDir });
 		let downed = false;
 		try {
