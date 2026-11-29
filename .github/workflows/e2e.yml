@@ -236,6 +236,30 @@ jobs:
         id: podman
         uses: ./.github/actions/podman
 
+      # DNS-2 AC1 (docs/test-plans/DNS-2.md, D8): read-only evidence of the runner's podman, netavark and aardvark-dns
+      # before any test runs. Every command ends in a `||` fallback that prints its exit status, because the default
+      # shell is `bash -e` and a failing probe must not end the step. It creates two labelled throwaway networks and one
+      # labelled `--rm` container, and removes the networks again in the same step. It never changes the runner.
+      - name: Runner DNS evidence (podman, netavark, aardvark-dns; read-only)
+        id: runner-dns-evidence
+        continue-on-error: true
+        run: |
+          {
+            echo "### Runner DNS evidence (${{ matrix.runner }})"
+            echo '```'
+            podman version || echo "podman version exit $?"
+            podman info --format '{{json .Host.NetworkBackendInfo}}' || echo "podman info NetworkBackendInfo exit $?"
+            podman info --format '{{.Host.EventLogger}}' || echo "podman info EventLogger exit $?"
+            dpkg-query -W podman netavark aardvark-dns || echo "dpkg-query exit $?"
+            podman network create --label io.github.thescriptingguy.notestead.test=runner-evidence nst-runner-evidence-front || echo "network create front exit $?"
+            podman network create --label io.github.thescriptingguy.notestead.test=runner-evidence --internal nst-runner-evidence-back || echo "network create back exit $?"
+            podman run --rm --label io.github.thescriptingguy.notestead.test=runner-evidence --name nst-runner-evidence-ctr --network nst-runner-evidence-front --network nst-runner-evidence-back docker.io/library/node:22-bookworm-slim cat /etc/resolv.conf || echo "podman run exit $?"
+            podman events --stream=false --since 5m --filter container=nst-runner-evidence-ctr --format json || echo "podman events container exit $?"
+            podman events --stream=false --since 5m --filter type=network --format json || echo "podman events network exit $?"
+            podman network rm nst-runner-evidence-front nst-runner-evidence-back || echo "network-remove exit $?"
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
       # `--with-deps` runs apt-get update over every configured source, and one broken preinstalled third-party source
       # fails it (run 39568721933 x64: packages.microsoft.com 403, "no longer signed", exit 100; the arm64 runner had the
       # same source and it happened to answer). The runner is ephemeral and nothing here uses those sources, so only the
