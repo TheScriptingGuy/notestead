@@ -73,7 +73,13 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 			expect(caddyGo).toBeDefined();
 			expect(header?.go.replace(/^go(\d+\.\d+).*$/, '$1')).toBe(caddyGo);
 			expect(nameservers(base)).toHaveLength(2);
-			expect(header?.nameservers).toEqual(nameservers(base));
+			// RU-D9 F1: podman gives two containers on the same networks their nameservers in either order, so against podman's file for the
+			// pair the claim is set equality
+			expect([...(header?.nameservers ?? [])].sort()).toEqual([...nameservers(base)].sort());
+			// RU-D9 F2: the header is a faithful parse, in order, of the file the probe actually has (the scratch image has no cat: podman cp)
+			const probeResolv = join(stack.logsDir, 'probe-resolv.conf');
+			podman(['cp', `${probe}:/etc/resolv.conf`, probeResolv]);
+			expect(header?.nameservers).toEqual(nameservers(readFileSync(probeResolv, 'utf8')));
 			expect(header?.intervalMs).toBe(500);
 		});
 
