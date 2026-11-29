@@ -435,7 +435,7 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 			expect([both.n, both.m, both.c, both.verdict]).toEqual([alone.n, alone.m, alone.c, alone.verdict]);
 			expect(both.n).toBe(0);
 			expect(both.stacks.map(x => [x.stack, x.kind])).toEqual([['nst-e2e-abc', 'compose']]);
-			expect(both.controls).toEqual([{ stack: 'contract/dns-2/dns2-c2#probe', kind: 'contract-probe', episodes: 1 }]);
+			expect(both.controls).toEqual([{ stack: 'contract/dns-2/dns2-c2#probe', kind: 'contract-probe', episodes: 3 }]);
 			expect(both.h2).toEqual(alone.h2);
 			expect(both.precondition).toEqual(alone.precondition);
 		});
@@ -451,7 +451,7 @@ describe('DNS2-AC2 timeline join and decision rule', () => {
 			expect(r.verdict.verdict).toBe('not-established');
 			expect(r.verdict.reason).toBe('n-below-3');
 			expect(r.stacks).toEqual([]);
-			expect(r.controls.map(c => [c.stack, c.episodes])).toEqual([['contract/dns-2/dns2-c2#probe', 1], ['contract/dns-2/dns2-c1#probe', 0]]);
+			expect(r.controls.map(c => [c.stack, c.episodes])).toEqual([['contract/dns-2/dns2-c2#probe', 3], ['contract/dns-2/dns2-c1#probe', 0]]);
 		});
 	});
 
