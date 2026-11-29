@@ -206,6 +206,40 @@ Read myself: the executor's findings above, the working-tree diff, and the commi
 5. WO-7, then WO-8. WO-8 records these rulings' runs in `## GREEN`.
 6. The HARD STOP rules are unchanged. A new deviation is a stop, not a fix.
 
+## Planner check of WO-8 and rulings RU-D4 to RU-D6 (2026-11-29)
+Read myself: `## GREEN` above, `git log 4c6c479..62ad907` (9 commits, all `Agent: qa-specialist`, executor model in `Co-Authored-By`), the diffs of `755d818` (RU-D1 RED), `5fd5f0b` (RU-D2/RU-D3b RED) and `9cc321f`, the callers of `downStack`, `tests/acceptance/support/runnerEvidence.mts`, and the strategy entry `8db44e7`.
+
+### RU-D4. WO-8 signed off; the executor's notes ratified
+- **Test-first order holds.** RU-D1: RED `755d818` before GREEN `6b8b8c9`. RU-D2/RU-D3b: RED `5fd5f0b` before GREEN `3cd9f35`. The tests of each RED commit encode the ruling as written:
+  - `dns2-c2` asserts the probe's own `start` by name, with `−500 ≤ gapMs ≤ 3000`;
+  - `dns2-s1` asserts set-equal nameservers, equal `search` and `options` lists, `web-resolv.conf`, the dns-watch `died`/`remove` event, no `tail` marker, and `eventsTail: complete`.
+- **(1) `downStack` async: ratified.** The bounded tail wait has to use `waitFor`. Every caller awaits it (`globalSetup.ts` twice, `cli.ts` twice, `ac19-guard`, `stack-probe`). The contract-only `teardownStack` is a different function and stays synchronous. `corepack yarn lint` (eslint plus the three `tsc` projects) is clean, and `contract-stack` and the e2e walking skeleton passed with it.
+- **(2) The changed numbers in u09, u10 and u12: ratified.** I re-did the arithmetic, and each new value is what the amended D6 gives:
+  - u10: windows `[e − 500, e + 3000]` over `[0, 10 000]` give `[0, 5000] ∪ [8500, 10 000]` = 0.65;
+  - u12: two unclipped 3.5 s windows give `c = 7000 / 99 501`;
+  - u09: the probe times moved by 500 ms keep each case's meaning ("an event after the time", "none before the first trigger").
+
+  No threshold and no expected verdict changed.
+- **(3) The e2e run reused the `:m1-s5-test` headless and device images: ratified.** They were built in the same session from this tree, and DNS-2 changes nothing under `packages/**` or the device fixture. CI builds its own images in any case.
+- **(5) The upload gate took about 30 min locally:** not a DNS-2 defect. The time comes from 3 200 old evidence files in the local tree; a CI tree is one run's. **Follow-up F-GATE-1 (QA, not this story):** local verify runs move stale evidence aside before the gate, as `e2e_pre` does for the stack, or the gate gets a `--root test-results/verify/<story>` recipe. **For E1:** record the gate step's duration on both runners and compare it with 46125470188. An increase of more than 2 minutes is a RECORD for the planner.
+- **WO-0 to WO-8: signed off** for the Pi (arm64) part of AC2. The GREEN table is complete, with commands, durations, exits and logs, and the Pi control is `n = 0` over 10 795 samples in six compose stacks, with no probe gaps and every events tail complete. The static `dns2-a1-01` and `dns2-a2-01…03` stay RED until CC-1 and CC-2. E1 additionally waits for WO-9 (RU-D6).
+
+### RU-D5. The nameserver order differs between the probe and `web` in 4 of 6 Pi stacks
+- **No change before CI.** RU-D2 already holds: D7 and the Caddy join use the per-nameserver series, which ask one nameserver directly and so do not depend on the order. The shared-stall class (both nameservers silent, the 10.0 s lines) looks the same in either order.
+- **How E1 and E2 treat it:**
+  - `resolvOrderMatchesWeb` is tabulated per compose stack.
+  - The `resolv,q=ip` series is quoted as Caddy's view **only** in stacks where it is `true`. Elsewhere, web's view of a single-nameserver stall is read from the per-nameserver series in web's order (`web-resolv.conf`): a stall on web's first nameserver costs Caddy about 5 s (covered by DNS-1's 10 s dial timeout, so no Caddy line); a stall on web's second costs nothing.
+  - A Caddy `lookup` line whose window shows only a single-nameserver episode (`partial`) is listed with web's order next to it. That pattern would contradict the 10.0 s reading and goes into the finding.
+- The order is never made a pass/fail item, and no stack is dropped because of it.
+
+### RU-D6. E1 and E2 are tabulated per compose stack; the contract probes are controls, not data
+- **Confirmed:** D7's `n`, `m` and `c` are computed over **compose stacks only**: the e2e `globalSetup` stack and every contract suite that uses `tests/stack/stack.ts`, including `contract/dns-2/stack-probe`, which is a real stack with no fault.
+- **The contract probes are excluded from D7:** `dns2-c1`, which is the no-fault control, and `dns2-c2`/`c3`, which carry the planted stall. They are judged by their own tests. On CI those tests must pass on both runners, which proves the probe on podman 4.9.3. Their episodes are listed as controls.
+- **This is done by the tool, not by eye.** The whole-tree Pi report gave `n = 4, m = 0, refuted` for runner `local` from the planted probes, and the CI job summary would print the same misleading verdict. Order **WO-9** (in the work orders, RED then GREEN) makes `buildReport` classify each stack as `compose` or `contract-probe`, compute the runner figures over `compose` stacks only, and list the probes under `controls`. WO-9 must be committed before E1.
+
+### Can ci-cd start?
+**Yes.** CC-1 and CC-2 (in the work orders, now complete with the checker's exact requirements) touch only `.github/**`, and WO-9 only `tests/**`, so they are independent. Whichever the orchestrator dispatches first, **E1 is pushed only after both are committed and I have checked them** (a short check, no new runs beyond the static tests and the WO-9 unit set).
+
 ## Disputes
 (none yet)
 

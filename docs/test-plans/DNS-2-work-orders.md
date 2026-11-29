@@ -13,7 +13,8 @@ These orders implement `docs/test-plans/DNS-2.md`. Read that plan first: the sto
 | 6 | WO-5 timeline module and tool (GREEN) | QA executor | `test(harness)` | unit green |
 | 7 | WO-6 probe fixture, events logger, stack service (GREEN) | QA executor | `test(harness)`, `test(stack)` | contract dns-2 green, shared sets green |
 | 8 | WO-7 strategy entry | QA executor | `docs(testing)` | |
-| 9 | WO-8 record, HARD STOP | QA executor | `docs(test-plans)` | planner check |
+| 9 | WO-8 record, HARD STOP | QA executor | `docs(test-plans)` | planner check (signed off, RU-D4) |
+| 9a | WO-9 the tool keeps contract probes out of D7 (RED → GREEN, RU-D6) | QA executor | `test(harness)` ×2 | must land before E1; independent of CC-1/CC-2 |
 | 10 | CC-1 `runner-dns-evidence` step (AC1) | ci-cd | `ci:` | `dns2-a1-01` green |
 | 11 | CC-2 `dns-timeline` and `aardvark-journal` steps | ci-cd | `ci:` | `dns2-a2-*` green |
 | 12 | push **E1** | orchestrator (user approval) | none | E1 finished |
@@ -161,27 +162,43 @@ Commit: `docs(testing): DNS-2 dns-watch probe, podman events log and the timelin
 ## WO-8: Record and report (`docs(test-plans)` commit), then HARD STOP
 In `docs/test-plans/DNS-2.md`: complete `## RED (DNS-2, …)` and add `## GREEN (DNS-2, …, Pi arm64)` with each command, its duration, its exit code and its log path; the WO-0 versions, the Caddy Go version and the golang digest; the Pi timeline report's `n`, episodes and coverage; any RECORDs under `## Findings (executor)`. Commit `docs(test-plans): DNS-2 RED and GREEN on the Pi`. Then report to the orchestrator: commits, per-test status, the RED lines, the Pi control, open RECORDs, `git status --short`. **Stop here.**
 
+## WO-9: The tool keeps the contract probes out of D7 (RED → GREEN, RU-D6)
+- **RED** (`test(harness)`), in `tests/unit/harness/dnsTimeline.test.ts`:
+  - `u19`: a runner with one compose stack (a `*_dns-watch_1.log`) and one contract probe (`nst-<suite>-dnswatch-<role>-<run>.log`) carrying a planted all-ns episode: the runner's `n`, `m`, `c` and verdict equal those of the compose stack alone; the probe is listed under the runner's `controls` with its episode count and `kind: 'contract-probe'`; each compose stack has `kind: 'compose'`.
+  - `u20`: a runner with only contract probes: `n = 0`, verdict `not established` (`n < 3`), `controls` lists them.
+- **GREEN** (`test(harness)`): `buildReport` classifies a stack by its probe-log name (`_dns-watch_1.log` → `compose`, `nst-*-dnswatch-*.log` → `contract-probe`), computes the runner figures over `compose` stacks only, and lists the others under `controls`. The Caddy join is unchanged (contract probes have no stack `web` log).
+- Runs: `corepack yarn jest tests/unit/harness tests/integration/harness` (green), and the tool once more over the Pi tree (`timeline-pi-wo9.log`): the runner `local` must show `n = 0` with the contract probes under `controls`.
+- Record both in `## GREEN` of the plan (`docs(test-plans)` commit). Then stop and report.
+
 ---
 
 # Part B: ci-cd-specialist (dispatched after WO-8 and the planner's check)
 
 Write only `.github/**` and the ci-cd section of `docs/worklog/DNS-2.md`. Never edit `tests/**`. Commits `ci: …` with `Agent: ci-cd-specialist`. No push.
 
-## CC-1: the `runner-dns-evidence` step (DNS2-AC1)
-- In `e2e.yml`, job `test`, a step `id: runner-dns-evidence`, after `id: podman` and before `id: browser`/`contract`. It must pass `dns2-a1-01` exactly as written, and the read-only rules (plan D8). Content:
-  - `podman version`;
-  - `podman info --format '{{json .Host.NetworkBackendInfo}}'`;
-  - `podman info --format '{{.Host.EventLogger}}'`;
-  - `dpkg-query -W podman netavark aardvark-dns`;
-  - two throwaway labelled networks (one `--internal`), one `podman run --rm` labelled container on both that prints `/etc/resolv.conf`, then `podman events --stream=false --since 2m --filter container=<that name> --format json` and the same for the network events of those networks, then `podman network rm` of both;
-  - every command line with an `||` fallback that prints its exit status; the results also to `$GITHUB_STEP_SUMMARY`.
-- It writes no `containers.conf`, installs nothing, uses no `sudo`, and creates nothing that outlives the step.
-- Run `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/dns-2/ac1-runner-evidence.test.mts'` and `corepack yarn check:workflows`; both green.
+## CC-1: the `runner-dns-evidence` step (DNS2-AC1). Complete order (planner, 2026-11-29)
+The static test is the contract: `tests/acceptance/dns-2/ac1-runner-evidence.test.mts`, checker `tests/acceptance/support/runnerEvidence.mts` (`checkRunnerEvidenceStep`, `checkReadOnlyStep`). Read the checker before writing the step; never edit it. What it requires, in plain words:
+- **Place:** job `test` of `.github/workflows/e2e.yml`, exactly one step `id: runner-dns-evidence`, after the step `id: podman` and before `id: contract`. Put it right after `id: podman` (before `browser`), so it runs before any test. No `if:` that could skip it on a normal run; `continue-on-error: true` is allowed (evidence must not block the tests).
+- **Commands, each on its own logical line, each ending in an `||` fallback that prints `$?`** (the default shell is `bash -e`, so a failing command would otherwise end the step), for example `podman version || echo "podman version exit $?"`:
+  1. `podman version`
+  2. `podman info --format '{{json .Host.NetworkBackendInfo}}'`
+  3. `podman info --format '{{.Host.EventLogger}}'`
+  4. `dpkg-query -W podman netavark aardvark-dns`
+  5. two throwaway networks: `podman network create --label io.github.thescriptingguy.notestead.test=runner-evidence <name1>` and the same with `--internal` and `<name2>`. **The network name must be the last argument before `||`** (the checker reads it from there), and each is removed later in the step by `podman network rm <the same name token>`. Names such as `nst-runner-evidence-front` and `nst-runner-evidence-back` are fine.
+  6. one container on both networks: `podman run --rm --label io.github.thescriptingguy.notestead.test=runner-evidence --name <cname> --network <name1> --network <name2> docker.io/library/node:22-bookworm-slim cat /etc/resolv.conf` (the node image is the one the contract tests pull anyway).
+  7. its events: `podman events --stream=false --since 5m --filter container=<cname> --format json`. Add, as a further line, the same with `--filter type=network` (not `--filter network=`, which podman 5.4 rejects; check that 4.9.3 accepts `type=network`, and if not, let the fallback print the exit code). These lines are the real podman 4.9.3 event samples that `u02` needs.
+  8. `podman network rm <name1> <name2>`, with its fallback.
+- **Read-only (plan D8):** no `sudo`, no `apt`/`apt-get`/`dpkg -i`/`snap`/`pip`, no `curl`/`wget`, no word `install` anywhere in the `run` text (comments outside `run` are fine), no `systemctl`/`sysctl`, no `containers.conf`/`registries.conf`, no `cp`/`mv`/`rm`/`sed -i` of files, `tee` only as `tee -a "$GITHUB_STEP_SUMMARY"`, and redirects only to `"$GITHUB_STEP_SUMMARY"`, `"$GITHUB_OUTPUT"`, `/dev/null` or `&1`/`&2`. To copy the output to the summary, use `{ …; } >> "$GITHUB_STEP_SUMMARY"` or `| tee -a "$GITHUB_STEP_SUMMARY"`.
+- **Checks before the commit:** `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/dns-2/ac1-runner-evidence.test.mts'` (all green, including `dns2-a1-01`), `corepack yarn check:workflows`, and `node --test --test-concurrency=1 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-m2-s2/*.test.mts'` (the existing workflow contracts must stay green).
+- Commit: `ci(e2e): log the runners' podman, netavark and aardvark-dns evidence before the tests (DNS2-AC1)`.
 
-## CC-2: the `dns-timeline` and `aardvark-journal` steps (DNS2-AC2 wiring)
-- `id: dns-timeline`: after `id: gate`, `if: always()`, `continue-on-error: true`, `node tests/harness/tools/dns-timeline.ts test-results --out test-results/dns-timeline.json >> "$GITHUB_STEP_SUMMARY"`, with the same comment as the L20 step on why it runs after the gate (value-free by construction).
-- `id: aardvark-journal`: `if: always()`, read-only, `journalctl -t aardvark-dns -t netavark --no-pager -o short-iso-precise --since "<the job's start time>" || echo "journalctl exit $?"` into the job log (no sudo; a permission error is evidence too).
-- Both before the upload step. `dns2-a2-01…03` and `check:workflows` green.
+## CC-2: the `dns-timeline` and `aardvark-journal` steps (DNS2-AC2 wiring). Complete order
+Contract: `tests/acceptance/dns-2/ac2-ci-wiring.test.mts` (`checkDnsWiring`).
+- **`id: dns-timeline`:** after `id: gate`, before the upload-artifact step, `if: always()`, `continue-on-error: true`, `env: NOTESTEAD_RUNNER: ${{ matrix.runner }}`, and the one line `node tests/harness/tools/dns-timeline.ts test-results --out test-results/dns-timeline.json >> "$GITHUB_STEP_SUMMARY"`. Add the comment the L20 step has: it runs after the gate, and its JSON is value-free by construction (times, durations, series, test-network addresses, test container names, method and path without the query), so the upload takes it uninspected.
+- **`id: aardvark-journal`:** `if: always()`, before the upload step, read-only by the same D8 rules, the one line `journalctl -t aardvark-dns -t netavark --no-pager -o short-iso-precise -b || echo "journalctl exit $?"` into the job log. `-b` (this boot) is enough: each job gets a fresh runner VM. No `sudo`: a permission error is evidence too. It prints to the job log only, never into `test-results/`.
+- **Checks:** `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/dns-2/*.test.mts'` (all green now, AC1 and AC2), plus the CC-1 checks.
+- Commit: `ci(e2e): DNS-2 timeline report and aardvark journal after the tests (DNS2-AC2)`.
+- After both: report the commits and the test output to the orchestrator. **No push**: E1 is the orchestrator's push, with the user's approval, after WO-9 and the planner's check.
 
 ## CC-3: the E2 dispatch (after E1, on the orchestrator's word)
 - `workflow_dispatch` of `e2e` on `feat/DNS-2-proxy-dns`, `network: false`, at the same head as E1, in the user's browser. This is an outward-facing action: the user approves it first, one action. End your turn with a `## HANDOFF` block if the user has to act.
