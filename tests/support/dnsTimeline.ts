@@ -13,6 +13,8 @@ export const preconditionShare = 0.8;
 export const confirmedTail = 0.01;
 export const refutedTail = 0.2;
 export const minEpisodes = 3;
+// RU-D11: Go waits 5 s on web's first nameserver before it asks the second
+export const webSplitMs = 5000;
 
 export interface ProbeHeader {
 	go: string;
@@ -233,6 +235,11 @@ export interface CaddyLine {
 	status: number | null;
 	// the first nameserver of web's own resolv.conf (null when the stack kept no copy); filled in by buildReport
 	webFirstNameserver: string | null;
+	// descriptive only (RU-D11), never part of D7: `both` when web's first nameserver stalls in [start, start + 5 s] and its second in
+	// [start + 5 s, end] (a rolling stall, which an all-ns overlap cannot tell from a single-nameserver loss); `unknown` without web's file
+	webOrder: 'both' | 'first-only' | 'second-only' | 'none' | 'unknown';
+	// the nearest event before the line's start (D6 with the 500 ms tolerance)
+	nearest: { t: number; type: string; status: string; name: string; gapMs: number } | 'none';
 	result: 'matched' | 'partial' | 'unmatched';
 }
 
@@ -263,6 +270,8 @@ export const joinCaddyLines = (text: string, episodes: Episode[]): CaddyLine[] =
 			clientIp: typeof req.client_ip === 'string' ? req.client_ip : typeof req.remote_ip === 'string' ? req.remote_ip : '',
 			status: typeof o.status === 'number' ? o.status : null,
 			webFirstNameserver: null,
+			webOrder: 'unknown',
+			nearest: 'none',
 			result: overlapping.some(e => e.scope === 'all-ns') ? 'matched' : overlapping.length > 0 ? 'partial' : 'unmatched',
 		});
 	}
@@ -402,7 +411,19 @@ const stackReport = (input: StackInput): StackReport => {
 	const first = log.samples.length > 0 ? Math.min(...log.samples.map(s => s.t)) : 0;
 	const last = log.samples.length > 0 ? Math.max(...log.samples.map(s => s.t + s.ms)) : 0;
 	const c = coverage(events, { start: first, end: last });
-	const lines = joinCaddyLines(input.caddy, episodes).map(l => ({ ...l, webFirstNameserver: webNs[0] ?? null }));
+	const stalls = findStalls(log);
+	const stalledIn = (ip: string, from: number, to: number): boolean => stalls.some(st => st.series === `ns=${ip},q=ip` && st.start <= to && st.end >= from);
+	const lines = joinCaddyLines(input.caddy, episodes).map((l): CaddyLine => {
+		const near = nearestEventBefore(events, l.start);
+		const first = webNs.length >= 2 ? stalledIn(webNs[0], l.start, l.start + webSplitMs) : false;
+		const second = webNs.length >= 2 ? stalledIn(webNs[1], l.start + webSplitMs, l.end) : false;
+		return {
+			...l,
+			webFirstNameserver: webNs[0] ?? null,
+			webOrder: webNs.length < 2 ? 'unknown' : first && second ? 'both' : first ? 'first-only' : second ? 'second-only' : 'none',
+			nearest: near ? { t: near.event.t, type: near.event.type, status: near.event.status, name: near.event.name, gapMs: near.gapMs } : 'none',
+		};
+	});
 	const errors: Record<string, Record<string, number>> = {};
 	for (const s of log.samples) {
 		if (s.error === null) continue;
