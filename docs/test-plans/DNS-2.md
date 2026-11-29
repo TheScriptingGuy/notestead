@@ -227,3 +227,35 @@ Two changes in the working tree, uncommitted, that are deviations from the work 
 - **c4 wait.** The journald event logger delivers events late (the stop right after `podman run -d` lost the `init`/`start` of the last container). `EventLog` has a non-destructive `read()` and c4 waits (`waitFor`) for the unlabelled start before `stop()`. Assertions unchanged.
 Other deviations already committed: u12/u13 fixtures of 0ab522d (an ok sample between stalls; assertions unchanged); the events logger starts in `upCore`, not `newStack` (unit tests call `newStack` with a fake logs dir); `StackImages` gained `dnsWatch` and three test literals were updated; `ac18-stack` lists four services; a contract probe is named `nst-<suite>-dnswatch-<role>-<run>` for the tool's file pattern; the timeline report includes the Caddy line's method and path without query (as in R0).
 Not done (stopped): the contract-dns1 / contract-stack / e2e / timeline-pi / lint / upload-gate runs, the strategy entry (WO-7), the GREEN record (WO-8).
+
+## RED (RU-D1, RU-D2, RU-D3b; 2026-11-28/29, Pi arm64)
+- `red/unit-rud1.log` (5 s, commit before "GREEN, RU-D1"): `u09b` (two tests), `u10b`, the changed `u10` and `u12` numbers, and the new `u12` input (events 0 to 500 ms after the starts) fail against the strict join (6 failed, 41 passed). `dns2-c2` gained the signed-gap assertion (`-500 <= gapMs <= 3000`, the probe's own start by name).
+- `red/unit-rud2.log` (36 s): `u17` (two tests) and `u18` (the marker) fail: no `resolvOrderMatchesWeb`, no `webFirstNameserver`, no `eventsTail` (3 failed, 48 passed). The `dns2-s1` assertions (set equality, search and options, `web-resolv.conf`, the probe's `died`/`remove` and no tail marker, the tool's two fields) are in `stack-probe.test.ts`.
+
+## GREEN (DNS-2, 2026-11-29, Pi arm64, podman 5.4.2)
+Logs in `test-results/verify/dns-2/green/`. Environment: `LANG=C.UTF-8`, `NOTESTEAD_KEEP_IMAGE=1`, `NOTESTEAD_WEB_ARTIFACT=web-bundle-v3.7.21`. One heavy job at a time; no `byparr` object touched. After every run `podman ps -a --filter label=io.github.thescriptingguy.notestead.test` was empty.
+
+| Run | Command | Duration | Exit | Result | Log |
+|---|---|---|---|---|---|
+| unit and integration | `corepack yarn jest tests/unit/harness tests/integration/harness` | 35 s | 0 | 44 suites, 349 tests | `unit.log` |
+| acceptance | `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/dns-2/*.test.mts' 'tests/acceptance/m1-s8/*.test.mts'` | 101 s | 1 | 65 pass; 4 fail, the expected REDs `dns2-a1-01`, `dns2-a2-01..03` (CC-1 and CC-2 are ci-cd's) | `acceptance.log` |
+| contract dns-2 | `corepack yarn jest -c jest.contract.config.js tests/contract/dns-2` | 102 s | 0 | c0, c1, c2, c3, c4, s1: 6 of 6 | `contract-dns2.log` (earlier runs: `-run2` 1 failure, c4/c2 and the nameserver order before the rulings; `-run3` 1 failure, a stale log of an earlier run in s1's dir, fixed by emptying it first) |
+| contract dns-1 (AC5 baseline, unchanged) | `... tests/contract/dns-1` | 294 s | 0 | 13 of 13 | `contract-dns1.log` |
+| contract stack | `... tests/contract/m1-s6 tests/contract/m1-s6a tests/contract/m1-s7` | 1540 s | 0 | 8 suites, 45 tests | `contract-stack.log` |
+| e2e walking skeleton | `corepack yarn playwright test tests/e2e/m1-s7/walking-skeleton.spec.ts`, then `scan-l20.ts` | 552 s | 0 | 2 passed (9.1 m); L20 qualifying 17 over the whole local `test-results` (old stale dirs, not this run) | `e2e-ws.log` |
+| timeline (Pi control) | `node tests/harness/tools/dns-timeline.ts test-results/contract test-results/e2e/stack --out .../dns-timeline-pi.json` | 0 s | 0 | below | `timeline-pi.log`, `dns-timeline-pi.json` |
+| lint | `corepack yarn lint` | 86 s | 0 | clean | `lint.log` |
+| upload gate | `node tests/harness/upload-gate.ts --root test-results --summary .../gate.json` | about 30 min | 0 | OK, 1 file redacted, 2 old raw trace dirs removed; `find test-results -name '*.raw*'` is empty | `gate.log`, `gate.json` |
+
+The `e2e` run used the kept images `notestead-web:stack-test`, `notestead-dns-watch:stack-test` and the headless and device images the contract run had built from the same tree (`:m1-s5-test`).
+
+**The Pi timeline (D7 control, podman 5.4.2 and aardvark-dns 1.14.0).** The six real compose stacks (`contract/dns-2/stack-probe`, `contract/m1-s6/ac18-up`, `contract/m1-s6/ac20`, `contract/m1-s6a/c1`, `contract/m1-s7/c1r1`, `e2e`): 10 795 samples, **0 episodes, 0 probe gaps, `eventsTail: complete` in all, 0 Caddy lookup lines, so `n = 0`**. Chance coverage `c` is 0.07 to 0.29 per stack. `resolvOrderMatchesWeb` is `true` for two stacks and `false` for four, so podman's nameserver order differs between `web` and the probe in most stacks (RU-D2's fact). The tool's whole-tree report (`dns-timeline-pi.json`) also lists the contract NEG probes (`dns2-c1`, `dns2-c2` first and only, four runs each), which carry the planted stall on purpose: they give `n = 4, m = 0` for runner `local` and a refuted verdict; that is the planted fault, not a Pi stall, and the E1 and E2 evidence must be read per stack, never over the contract probes.
+
+**Pre-flight values** (`pre/`): podman 5.4.2, netavark 1.14.0, aardvark-dns 1.14.0, event logger journald, node v24.17.0; Caddy built with go1.26.8; probe base `docker.io/library/golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab` (index; amd64 and arm64 listed); the three kept stack tags did not exist at the start, the web image was built from the artifact in 29 s.
+
+**Commits (executor), in order.** `773303b` WO-1, `82df0b4` WO-2, `4927b26` WO-3, `0ab522d` u12/u13 inputs, `496abf1` WO-5, `f226156` and `5b88f6a` WO-6, `cd6b4ac` (RU-D3a), `5dbade9` (RU-D3b), the RU-D1 RED and GREEN, the RU-D2 RED and GREEN `3cd9f35`, the s1 results-dir fix, and `8db44e7` WO-7.
+
+**Executor notes beyond the rulings.**
+- `downStack` is now async (the tail wait uses `waitFor`; the lint rule forbids a sync sleep). Its callers (`globalSetup`, `cli.ts`, `ac19-guard`, `stack-probe`) await it. The events logger is stopped after the compose `down` and before the label sweep.
+- The upload gate takes about 30 minutes over the whole local `test-results` (3 200 files of old stories' evidence, CPU-bound in the redaction); on a CI tree it is small. Not a defect of this story; recorded for the planner.
+- WO-L2's F-STALL and the AC1/AC2 CI steps are not started.
