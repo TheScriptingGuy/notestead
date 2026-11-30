@@ -781,6 +781,60 @@ Before the E2E run `e2e_pre` moved the stale `test-results/e2e/stack` aside, and
 - `dns2-g2` and the six `M1-S8` E-tests are the only reds left; they turn green with ci-cd's CC-5. `dns2-g3` is green.
 - Commits of WO-11 to WO-15: `9b02d19`, `6638d23`, `12fc1f6`, `f5b2b22`, `97b2ff0`, `b070ec6`, `3399e15`, the pin `a6adead`, the strategy entry `2b2ca08`, and this record.
 
+## Pre-R-3 check and rulings RU-D14 to RU-D17 (planner, 2026-11-30)
+Read and run myself, at head `5e13c0e`:
+- `git log 82aade2..HEAD`: every commit touching `tests/**`, `package.json` or `yarn.lock` is `Agent: qa-specialist`, and the ci-cd commits touch only `.github/**` and its worklog;
+- the diffs of `b070ec6`, `a6adead` (3 files: the pin, the `chromium.ts` comment, a 30-line lockfile diff), `2f9766a`, `5e13c0e` and `.github/actionlint.yaml`;
+- `tests/acceptance/dns-2`: **34 of 34 pass** (the guards `dns2-g1…g3` green, with their NEGs);
+- the WO-14 record above.
+
+### RU-D14. `b070ec6` (the c5d fixture-log window): accepted under RU-D7
+The fixture's log is cumulative over the file's earlier cases. So the per-client check read their all-client drops as its own. Reading only the lines after its own `armed` line follows from the test's own input, landed between the RED (`97b2ff0`) and the GREEN (`3399e15`), and leaves the assertions exact. Accepted.
+
+### RU-D15. The H-SWU-01 shift (C 5, R 1 → C 1, R 4, unknown 1): a RECORD; it does not block R-3
+- **What changed, and what did not.** The Chromium binary is the **same** in both Pi runs (`chromium-1223`, 148.0.7778.0). Only the driver changed (Playwright 1.59.1 → 1.61.1, which expects r1228).
+  - So the browser's own service-worker behaviour cannot have changed between the two runs. What can differ is the driver's view of it: navigation and commit events seen through a newer Playwright on an older revision.
+  - Run-to-run variance is also there: the R share was 3 of 6 in M2-S5's WO-12 run and 1 of 6 in WO-13, so R 4 is within the range seen.
+  - **The new `unknown` (switch 1: reload requested, no main-frame commit within 60 s) is the one real new observation.**
+- **It does not block R-3:**
+  - H-SWU-01 is a characterisation run outside the gate (RU-25), and **its three invariants held**;
+  - the gated `M2-AC16-03` passed on the Pi under 1.61.1;
+  - in R-3 the gated suite runs on both runners with 1.61.1 and its own expected revision.
+- **Follow-up F-SWU-1 (QA executor, before the lead's review and the merge, not before R-3):** one H-SWU-01 run on the Pi with Playwright's **expected** Chromium. Install it with `corepack yarn playwright install chromium`, never `--with-deps`, and run with `NOTESTEAD_CHROMIUM` pointing at the new revision.
+  - The classes are compared again, and the `unknown` switch's timeline is attached.
+  - **If the `unknown` and the shift go away with r1228:** the Pi's S4 rule (an older browser under a newer driver) is no longer sound for the service-worker specs. The Pi then moves to Playwright's own revision, which ADR-0012 §1 allows, and the strategy says so.
+  - **If they stay:** it is a browser or app finding for the architect (L22).
+
+  The R-3 nightly with CC-CHAR, if it is on, is the CI counterpart.
+- **L20 on the Pi: 1** (H-OFF-01), equal to the baseline, counted by the tie, and not re-run. No action.
+
+### RU-D16. `.github/actionlint.yaml` (the 26.04 labels as `self-hosted-runner.labels`): accepted
+The pinned actionlint 1.7.12 does not know the GitHub-hosted 26.04 labels, and this file is its only mechanism for extra labels. The file names exactly the two labels and says when to remove it. `check:workflows` and the workflow acceptance tests pass with it.
+- **Follow-up F-AL-1 (ci-cd):** delete the file in the same change that moves the actionlint pin to a release that knows these labels.
+- It must never list any other label. A self-hosted runner remains outside the project's rules.
+
+### RU-D17. `2f9766a` (cp314 PyYAML 6.0.3 hashes): accepted
+- The user approved it on 2026-11-30.
+- The diff **adds two hashes** to the existing PyYAML 6.0.3 pin and changes no version.
+- The source of the hashes is cited (the PyPI JSON for 6.0.3), and podman-compose 1.3.0 and python-dotenv 1.2.4 need no new pin for Python 3.14.
+- R-3 must show the podman action installing on both runners, with `python3 --version` printed. An install failure is a NO-GO for R-3, not a reason to change the gate.
+
+### Verdict: **R-3 is cleared to push** at head `5e13c0e`
+A later head is also cleared if its diff from `5e13c0e` touches only `docs/**`.
+
+**What R-3 must deliver.** The gate decides; nobody reads by eye. Run `node tests/harness/tools/dns2-gate.ts --mode r3 --job-log <runner>=<file> … <artifact dirs>` on both runners. GO needs all of these on **both**:
+- AC1 shows podman 5.x and aardvark-dns ≥ 1.14;
+- 0 `lookup server` lines, under the AC4 scan rule;
+- 0 probe episodes over ≥ 10 000 compose-stack samples;
+- contract and E2E green, with flakies listed for T4a;
+- `python3 --version` and the podman-compose install present;
+- L20 per the tie.
+
+**After R-3:**
+- CC-4 (download), then V-R3 (the gate), then my GO or NO-GO.
+- On GO: F-SWU-1 on the Pi, the lead's review, the merge, and AC4 with `--mode ac4` on the merge run and the next two `main` runs.
+- On NO-GO: the architect (ADR-0012).
+
 ## Disputes
 (none yet)
 
