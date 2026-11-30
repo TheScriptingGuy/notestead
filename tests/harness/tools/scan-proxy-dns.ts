@@ -1,6 +1,7 @@
 // The CI evidence for DNS1-AC5 (docs/test-plans/DNS-1.md): scans the downloaded e2e artifacts for the proxy's
 // `lookup server … i/o timeout` signature and for device logs with `Last error`, per runner.
 //   node tests/harness/tools/scan-proxy-dns.ts <dir>...
+//   node tests/harness/tools/scan-proxy-dns.ts --rule dns2-ac4 <dir>...   (DNS2-AC4, ADR-0012: exit 0 PASS, 3 FAIL)
 // Walks each directory. The runner comes from the `test-results-e2e-<runner>` folder name. The web logs read are the
 // stacks' `*_web_1.log` and any `web*.log` (attachments); the device logs are `device-*.log`. A file whose content hash
 // was already seen for that runner is skipped (a duplicated copy counts once), and a web log line already counted for
@@ -10,7 +11,8 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { addWebScans, deviceHasLastError, emptyWebScan, logKindOf, runnerOf, scanWebLog } from '../../support/proxyDnsScan.ts';
+import { ac4RunVerdict, addWebScans, deviceHasLastError, emptyWebScan, logKindOf, runnerOf, scanAc4, scanWebLog } from '../../support/proxyDnsScan.ts';
+import type { Ac4File } from '../../support/proxyDnsScan.ts';
 import type { WebScan } from '../../support/proxyDnsScan.ts';
 
 interface RunnerSummary {
@@ -35,10 +37,33 @@ const files = function* (dir: string): Generator<string> {
 	}
 };
 
-const dirs = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const ruleAt = argv.indexOf('--rule');
+const rule = ruleAt >= 0 ? argv.splice(ruleAt, 2)[1] : undefined;
+const dirs = argv;
 if (dirs.length === 0) {
 	process.stderr.write('usage: node tests/harness/tools/scan-proxy-dns.ts <dir>...\n');
 	process.exit(2);
+}
+
+if (rule !== undefined) {
+	if (rule !== 'dns2-ac4') {
+		process.stderr.write(`unknown rule ${rule}\n`);
+		process.exit(2);
+	}
+	// the AC4 rule judges each runner's whole file set (no hash dedupe: an attachment slice repeats a line, which the rule counts once)
+	const perRunner = new Map<string, Ac4File[]>();
+	for (const dir of dirs) {
+		for (const path of files(dir)) {
+			if (!logKindOf(path)) continue;
+			const runner = runnerOf(path);
+			perRunner.set(runner, [...(perRunner.get(runner) ?? []), { path, text: readFileSync(path, 'utf8') }]);
+		}
+	}
+	const reports = Object.fromEntries([...perRunner].sort(([a], [b]) => a.localeCompare(b)).map(([runner, fs]) => [runner, scanAc4(fs)]));
+	const run = ac4RunVerdict(reports, Object.keys(reports));
+	process.stdout.write(`${JSON.stringify({ rule, ...run, runners: reports }, null, 2)}\n`);
+	process.exit(run.verdict === 'PASS' ? 0 : 3);
 }
 
 const seen = new Map<string, Set<string>>();

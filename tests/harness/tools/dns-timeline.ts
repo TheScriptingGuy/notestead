@@ -5,20 +5,11 @@
 // them per runner (a `test-results-e2e-<runner>` folder name, else NOTESTEAD_RUNNER, else `local`) and prints one JSON
 // report: times, durations, series names, test-network addresses and test container names; never a log line.
 // Exit 0 with a report (whatever it says), 1 only when an input cannot be read, 2 on usage.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { buildReport, runnerOfPath, stackOfPath } from '../../support/dnsTimeline.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { buildReport } from '../../support/dnsTimeline.ts';
+import { collectTimelineInputs } from '../../support/dnsTimelineInputs.ts';
 import type { StackInput } from '../../support/dnsTimeline.ts';
-
-const probeLogName = /(_dns-watch_1\.log|^nst-.*-dnswatch-.*\.log)$/;
-
-const walk = function* (dir: string): Generator<string> {
-	for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-		const path = join(dir, entry.name);
-		if (entry.isDirectory()) yield* walk(path);
-		else yield path;
-	}
-};
 
 const args = process.argv.slice(2);
 const flag = args.indexOf('--out');
@@ -33,28 +24,9 @@ if (dirs.length === 0 || dirs.some(d => d.startsWith('-'))) {
 	process.exit(2);
 }
 
-const inputs: StackInput[] = [];
+let inputs: StackInput[] = [];
 try {
-	for (const dir of dirs) {
-		const files = [...walk(dir)];
-		const probes = files.filter(f => probeLogName.test(f.slice(f.lastIndexOf('/') + 1)));
-		for (const probe of probes) {
-			const where = dirname(probe);
-			const siblings = probes.filter(p => dirname(p) === where);
-			const eventsFile = join(where, 'podman-events.jsonl');
-			const webResolvFile = join(where, 'web-resolv.conf');
-			const web = files.filter(f => dirname(f) === where && f.endsWith('_web_1.log'));
-			inputs.push({
-				runner: runnerOfPath(probe),
-				stack: siblings.length > 1 ? `${stackOfPath(probe)}#${probe.slice(probe.lastIndexOf('/') + 1)}` : stackOfPath(probe),
-				probe: readFileSync(probe, 'utf8'),
-				probeFile: probe.slice(probe.lastIndexOf('/') + 1),
-				events: existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '',
-				caddy: web.map(f => readFileSync(f, 'utf8')).join('\n'),
-				...(existsSync(webResolvFile) ? { webResolv: readFileSync(webResolvFile, 'utf8') } : {}),
-			});
-		}
-	}
+	inputs = collectTimelineInputs(dirs);
 } catch (error) {
 	process.stderr.write(`dns-timeline: cannot read the input: ${(error as Error).message}\n`);
 	process.exit(1);
