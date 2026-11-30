@@ -835,6 +835,23 @@ A later head is also cleared if its diff from `5e13c0e` touches only `docs/**`.
 - On GO: F-SWU-1 on the Pi, the lead's review, the merge, and AC4 with `--mode ac4` on the merge run and the next two `main` runs.
 - On NO-GO: the architect (ADR-0012).
 
+## F-SWU-1 (RU-D15; 2026-11-30, Pi arm64): H-SWU-01 with Playwright's own Chromium r1228
+Logs: `test-results/verify/dns-2/fswu/` (`install.log`, `h-swu-01.log`, `h-swu-01-r1228.txt`, `pre.log`). No CI evidence touched.
+- **The download (the user's approval of 2026-11-30):** `corepack yarn playwright install chromium` (no `--with-deps`, no apt, no sudo), 50 s, exit 0. It added `chromium-1228` (Chromium 149.0.7827.0 by `chrome --version`; Playwright names it 149.0.7827.55) and `chromium_headless_shell-1228` to `~/.cache/ms-playwright`; `chromium-1223`, `chromium_headless_shell-1223` and `ffmpeg-1011` stay in place.
+- **The run:** `NOTESTEAD_CHARACTERISATION_TESTS=1 NOTESTEAD_CHROMIUM=~/.cache/ms-playwright/chromium-1228/chrome-linux/chrome corepack yarn playwright test tests/e2e/harness/sw-update.spec.ts`, one worker, Playwright 1.61.1, the kept stack images, `e2e_pre` first (the WO-15 `output` moved to `fswu/e2e-prev/`). **1 passed (5.7 m, 348 s), exit 0**; the three invariants held. This is the only spec run.
+- **L20:** none (`scan-l20` over this run: 0 qualifying, 0 non-qualifying; the log has no `WEB-SQLITE-1`).
+
+| run | browser | Playwright | C | R | N | M | unknown |
+|---|---|---|---|---|---|---|---|
+| M2-S5 WO-12 | (the Pi's r1223) | 1.59.1 | | 3 of 6 | | | |
+| M2-S5 WO-13 (baseline) | chromium-1223 (148.0.7778.0) | 1.59.1 | 5 | 1 | 0 | 0 | 0 |
+| DNS-2 WO-15 | chromium-1223 | 1.61.1 | 1 | 4 | 0 | 0 | **1** |
+| **F-SWU-1** | **chromium-1228 (149.0.7827.0)** | 1.61.1 | **4** | **2** | 0 | 0 | **0** |
+
+F-SWU-1's six switches: 1 (B2) C committed in 16 555 ms after the load; 2 (A) R, the L22 race (a user reload committed in 1 977 ms replaced the stuck self-reload, `ERR_ABORTED`); 3 (B2) C in 7 557 ms; 4 (A) C in 7 694 ms; 5 (B2) C in 7 949 ms; 6 (A) R, the L22 race (user reload in 1 239 ms). Switch 1, the one that was `unknown` under r1223 (no commit within 60 s), committed here, in 16.6 s. The WO-15 `unknown`'s timeline is in `run/h-swu-01.txt`; F-SWU-1's full text is `fswu/h-swu-01-r1228.txt`.
+
+**Reading, for the planner (the ruling is hers):** with Playwright's expected revision the `unknown` is gone (unknown 0) and the split is C 4, R 2, closer to the WO-13 baseline (C 5, R 1) than to WO-15 (C 1, R 4, unknown 1), by one run; a single run per configuration, so run-to-run variance (R was 3 of 6 in M2-S5 WO-12) is not excluded. RU-D15's first branch ("the `unknown` and the shift go away with r1228") is what this run shows for the `unknown`.
+
 ## Disputes
 (none yet)
 
