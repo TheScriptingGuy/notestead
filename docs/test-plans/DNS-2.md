@@ -660,6 +660,71 @@ The decision is the architect's. QA only states what the evidence implies for ea
 
 QA writes the regression tests (RED) after the decision and before the SE starts.
 
+## Replan under ADR-0012 (QA planner, 2026-11-30)
+ADR-0012 was accepted by the user on 2026-11-29 (`308a5d7`, `8c1883f`). It is the DNS2-AC3 decision:
+- no product change;
+- the 15 s bound kept;
+- the e2e `test` job moved to `ubuntu-26.04` and `ubuntu-26.04-arm`;
+- `@playwright/test` 1.59.1 → 1.61.1;
+- R-3 as a pre-check with its GO conditions;
+- AC4 = the merge run plus two runs on `main`, all on 26.04;
+- L23 for users.
+
+This section **replaces** the provisional AC4 and AC5 rows of the AC table (`dns2-u4-*`, `dns2-c5-*`) and the old WO-L1 and WO-L2. The work orders are WO-11 to WO-15 and CC-5 in `DNS-2-work-orders.md`.
+
+### Decisions (planner)
+- **P1. Who changes `package.json` and `yarn.lock`: QA (the executor).** ADR-0012 assigns the Playwright bump to QA, and CLAUDE.md gives QA the test-runner tooling.
+  - The change is exactly `@playwright/test` `1.59.1` → `1.61.1` in the root `package.json` (an exact pin, as today) and the lockfile that `corepack yarn install` produces.
+  - `eslint-plugin-playwright` moves only if its peer range rejects 1.61.1. If so, it moves to the oldest version that accepts it, and that is recorded.
+  - No other dependency moves. A lockfile diff that touches anything beyond Playwright's own packages (`@playwright/test`, `playwright`, `playwright-core`, and `eslint-plugin-playwright` if needed) is a stop.
+- **P2. The browser on the Pi (ADR-0012 §1, the S4 rule).** First try the installed `chromium-1223` through `tests/e2e/support/chromium.ts` (unchanged logic).
+  - If the smoke spec fails because the browser cannot be driven (a protocol or launch error, not an app assertion), the executor may run `corepack yarn playwright install chromium`. That downloads a browser into `~/.cache/ms-playwright`, which the ADR accepts.
+  - **Never `--with-deps`**, never apt, never sudo: OS packages are a system change for the user.
+  - Which browser revision ran is recorded in every Pi log.
+- **P3. The R-3 GO conditions become an executable gate**, so that neither R-3 nor AC4 is judged by eye. The gate is `tests/harness/tools/dns2-gate.ts` (WO-12), with pure functions in `tests/support/dns2Gate.ts`.
+- **P4. AC5's negative control is E1 and E2 (ADR-0012).** The same gate run over E1 (46245643358) and E2 (46267123357) must say **NO-GO on both runners**, for the stated reasons. That is the harness validation `dns2-gate-neg` (WO-12), and its output is quoted in the plan.
+  - Inside the contract tests, each silence case keeps self-checks so that it cannot pass without the fault on the path: the fixture logs the queries it dropped, and a fresh `web` answers once the silence has ended.
+
+### The tests (they replace the AC4/AC5 rows)
+| AC | Test ID | Layer | Fixture(s) | What it checks | Negative control | Data-level assertion | RED expectation |
+|---|---|---|---|---|---|---|---|
+| AC3 (guard) | `dns2-g1` | acceptance (static) | `deploy/web/Caddyfile` | the `(joplin_server_proxy)` snippet's `reverse_proxy` has `dial_timeout 10s` and no `lb_try_duration`, `lb_try_interval` or `lb_retries` anywhere in the file | `dns2-g1-n01` (an added `lb_try_duration 20s`), `n02` (`dial_timeout 15s`), `n03` (`lb_retries 2`), as fixture copies | static | green (the guard holds today); its NEGs prove it |
+| AC3 (guard) | `dns2-g2` | acceptance (static) | live `e2e.yml` | job `test` has `runs-on: ${{ matrix.runner }}` and its matrix is **exactly** `[ubuntu-26.04, ubuntu-26.04-arm]`; job `bundle` stays `ubuntu-24.04`; `ci.yml` and `web-bundle.yml` start no container (no `podman` in any `run`) | `n01` (a 24.04 entry left in the matrix), `n02` (a third runner), `n03` (`bundle` moved to 26.04), as fixture copies | static | **red** (the matrix is still 24.04) |
+| AC3 (guard) | `dns2-g3` | acceptance (static) | `package.json`, `yarn.lock` | `@playwright/test` is pinned exactly to `1.61.1`, and the lockfile resolves `@playwright/test`, `playwright` and `playwright-core` to `1.61.1` | `n01` (a `^1.61.1` range), `n02` (a lockfile entry at 1.59.1), as fixture text | static | **red** (1.59.1) |
+| (M1-S8) | `M1-S8-E01…E10` (`ac22-e2e-workflow`) | acceptance (static) | live `e2e.yml` | the test-job runners become `ubuntu-26.04` and `ubuntu-26.04-arm`; the bundle runner stays `ubuntu-24.04` (E05: "a same-run artifact comes from an ubuntu-24.04 job the test jobs need" is unchanged); arm64 detection uses `ubuntu-26.04-arm` | the existing ones | static | **red** after the constants change, until CC-5 |
+| AC4 | `dns2-u4-01…10` | unit | synthetic Caddy, device and job-log lines | the scan's DNS2-AC4 rule (`tests/support/proxyDnsScan.ts`, `--rule dns2-ac4`): u4-01 a `lookup server … i/o timeout` of **any** duration → FAIL (0.5 s, 3 s, 10 s each); u4-02 a `dial tcp` 502/504 in the file set outside the named list → FAIL; u4-03 the same line under a named test → listed with the test, no FAIL; u4-04 the named list is exactly **M1-AC20** (`contract/m1-s6/ac20/`) and nothing else (DNS-1's fault cases write `nst-proxy-dns-web-*.log`, outside the file set); u4-05 no `device-dev1-neg.log` → FAIL (`expectedControl`, r5 C2); u4-06 two → FAIL; u4-07 exactly one, and no other device log with `Last error` → no FAIL; u4-08 a `no such host` line outside a named test → FAIL as `dial tcp`; u4-09 all clean → PASS; u4-10 the per-runner split (one runner FAIL, one PASS → the run FAILs) | u4-01, 02, 05, 06, 08 | the verdict and the listed lines | **red** (no rule) |
+| AC4, R-3 | `dns2-gate-u01…u12` | unit | synthetic job-log blocks (timestamp-prefixed, as GitHub writes them), synthetic reports | `dns2Gate.ts`: u01 the AC1 block → podman `4.9.3` / aardvark-dns `1.4.0-5` = **not qualified**; u02 `5.7.0` / `1.16.0-3` = qualified; u03 `1.17.1-3` qualified; u04 `1.13.9` not; u05 a missing block, or one with a fallback line for `podman version` or `dpkg-query` → not qualified, reason named; u06 R-3 mode: 0 lookup lines, 0 episodes, ≥ 10 000 samples, 0 test failures → GO; u07 one episode of any scope → NO-GO; u08 9 999 samples → NO-GO; u09 one lookup line → NO-GO; u10 a failed test in the Jest JSON or the JUnit → NO-GO, and a flaky test is listed for the planner (T4a), not decided; u11 AC4 mode: episodes listed and marked "route to the architect" but they do not change the verdict, which is the AC4 scan rule plus qualification; u12 the run verdict is GO only if **both** runners are GO, and a runner missing from the inputs is NO-GO | u01, 04, 05, 07, 08, 09, 10, 12 | GO/NO-GO with every reason | **red** (no module) |
+| AC5 NEG | `dns2-gate-neg` | harness validation (recorded) | E1 and E2 artifacts and job logs under `~/joplin-web-app-work/ci-evidence/` | `dns2-gate --mode r3` over each of E1 and E2: **NO-GO on both runners of both runs**, each with "podman 4.9.3, aardvark-dns 1.4.0-5 not qualified" and the episode count. E1 x64 and E2 x64 also name their lookup lines (1 and 29); E2 arm64 has 0 lookup lines but episodes. **The tool, not a reader, says NO-GO** | (is the NEG) | the gate output, quoted | after WO-12 |
+| AC5 | `dns2-c5a` | contract | **F-STALL** (below) as `web`'s only nameserver, silence S = 3 s armed just before the request | first proxied `GET /joplin-server/api/ping` of a fresh `web` → **200 within 9 s and not before 4 s** (Go's second attempt at about 5 s); F-STALL logged ≥ 1 dropped query, then a forwarded one; no `lookup server` line in `web` | the self-checks (dropped query; the elapsed floor) | body `{"status":"ok"}` from the server | **red** (no fixture) |
+| AC5 | `dns2-c5b` | contract | F-STALL, S = 12 s | the first proxied request of a fresh `web` is `PUT /joplin-server/api/items/root:/dns2-<rand>.md:/content` with a session made **directly** on the server → **502 at 10 s ± 0.5 s**; `web` logs `lookup server … i/o timeout`; **the item is absent on the server** (read directly; applied 0 times). After the silence ends: a fresh `web` → 200 for the same PUT, and the item is there **exactly once** with the exact bytes | the post-silence 200 (the fixture recovers, so the 502 is the silence) | the server's item list, direct, before and after | **red** |
+| AC5 | `dns2-c5c` | contract | F-STALL, S = 30 s | fresh `web`: the first `GET …/api/ping` → 502 at 10 s ± 0.5 s; a second request on the same `web`, started while the silence lasts → 502 at 10 s ± 0.5 s again (no hang and no late 200); after the silence ends, a fresh `web` → 200 | as c5b | ping body | **red** |
+| AC5 | `dns2-c5d` | contract | F-STALL in **per-client** mode: silent only for `web`'s address, answering every other client | as c5b, with S = 12 s: the 502 at 10 s ± 0.5 s and the item absent; **and** a witness container (the dns-watch probe on the same network) resolves `server` through F-STALL during the silence (a per-client fault, proven by the witness) | the witness answering | as c5b | **red** |
+| AC5 | `dns1-c0…c3d`, `dev1-*` | contract | `tests/contract/dns-1`, unchanged | DNS1-AC1 to AC4, with the bound 15 s unchanged (ADR-0012 §4) | DNS-1's NEGs | as DNS-1 | green |
+| AC5 | Pi verify | contract + E2E | the full contract layer and the full E2E suite with Playwright 1.61.1 (WO-14) | green, one worker, the 170-minute bound | n/a | as each spec | after WO-14 |
+| R-3 | `dns2-gate --mode r3` | CI evidence | the R-3 artifacts and job logs | GO on both runners | `dns2-gate-neg` | the gate output | PENDING-CI |
+| AC4 | `dns2-gate --mode ac4` | CI evidence | the merge run and the next two e2e runs on `main` | GO on both runners in each, consecutive | `dns2-gate-neg` | the gate output per run | PENDING-CI, after the merge |
+
+**F-STALL** (`tests/fixtures/dns-2/udp-stall.mjs`, on the Node image, like DNS-1's sink, at `<prefix>.54`):
+- a UDP forwarder on `0.0.0.0:53` that forwards each query to the suite network's aardvark gateway (taken from `resolv.base`, never hand-written) and relays the answer to the client by query id and source port;
+- **arming:** a line on stdin, via `podman exec -i` (no published port): `arm <silenceMs> [client <ip>]`. It logs `armed <ms> <client|all>`;
+- during the silence it drops matching queries (`drop <n> from <addr>`); otherwise it forwards (`fwd <n> from <addr>`, `ans <n>`); at the end of the silence it logs `quiet-end`;
+- `web` gets a `resolv.conf` whose only nameserver is F-STALL, derived from `resolv.base` as DNS-1's variants are. With one nameserver, Go's second attempt goes to the same server after 5 s, which is the "N1 = N2" case of ADR-0012's table.
+
+### The risk to L20 and H-SWU-01 (ADR-0012 Consequences)
+- **Baselines:**
+  - L20: CI 46125470188 had 0 per runner; E1 and E2 are recorded in V-E1 and V-E2. The Pi: M2-S5 WO-13 had 1.
+  - H-SWU-01: the Pi WO-13 run had `C 5, R 1, N 0, M 0, unknown 0`.
+- **The Pi verify (WO-14)** runs the full E2E with `NOTESTEAD_CHARACTERISATION_TESTS=1`, so H-SWU-01 runs, and then `scan-l20.ts` over that run only (`e2e_pre` first).
+  - **L20:** the user's tie applies unchanged: it counts qualifying occurrences, never re-runs for green, and the third in one invocation is a HARD STOP.
+  - **H-SWU-01:** its invariants decide (RU-25); a new class or an `unknown` is a RECORD with its timeline.
+- **In R-3:** L20 per runner by the tie, as in every run. H-SWU-01 is not in the per-commit gate; it runs in the nightly when CC-CHAR is on.
+- **Any change against the baselines** goes to the planner as a finding, with the browser revision, and is never waived. It does not decide R-3's DNS GO by itself; R-3's "contract and E2E green" item does.
+
+### Superseded
+- The AC table rows `dns2-u4-01…08`, `dns2-u4-neg` and `dns2-c5-*` are replaced by the table above.
+- WO-L1 and WO-L2 are replaced by WO-11 to WO-15.
+- The F-STALL sketch in "QA's fixtures for AC5" is replaced by F-STALL above.
+
 ## Disputes
 (none yet)
 

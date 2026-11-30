@@ -195,6 +195,114 @@ The rules of Part A apply. Evidence: `~/joplin-web-app-work/ci-evidence/46245643
 - As V-E1, for E2, plus the tool's report pooled over E1 and E2 per runner: pass both runs' artifact dirs in one call.
 - **No verdict.** If a runner has `n < 3` pooled, say so; the planner decides on E3.
 
+## Under ADR-0012 (2026-11-30): WO-11 to WO-15 (QA executor) and CC-5 (ci-cd)
+These replace WO-L1 and WO-L2. The design is the plan's "Replan under ADR-0012" (P1 to P4 and the test table). The rules of Part A apply unchanged: paths, one heavy job at a time, no system changes, never touch byparr, the HARD STOP and RECORD rules, the RED-first rule, and RU-D7 for corrections.
+
+**Extra paths for this phase:** the executor may write the root `package.json` and `yarn.lock` (P1, WO-14 only) and `tests/e2e/support/chromium.ts` comments. Never `deploy/**`, `.github/**` or `packages/**`.
+
+### Dispatch order up to the R-3 push
+| # | Dispatch | Owner | Gate to the next |
+|---|---|---|---|
+| 1 | WO-11 to WO-13 (guards, the AC4 rule and the gate, F-STALL and `dns2-c5*`), then stop | QA executor | the RED and GREEN record; `dns2-gate-neg` NO-GO on E1 and E2 |
+| 2 | WO-14 (the Playwright 1.61.1 pin and the Pi verify) and WO-15 (strategy, record), then stop | QA executor | full contract and E2E green on the Pi; L20 and H-SWU-01 recorded |
+| 3 | CC-5 (the runner move and the 26.04 checks) | ci-cd | `dns2-g2` and `ac22` green; `check:workflows` clean |
+| 4 | planner check of 1 to 3 | QA planner | R-3 cleared |
+| 5 | **the R-3 push** (the user approves) | orchestrator | |
+| (6) | CC-4 for R-3, then V-R3 (`dns2-gate --mode r3`), then the planner's GO/NO-GO | ci-cd, QA executor, QA planner | |
+
+Dispatches 2 and 3 are independent. The orchestrator may swap them, but CC-5 needs WO-11's `ac22` and `dns2-g2` changes, so **3 always comes after 1**.
+
+## WO-11: The static guards and the M1-S8 runner constants (RED where it can be)
+- `tests/acceptance/dns-2/guards.test.mts`, with the support in `tests/acceptance/support/dns2Guards.mts` and the NEG fixtures under `tests/fixtures/dns-2/guards/`:
+  - `dns2-g1` and its NEGs: green at once (the guard holds); the NEGs prove it can fail;
+  - `dns2-g2` and its NEGs: **red** on the live `e2e.yml`;
+  - `dns2-g3` and its NEGs: **red** on the live `package.json` and `yarn.lock`.
+
+  The NEG fixtures are copies of the real file with **one** edit each, checked as in WO-1.
+- `tests/acceptance/m1-s8/ac22-e2e-workflow.test.mts`: split the constants into the **test-job runners** `['ubuntu-26.04', 'ubuntu-26.04-arm']` and the **bundle runner** `ubuntu-24.04`, and use the test-job arm64 label wherever the file means "the arm64 test job". Do not change any assertion's logic; the file header and the plan say why (ADR-0012 §1). Expected RED: the E-tests that name the test runners fail until CC-5.
+- One RED commit: `test(acceptance): DNS-2 guards for the bounds, the 26.04 test matrix and the Playwright pin; M1-S8 test runners to 26.04 (RED, ADR-0012)`.
+- Log `red/wo11.log`. The expected failures are named in the record; any other failure is a HARD STOP.
+
+## WO-12: The AC4 scan rule and the gate (RED → GREEN), and the NEG over E1 and E2
+1. **RED,** one `test(harness)` commit:
+   - `dns2-u4-01…10` in `tests/unit/harness/proxyDnsScan.test.ts`;
+   - `dns2-gate-u01…u12` in `tests/unit/harness/dns2Gate.test.ts`, against the missing `tests/support/dns2Gate.ts`.
+
+   Synthetic inputs only. The job-log samples imitate GitHub's line prefix (`2026-11-29T09:06:13.1234567Z `) and the AC1 block's commands as `e2e.yml` writes them. Take the shape from `x64-job-141292153185.log`, but no line is copied verbatim except the version strings.
+2. **GREEN,** one or two `test(harness)` commits:
+   - `proxyDnsScan.ts` gains the `dns2-ac4` rule, with the named list as a constant (M1-AC20 only, plan u4-04) and `expectedControl`;
+   - `scan-proxy-dns.ts --rule dns2-ac4`;
+   - `dns2Gate.ts` plus `tests/harness/tools/dns2-gate.ts`: `node tests/harness/tools/dns2-gate.ts --mode r3|ac4 --job-log <runner>=<file> ... <artifact dir>...`. It reads the AC1 block from the job logs, the scan and the timeline from the artifacts (compose stacks only, RU-D6), and Jest JSON plus JUnit for failures and flakies. It prints a per-runner and per-run JSON verdict with every reason. Exit 0 on GO, 3 on NO-GO, 1 on unreadable input, 2 on usage.
+3. **`dns2-gate-neg` (no commit; recorded):** run the gate in `r3` mode over E1 (`46245643358`) and over E2 (`46267123357`), with their job logs.
+   - **Expected:** NO-GO on all four runner-runs, with the reasons named in the plan row.
+   - If the gate says GO for any of them, or the reasons differ: **HARD STOP**.
+   - Log `green/gate-neg-e1.log` and `green/gate-neg-e2.log`.
+4. Runs: `corepack yarn jest tests/unit/harness tests/integration/harness`.
+
+## WO-13: F-STALL and `dns2-c5a…d` (RED → GREEN)
+1. **RED** (`test(contract)`): `tests/contract/dns-2/silence.test.ts` with `dns2-c5a…d` as in the plan's table. It reuses `createStack`, `startJoplinServer` (alias `server`), `startWeb` with `resolvConf`, `baseResolvConf`, `sessionFor`, `direct`, `compareUploadedItem` and the DNS-1 `noteItem` shape. Its helpers come from the missing `tests/contract/support/stall.ts`: `startStall(stack)`, `arm(stall, ms, client?)`, `stallLog(stall)`, `stallOnlyResolv(stack, base, ip)`.
+   - Each case starts a **fresh `web`** and arms the silence immediately before its request.
+   - Every wait is `waitFor`, including "the silence has ended": wait for the fixture's `quiet-end` line, never a sleep.
+   - The bounds (9 s, 4 s floor, 10 s ± 0.5 s) are planner-owned.
+   - Log `red/wo13.log` (expected: the import of `stall.ts` fails).
+2. **GREEN** (`test(harness)`): `tests/fixtures/dns-2/udp-stall.mjs` and `tests/contract/support/stall.ts`, per F-STALL. Log `green/contract-dns2.log` for `tests/contract/dns-2`, all cases.
+   - A case that fails with the fixture shown working (the dropped-query self-check passes and the post-silence 200 holds) is a **product finding** for the planner, never a changed bound.
+   - **Sensitivity (no commit):** run `dns2-c5b` with S = 3 s in a scratch edit. It must fail on its 502 assertion. Revert. Log `sens/c5b-short.log`.
+3. Then `tests/contract/dns-1` (`green/contract-dns1.log`): green, unchanged.
+
+## WO-14: Playwright 1.61.1 (P1, P2) and the Pi verify
+1. **Pre-flight:**
+   - `free -m` and `df -h ~`;
+   - `ls ~/.cache/ms-playwright`;
+   - the current `corepack yarn playwright --version`;
+   - `git status` clean.
+2. **The pin** (one `chore(deps)` commit; it turns `dns2-g3` green):
+   - in `package.json`, `"@playwright/test": "1.61.1"`;
+   - `corepack yarn install` (heavy, alone, `T=60m`);
+   - check `yarn.lock` (P1: only Playwright's packages moved);
+   - if `corepack yarn install` reports a peer conflict for `eslint-plugin-playwright`, apply P1's rule and record it;
+   - update the `chromium.ts` header comment (the expected revision under 1.61.1), and the 1.59.1 mention in `docs/testing/strategy.md` §5 in WO-15.
+
+   Subject: `chore(deps): @playwright/test 1.61.1 for the Ubuntu 26.04 runners (ADR-0012)`.
+3. **The browser (P2):** `corepack yarn playwright test tests/e2e/m1-s7/walking-skeleton.spec.ts` with the installed `chromium-1223`. Record the revision it used and the one 1.61.1 expects.
+   - If it fails with a protocol or launch error: `corepack yarn playwright install chromium` (never `--with-deps`), record it, and repeat once.
+   - If it still fails, or the failure is an app assertion: **HARD STOP**.
+4. **The Pi verify,** each alone, logs under `run/`:
+   - `corepack yarn lint`;
+   - `corepack yarn test:acceptance`;
+   - `corepack yarn jest tests/unit tests/integration`;
+   - the full contract layer: `corepack yarn test:contract`, `T=120m`;
+   - `e2e_pre`, then the full E2E with `NOTESTEAD_CHARACTERISATION_TESTS=1`, `T=170m`, one worker, then `scan-l20.ts` over this run and `dns-timeline.ts` over `test-results/contract` and `test-results/e2e/stack`, which is the Pi control again;
+   - the upload gate on `test-results/verify/dns-2/run` only (F-GATE-1 avoided).
+5. **L20 and H-SWU-01:**
+   - Record L20 by the tie: count it, never re-run, and the third occurrence in one invocation is a HARD STOP.
+   - Record H-SWU-01's `sw-switches` classes, and compare them with the baselines in the plan.
+   - A new class, an `unknown`, a broken invariant, or an L20 count above the baseline is a **RECORD**, with the browser revision and the evidence path, for the planner.
+   - Any other failure follows the Part A rules.
+
+## WO-15: Strategy and record (`docs(testing)`, `docs(test-plans)`), then HARD STOP
+- **Strategy:**
+  - §4: F-STALL;
+  - §5: the 1.61.1 pin, the AC4 rule, the gate and its NEG;
+  - §6: the DNS-2 rule unchanged, plus "R-3 and AC4 are judged by `dns2-gate`";
+  - §7: the `test` job on 26.04, the bundle on 24.04, and L23.
+- **The plan:** `## WO-11 to WO-14 (Pi)`, with every command, duration, exit and log, the RED lines, the `dns2-gate-neg` output, both sensitivity results, the browser revision, L20 and H-SWU-01.
+- Then stop and report.
+
+## CC-5 (ci-cd): the runner move (ADR-0012 §1)
+Write only `.github/**` and the ci-cd section of `docs/worklog/DNS-2.md`.
+1. **`e2e.yml` job `test`:** the matrix becomes exactly `runner: [ubuntu-26.04, ubuntu-26.04-arm]`. **Nothing else** in the matrix. `bundle` stays `ubuntu-24.04`, and `ci.yml` and `web-bundle.yml` are untouched.
+2. **"Keep apt to the Ubuntu archive" on 26.04:** check the step against the 26.04 runner image's apt layout, from the image's published README or its source in `actions/runner-images`; cite the source.
+   - If 26.04 keeps `ubuntu.sources` with an `apt-mirrors.txt` or `ubuntu.com` URI (and `ports.ubuntu.com` on arm64), leave the step as it is.
+   - If the layout differs, adjust the archive check minimally, and say why in a comment. The step must still fail loudly when no archive source is left.
+   - Record what you found either way.
+3. **`.github/actions/podman` (podman-compose 1.3.0 from hash-pinned wheels):** confirm that the pinned wheels install under 26.04's Python 3, by the wheels' `Requires-Python` and tags against the image README's Python version. Add `python3 --version` to the action's output (read-only), so that R-3 records it. Change no pin unless the wheels cannot install. If they cannot, **stop and report**: a new pin is a supply-chain change for the planner and the user.
+4. **Checks:**
+   - `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/dns-2/*.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-m2-s2/*.test.mts'`: all green, including `dns2-g2` and `ac22`;
+   - `corepack yarn check:workflows`;
+   - `corepack yarn lint`.
+5. Commit `ci(e2e): run the container test job on ubuntu-26.04 and ubuntu-26.04-arm (ADR-0012)`, plus the worklog. **No push.**
+
 ---
 
 # Part B: ci-cd-specialist (dispatched after WO-8 and the planner's check)
@@ -240,11 +348,11 @@ Contract: `tests/acceptance/dns-2/ac2-ci-wiring.test.mts` (`checkDnsWiring`).
 - Record under `## Results (CI E1|E2, run <id>, head <sha>)` in the plan: per runner, AC1's values (E1), the contract dns-2 results (c2 and c3 must be green: they prove the probe on podman 4.9.3), `n`, `m`, `c`, the binomial tail, the Caddy join, the probe gaps, and the episode list with nearest events. No verdict; the planner writes it.
 - After E1: if any compose stack has no probe log or no events file, or `podman-events.jsonl` has `unparsed` lines, or `dns2-c4` failed on a runner: **HARD STOP** (that is E2', not E2). Replace the synthesized 4.9.3 sample in `u02` with E1's real one (a `test(harness)` commit) only after the planner's word.
 
-## WO-L1 (QA executor; after AC3): the AC4 scan rule (RED → GREEN)
+## WO-L1 (superseded by WO-12 under ADR-0012)
 - `tests/unit/harness/proxyDnsScan.test.ts`: `dns2-u4-01…08` (RED), then `tests/support/proxyDnsScan.ts` and `scan-proxy-dns.ts --rule dns2-ac4` (GREEN), including r5 C2's `expectedControl`. The list of tests that stop `server` on purpose comes from the planner, by test id and file.
 - The harness validation `dns2-u4-neg` over `~/joplin-web-app-work/ci-evidence/40102184409/extracted`: the rule must say FAIL with 5 lines (x64 2, arm64 3). Quote the output in the plan.
 
-## WO-L2 (QA executor; after AC3): the mitigation's tests (RED)
+## WO-L2 (superseded by WO-13 under ADR-0012)
 - F-STALL and `dns2-c5-*`, designed by the planner after AC3, with their NEG on the image without the mitigation. Any bound change in `tests/contract/dns-1` only after the approved ADR-0002 amendment, and only as the planner writes it.
 
 ## The senior engineer (after WO-L2)
