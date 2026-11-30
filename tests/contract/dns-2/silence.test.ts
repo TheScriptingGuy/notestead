@@ -168,7 +168,10 @@ describe('DNS2-AC5 the proxy against a silent nameserver (F-STALL)', () => {
 		const during = log.samples.filter(s => s.s === witnessSeries && s.t >= armedAt && s.t <= armedAt + 9000);
 		expect(during.length).toBeGreaterThanOrEqual(8);
 		expect(during.filter(s => !s.ok || s.n < 1).map(s => ({ error: s.error, n: s.n }))).toEqual([]);
-		const stalled = stallLog(stall).split('\n');
+		// the fixture's log is cumulative over the earlier cases: only the lines after this case's own `armed … <web>` line count
+		const all = stallLog(stall).split('\n');
+		const stalled = all.slice(all.lastIndexOf(`armed 12000 ${web.ip}`) + 1);
+		expect(all.includes(`armed 12000 ${web.ip}`)).toBe(true);
 		const drops = stalled.filter(l => l.startsWith('drop '));
 		expect(drops.length).toBeGreaterThan(0);
 		expect(drops.every(l => l.includes(` from ${web.ip}:`))).toBe(true);
