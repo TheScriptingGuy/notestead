@@ -725,6 +725,62 @@ This section **replaces** the provisional AC4 and AC5 rows of the AC table (`dns
 - WO-L1 and WO-L2 are replaced by WO-11 to WO-15.
 - The F-STALL sketch in "QA's fixtures for AC5" is replaced by F-STALL above.
 
+## WO-11 to WO-14 (Pi) (2026-11-30, arm64, podman 5.4.2, Playwright 1.61.1)
+Logs: `test-results/verify/dns-2/{red,green,sens,run}/`. One heavy job at a time, one Playwright worker, no byparr object touched, no stack container left after any run; the upload gate on `run/` exit 0 (1 s, nothing redacted or removed) and `find test-results -name '*.raw*'` is empty.
+
+### WO-11 (static guards), `9b02d19`, `red/wo11.log`
+| Test | Result |
+|---|---|
+| `dns2-g1` (Caddyfile: `dial_timeout 10s`, no `lb_try_duration`, `lb_try_interval`, `lb_retries`) and `g1-n01..n03` | green at once; the NEGs fail exactly one rule each |
+| `dns2-g2` (test matrix exactly `[ubuntu-26.04, ubuntu-26.04-arm]`, `bundle` on 24.04, no podman in `ci.yml` and `web-bundle.yml`) and `g2-n01..n03`, `n04` | `g2` on the live file **RED** (the matrix is still 24.04), the NEGs green |
+| `dns2-g3` (`@playwright/test` exactly 1.61.1; the lockfile resolves the three packages to it) and `g3-n01`, `n02` | **RED** until WO-14, then green |
+| `M1-S8-E02`, `E03`, `E04` on `ubuntu-26.04` and `ubuntu-26.04-arm` (six tests) | **RED**, expected until CC-5 (`ac22-e2e-workflow` constants split into the 26.04 test runners and the 24.04 bundle runner; no assertion's logic changed) |
+RED run: 77 pass, 8 fail (g2, g3, six E-tests); nothing else failed.
+
+### WO-12 (AC4 rule and gate), RED `6638d23`, GREEN `12fc1f6`, `f5b2b22`
+- RED (`red/wo12.log`, 8 s): `dns2-u4-01..10` 10 failed (14 other tests of the file passed); `dns2Gate.test.ts` fails at the missing module. GREEN: `proxyDnsScan.ts` (`scanAc4`, `ac4NamedTests` = M1-AC20 only, `ac4RunVerdict`, the expected control of r5 C2), `scan-proxy-dns.ts --rule dns2-ac4`, `dns2Gate.ts`, `tests/harness/tools/dns2-gate.ts` (exit 0 GO, 3 NO-GO, 1 unreadable, 2 usage). The timeline tool's input reader moved to `tests/support/dnsTimelineInputs.ts`; its output over E1 is byte-identical before and after.
+- **`dns2-gate-neg`** (`green/gate-neg-e1.log`, `green/gate-neg-e2.log`; `--mode r3`, each run's two job logs and artifact dirs; exit 3 on both): **NO-GO on all four runner-runs**, every one with "podman 4.9.3, aardvark-dns 1.4.0-5 not qualified (need podman 5.x and aardvark-dns >= 1.14)" and:
+
+| run | runner | compose samples | probe episodes | lookup server lines | failed tests |
+|---|---|---|---|---|---|
+| E1 46245643358 | ubuntu-24.04 | 13 841 | 12 | 1 (10.0007 s) | 1 (`dns2-c0`) |
+| E1 | ubuntu-24.04-arm | 17 560 | 27 | 5 (10.0006 to 10.0021 s) | 0 |
+| E2 46267123357 | ubuntu-24.04 | 19 046 | 18 | 29 (10.0003 to 10.0024 s) | 0 |
+| E2 | ubuntu-24.04-arm | 14 024 | 27 | 0 | 0 |
+The tool, not a reader, says NO-GO; E2 arm64 is NO-GO on qualification and its 27 episodes with no lookup line. The AC4 rule alone (`scan-proxy-dns.ts --rule dns2-ac4` over E1) says FAIL on both runners for the lookup lines, with the expected control present once per runner.
+
+### WO-13 (F-STALL), RED `97b2ff0`, fix `b070ec6`, GREEN `3399e15`
+- RED (`red/wo13.log`, 15 s): the import of `tests/contract/support/stall.ts` fails. GREEN: `tests/fixtures/dns-2/udp-stall.mjs` (forwarder to the suite gateway, armed through a control socket inside the container with `podman exec`, no published port) and `stall.ts`.
+- `b070ec6` before the GREEN, RU-D7 rule: `dns2-c5d` read the cumulative fixture log, so it saw the all-client drops of the earlier cases; it now reads the lines after its own `armed` line. Assertions exact.
+- `green/contract-silence.log` (122 s): `dns2-c5a` (3 s silence survived: 200 in 4 to 9 s, a dropped query then a forwarded one), `c5b` (12 s: PUT 502 at 10 s +/- 0.5 s, item absent, post-silence fresh web 200 and the item exactly once with its fields), `c5c` (30 s: two 502s at 10 s each, then a fresh 200), `c5d` (per-client: web 502 at 10 s, the witness probe answered through F-STALL throughout, drops only from web's address), `c5-server`: 5 of 5. `tests/contract/dns-2` 11 of 11 and `tests/contract/dns-1` 13 of 13 (DNS-1 unchanged).
+- **Sensitivity** (scratch edit reverted, `sens/c5b-short.log`, 40 s, exit 1): with S = 3 s `dns2-c5b` fails on its 502 assertion (received 200).
+
+### WO-14 (the pin and the Pi verify)
+- **P1:** `package.json` `@playwright/test` 1.59.1 to 1.61.1; `corepack yarn install` (14 s, `run/yarn-install.log`): `yarn.lock` moved only `@playwright/test`, `playwright`, `playwright-core` (16 lines each way); `eslint-plugin-playwright` 2.12.0 took 1.61.1 with no peer warning (no `YN0060`). Commit `chore(deps): @playwright/test 1.61.1 for the Ubuntu 26.04 runners (ADR-0012)`; `dns2-g3` and its NEGs are green.
+- **P2, the browser:** Playwright 1.61.1 expects `chromium-1228` (Chromium 149.0.7827.55). The Pi has `chromium-1223` (Chromium 148.0.7778.0, `chromium_headless_shell-1223`, `ffmpeg-1011`). `chooseChromium` ran it as the newest installed revision (no logic change, header comment updated). The smoke spec `tests/e2e/m1-s7/walking-skeleton.spec.ts` passed (2 of 2, 747 s, `run/smoke.log`) with no protocol or launch error, so **no browser was downloaded and `playwright install` was not run**.
+
+| Run (`run/`) | Command | Duration | Exit | Result |
+|---|---|---|---|---|
+| lint | `corepack yarn lint` | 87 s | 0 | clean |
+| acceptance | `corepack yarn test:acceptance` | 787 s | 1 | 291 pass, 7 fail: exactly `dns2-g2` and `M1-S8-E02`, `E03`, `E04` on both 26.04 runners (CC-5, ci-cd's) |
+| unit and integration | `corepack yarn jest tests/unit tests/integration` | 30 s | 0 | 46 suites, 389 tests |
+| contract | `corepack yarn test:contract` | 2 442 s | 0 | 19 suites, 111 tests |
+| E2E | `NOTESTEAD_CHARACTERISATION_TESTS=1 corepack yarn playwright test`, one worker, 170 m bound | 6 809 s | 1 | 53 passed, **1 failed**: `H-OFF-01` (`tests/e2e/harness/test-bundles.spec.ts:119`), see L20 |
+| L20 | `scan-l20.ts test-results/e2e` | 0 s | 0 | **1 qualifying occurrence** |
+| timeline (Pi control) | `dns-timeline.ts test-results/contract test-results/e2e/stack` | 1 s | 0 | below |
+
+Before the E2E run `e2e_pre` moved the stale `test-results/e2e/stack` aside, and the older `test-results/e2e` (generated output of earlier local runs) was removed so that `scan-l20` and the timeline read this run only.
+
+**L20 (RECORD, by the tie):** one qualifying `INSERT logs` failure in `H-OFF-01` (attempt 1, `web-sqlite-off`), the failure that failed that test; counted, never re-run. Baseline: CI 46125470188 had 0 per runner, the Pi WO-13 run had 1, so this equals the Pi baseline. The second and third occurrence did not happen (no stop). Browser `chromium-1223` under Playwright 1.61.1. Evidence: `test-results/e2e/output/harness-test-bundles-M2-S5-9cd63-r-reaches-the-web-container-chromium/attachments/web-sqlite-off*`.
+
+**H-SWU-01 (RECORD for the planner, no waiver):** `@characterisation` ran and passed (its three invariants held); the classes of the six switches are **C 1, R 4, N 0, M 0, unknown 1** (full text `run/h-swu-01.txt`), against the WO-13 baseline **C 5, R 1, N 0, M 0, unknown 0**. Switch 1 (B2) is `unknown` (a reload was requested, the old worker went redundant and the new one activated, but no main-frame navigation committed within 60 s: 1 committed); switches 2, 3, 4 and 6 are the L22 race (the user reload replaced the stuck self-reload, committed in 1.2 to 1.5 s); switch 5 committed in 15.5 s. So there is **a new `unknown` and a shift from C to R**, with the browser changed from the WO-13 one: `chromium-1223` (148.0.7778.0) under Playwright 1.61.1 (the WO-13 run used Playwright 1.59.1 with the same r1223 binary). This is the risk ADR-0012 named; it is the planner's to read.
+
+**Pi timeline control** (`run/timeline.log`, `run/dns-timeline-pi.json`): the 6 compose stacks of this run hold 73 055 samples with **0 episodes, 0 Caddy lookup lines, 0 probe gaps and complete events tails**; `n = 0`, `not-established` (`n-below-3`); `resolvOrderMatchesWeb` true in 3 of 6 stacks. 28 controls (the contract probes, planted stalls) are left out of n.
+
+### Executor notes
+- `dns2-g2` and the six `M1-S8` E-tests are the only reds left; they turn green with ci-cd's CC-5. `dns2-g3` is green.
+- Commits of WO-11 to WO-15: `9b02d19`, `6638d23`, `12fc1f6`, `f5b2b22`, `97b2ff0`, `b070ec6`, `3399e15`, the pin `a6adead`, the strategy entry `2b2ca08`, and this record.
+
 ## Disputes
 (none yet)
 
