@@ -2,7 +2,8 @@
 // - CI: the browser of the pinned Playwright (the official Playwright container image, or `playwright install`).
 // - NOTESTEAD_CHROMIUM=<path>: that executable.
 // - Locally: Playwright's own revision when it is installed; otherwise the newest installed `chromium-<rev>` in the
-//   browser cache, passed as executablePath (spike S4 proved r1223 works with Playwright 1.59.1, which expects r1217).
+//   browser cache, passed as executablePath (spike S4 proved r1223 works with Playwright 1.59.1, which expected r1217; Playwright 1.61.1
+//   expects r1228, ADR-0012 P2, and the Pi drives r1223 the same way unless the smoke spec says otherwise).
 //   No browser is ever downloaded by the harness.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
