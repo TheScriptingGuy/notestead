@@ -248,7 +248,9 @@ export const runWorkerFlow = async (fx: CoepFixtures, mode: Mode): Promise<void>
 
 	await test.step('load W: a reload while the worker runs', async () => {
 		const since = Date.now();
-		await reloadWarm(ctx.page);
+		const pre = await reloadWarm(ctx.page);
+		// RU-4: the first reload's document, evidence only (how often a single reload after the login meets a stopped worker); not asserted
+		await attach('coep-W-pre.json', pre);
 		await showNote(p.app, p.note, p.folder, p.title);
 		await expectLoad(ctx.page, fx.probe, { load: 'W', coep: mode }, { token: p.token, note: p.note, since, label: 'W' });
 		await expectStoredLocally(ctx, p.run, 'the probe note after load W (the OPFS-backed database opens)');

@@ -7,17 +7,30 @@
 //   H-COI-03  `extraWebs.start({ coep })` and `appContexts.open(..., { serviceWorkers, ignoreHTTPSErrors })`, used by both tests
 //   H-COI-04  `NoteScreen.viewerExternalImages`, covered by the M2-AC17 specs' controls (the positive control there is corp-cross)
 // Needs the real upstream bundle in the web image: NOTESTEAD_WEB_ARTIFACT=<CI artifact dir> (or NOTESTEAD_WEB_IMAGE).
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { requireUpstreamBundle } from '../support/bundle.ts';
 import { coepTest as test, expect } from '../support/coepProbe.ts';
 import { reloadWarm, restartWorkerCold, watchDocuments, effectiveDocumentPolicy } from '../support/swPhase.ts';
 import { swController } from '../support/swState.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { waitFor } from '../../support/poll.ts';
+import { findRepoRoot } from '../../support/repoRoot.ts';
 
 test.describe('H-COI the COEP probe harness', () => {
 	test.describe.configure({ timeout: longSpecTimeoutMs });
 
-	test('H-COI-01a a cross-origin image of the probe server loads in a plain page of the test web, and its request is in the hit log', async ({ stack, extraWebs, appContexts, coepProbe }) => {
+	test('H-COI-01a a cross-origin image of the probe server loads in a plain page of the test web, and its request is in the hit log', async ({ stack, browser, extraWebs, appContexts, coepProbe }) => {
+		// RU-3: which browser the probe ran on, and the globalSetup's browser set, so a later run on a fallback revision shows it
+		let browsersJson = '(test-results/e2e/browsers.json not found)';
+		try {
+			browsersJson = readFileSync(join(findRepoRoot(), 'test-results', 'e2e', 'browsers.json'), 'utf8');
+		} catch {
+			// recorded as not found
+		}
+		const probeBrowserPath = test.info().outputPath('probe-browser.json');
+		writeFileSync(probeBrowserPath, `${JSON.stringify({ browserVersion: browser.version(), browsers: JSON.parse(browsersJson.startsWith('(') ? 'null' : browsersJson) as unknown }, null, 2)}\n`);
+		await test.info().attach('probe-browser.json', { path: probeBrowserPath, contentType: 'application/json' });
 		await requireUpstreamBundle(stack, 'M2-S7');
 		const web = await extraWebs.start({ role: 'web-extra' });
 		const ctx = await appContexts.open(web.url, 'coi-plain', { serviceWorkers: 'block', ignoreHTTPSErrors: true });

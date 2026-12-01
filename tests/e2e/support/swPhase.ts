@@ -75,11 +75,14 @@ const settled = async (page: Page): Promise<void> => {
 // A reload while the worker runs and holds the page's `coepCredentialless` message: the second of two reloads in a row. (The first
 // makes sure of a live worker that received the message of the page it served; a worker that the browser stopped while idle starts
 // again with the flag false, so a single reload after a long flow may be a cold one.) The page controlled by the worker is required.
-export const reloadWarm = async (page: Page): Promise<void> => {
+export const reloadWarm = async (page: Page): Promise<DocumentPolicy> => {
 	await page.reload();
 	await settled(page);
+	// The first reload's document, as evidence only (RU-4): a worker that was stopped serves it as a cold load. Never asserted here.
+	const first = await effectiveDocumentPolicy(page);
 	await page.reload();
 	await settled(page);
+	return first;
 };
 
 export interface WorkerPhase {
