@@ -893,6 +893,78 @@ Both runners: `n = 0`, `m = 0`; x64 `c = 0.2697`, arm64 `c = 0.2701`; 0 Caddy lo
 | e2e/stack | 13 975 | 0 | false | 13 455 | 0 | true |
 | nst-guardpos | 220 | 0 | true | 205 | 0 | false |
 
+## Planner rulings RU-D18 to RU-D20 on R-3 and F-SWU-1, and the state before the lead's review (2026-12-01)
+Read myself:
+- `## V-R3` (`b1ed4f7`) and `## F-SWU-1` (`9b98d8b`);
+- the gate's verdict as recorded;
+- the flaky test's `error-context.md` in `~/joplin-web-app-work/ci-evidence/46481747200/test-results-e2e-ubuntu-26.04/…/m2-s3-search-…/`;
+- `tests/e2e/support/chromium.ts:50-69`.
+
+### RU-D18. R-3 (e2e run 46481747200, head `26f634a`): **GO**
+- **Every ADR-0012 condition holds on both runners, and the gate, not a reader, says GO:**
+  - podman 5.7.0 and aardvark-dns 1.16.0-3;
+  - 0 `lookup server` lines;
+  - **0 probe episodes over 15 775 (x64) and 15 310 (arm64) compose-stack samples.** At E1/E2's rates that would have been about 14 and 26 episodes;
+  - contract 111/111 on both;
+  - the podman action installed under Python 3.14.4;
+  - L20 0.
+- **The x64 flaky test, `tests/e2e/m2-s3/search.spec.ts:21` (M2-AC6), and T4a.**
+  - T4a was written for the WEB-SQLITE-1 tie, and under it a flake outside the tie is a FAIL that comes to the planner. Here it is a **FAIL-class finding, and it is not DNS-2's**:
+    - the run has 0 `lookup server` lines, 0 probe episodes and no L20 line, so neither the class DNS-2 removes nor L20 explains it;
+    - the failed attempt timed out after 180 s waiting for the search to list the note (`error-context.md`). That is the same symptom as RU-26's arm64 occurrence in M2-S5 proof run 46052023688, which ran on Playwright 1.59.1 and the old runner. So it predates both DNS-2 changes.
+  - **Under strategy §6 it is now a bug**: flaky twice within a week, on both runners.
+  - **Bug SEARCH-1 (routed to M2-S3's QA, then the SE if the cause is in the product):** find the root cause from both traces (`46052023688` arm64, `46481747200` x64; `trace.zip` in each test's output dir). The open question from RU-26 is whether the query was typed before the field was ready, or whether upstream's search index lagged after the sync.
+  - It does not block DNS-2: DNS-2 neither touches the search spec nor caused the flake. **It is never retried or tied for green.**
+- **R-3 does not count toward AC4** (ADR-0012).
+
+### RU-D19. F-SWU-1: the Pi moves to Playwright's own Chromium revision
+- **RU-D15's first branch applies.** With r1228, the revision 1.61.1 expects, the `unknown` is gone, and the split (C 4, R 2) is back near the baseline (C 5, R 1). That is one run per configuration, so variance is not excluded, but the decision RU-D15 tied to this result is made.
+  - An older browser under a newer driver (the S4 fallback) is **not sign-off evidence for the service-worker and characterisation specs** (M2-S5's specs, `H-SWU-01`).
+- **What changes:**
+  - **No harness logic.** `chromium.ts` already prefers Playwright's own revision when it is installed (line 58), and r1228 is installed (the user approved the download on 2026-11-30). So every Pi run from now on uses r1228 automatically.
+  - **The rule, QA (WO-16):**
+    - after any Playwright bump, the Pi gets Playwright's own revision, as a browser download only (`playwright install chromium`, never `--with-deps`), each time with the user's approval;
+    - a local run that falls back to another revision says so in its record;
+    - such a run is not sign-off evidence for the service-worker or characterisation specs.
+
+    WO-16 writes this into `docs/testing/strategy.md` §7 and the `chromium.ts` header comment (comment only), and adds the fallback note to the e2e `globalSetup` console output if it is not printed today.
+  - **For the architect, not blocking:** ADR-0007's "Where things run" and ADR-0012 §1 describe the S4 fallback as the local rule. A one-line note that the Pi now follows Playwright's revision after a bump is the architect's to add, through the orchestrator.
+- **The WO-14 full Pi E2E run (53 passed, r1223) stands** as DNS-2's regression evidence. DNS-2's own AC tests use no browser, and CI arm64 ran the full suite on 1.61.1 with its own revision in R-3. No new full Pi run is ordered.
+
+### RU-D20. DNS-2's state before the lead's review, and the AC4 plan
+| AC | Status | Evidence |
+|---|---|---|
+| DNS2-AC1 | **PASS** | static `dns2-a1-*`; values in V-E1, V-E2 and V-R3 (now 5.7.0 / 1.16.0-3) |
+| DNS2-AC2 | **PASS** | the probe, events log and join (u01 to u22, u02b), the contract NEGs `dns2-c1…c3` on the Pi and both runners, CI E1 and E2, and "The AC2 finding" |
+| DNS2-AC3 | **decided** (ADR-0012, accepted by the user on 2026-11-29); the lead checks it | ADR-0012, ADR-0007 A5, L23, M5-AC15 |
+| DNS2-AC4 | **PENDING-CI, after the merge** (U2) | see below; the R-3 pre-check is GO |
+| DNS2-AC5 | **PASS** | `tests/contract/dns-1` 13 of 13 (the 15 s bound unchanged) and `dns2-c5a…d` green on the Pi (WO-13, WO-14) and on both 26.04 runners (R-3: contract 111/111); the guards `dns2-g1…g3`; the NEG `dns2-gate-neg` (NO-GO on all four E1/E2 runner-runs) |
+
+- **The story rule held throughout:** every `lookup server` line of every run is listed with its duration. None was excused, tied or retried.
+- **`tests/**` authorship:** every commit touching `tests/**` on this branch is `Agent: qa-specialist`. No SE work was needed (ADR-0012: no product change). The ci-cd commits touch only `.github/**` and `docs/worklog/DNS-2.md`.
+- **AC4, as the user decided (U2) and ADR-0012 states it:**
+  - **Runs:** the merge push run on `main` (M1), then the **next two** e2e runs on `main` (M2, M3), whatever their trigger: push or the nightly `17 3 * * *`. They are consecutive, with no run skipped or chosen.
+  - **Per run:** ci-cd downloads the artifacts and both job logs (CC-4). The QA executor runs `node tests/harness/tools/dns2-gate.ts --mode ac4 --expect ubuntu-26.04,ubuntu-26.04-arm --job-log … <artifact dirs>` and records the output under `## Results (AC4, M<n>, run <id>)`.
+  - **The verdict per run** is the gate's: qualification (podman 5.x and aardvark-dns ≥ 1.14 on both runners) plus the DNS2-AC4 scan rule (0 lookup lines of any duration, 0 `dial tcp` lines outside M1-AC20, exactly one `device-dev1-neg.log`).
+    - **A run that does not qualify** goes to the planner; it is neither skipped nor counted.
+    - **Any `lookup server` line reopens DNS-2** (U2).
+    - **Probe episodes** are recorded and routed to the architect, and do not change the verdict (ADR-0012).
+    - **Test failures** follow the normal flake policy and are routed to their stories.
+  - **AC4 PASSES** when M1, M2 and M3 are all GO. The planner then writes the final sign-off.
+
+### The next dispatches
+1. **QA executor: WO-16**, small: the RU-D19 rule in the strategy, the `chromium.ts` comment, and the fallback note. Then stop.
+2. **Lead engineer: review `DNS-2-r1`** of the whole branch `main..HEAD`: the harness (probe, events, timeline, gate, F-STALL), the CI steps, the Playwright pin, the runner move, this plan's rulings, and ADR-0012 against AC3.
+3. **Orchestrator:** on APPROVE, merge with `--no-ff` and push `main` (standing approval). That push run is AC4's **M1**.
+4. **For each of M1, M2 and M3:** ci-cd CC-4, then QA executor V-AC4 (`--mode ac4`). After M3, the planner gives the AC4 verdict and the final sign-off, or reopens DNS-2.
+5. **Routed separately, not blocking DNS-2:**
+   - SEARCH-1 (M2-S3's QA);
+   - F-AL-1 (ci-cd, when the actionlint pin moves);
+   - F-GATE-1 (QA);
+   - the architect's one-line ADR-0007 note (RU-D19);
+   - U22 (Caddy upstream candidate);
+   - M5-AC15 (deploy guide, L23).
+
 ## Disputes
 (none yet)
 

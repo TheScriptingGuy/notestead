@@ -303,6 +303,20 @@ Write only `.github/**` and the ci-cd section of `docs/worklog/DNS-2.md`.
    - `corepack yarn lint`.
 5. Commit `ci(e2e): run the container test job on ubuntu-26.04 and ubuntu-26.04-arm (ADR-0012)`, plus the worklog. **No push.**
 
+## WO-16 (RU-D19): the Pi follows Playwright's own Chromium revision
+The rules of Part A apply. Paths: `docs/testing/strategy.md`, `tests/e2e/support/chromium.ts` (the header comment only) and `tests/e2e/support/globalSetup.ts` (one console line).
+1. **Strategy §7:**
+   - after a Playwright bump, the Pi installs Playwright's own revision, as a browser download only (`corepack yarn playwright install chromium`, never `--with-deps`), with the user's approval each time;
+   - a local run on a fallback revision records it;
+   - such a run is not sign-off evidence for the service-worker or characterisation specs (RU-D19).
+2. **The `chromium.ts` header:** the same rule, in one or two lines. No logic change.
+3. **`globalSetup`:** if the e2e `globalSetup` does not already print which Chromium it uses, it prints the `ChromiumChoice.note` once. This adds no decision logic, so it is proven by one local `--list` or walking-skeleton run that shows the line.
+4. **Commits:**
+   - `docs(testing): DNS-2 the Pi follows Playwright's Chromium revision after a bump (RU-D19)`;
+   - if step 3 applies, `test(harness): print the Chromium choice once in the e2e globalSetup (RU-D19)`.
+
+   Record both in the plan's `## WO-16`. Stop.
+
 ---
 
 # Part B: ci-cd-specialist (dispatched after WO-8 and the planner's check)
