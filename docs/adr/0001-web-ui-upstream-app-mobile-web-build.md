@@ -71,7 +71,7 @@ The output is byte-size-identical to the official deployment for every static fi
   - M2 (full web E2E coverage)
 
 ## Amendment (2026-12-01, M2-S7 Q1): which COEP actually applies once upstream's service worker controls the page
-**Status: the architect's ruling.** It does not change the architecture: no patch, and no new component. The rewording of M2-AC17 and the new limitation L24 that follow from it are **Proposed** and wait for the user (ARCHITECTURE §14.2, O8).
+**Status: Accepted** by the user on 2026-12-01 (O8, ARCHITECTURE §14.3), as the architect recommended. It does not change the architecture: no patch, and no new component. The rewording of M2-AC17 and the new limitation L24 that follow from it were accepted with it.
 
 **Finding** (M2-S7 F1, `docs/test-plans/M2-S7.md`; probe logs in `~/joplin-web-app-work/spikes/M2-S7/run1.log` and `run2.log`; Chromium r1228, bundle `v3.7.21`). The code that causes it, at the pin:
 - Upstream's worker starts with `let coepCredentialless = false` (`upstream:packages/app-mobile/web/serviceWorker.ts:41`).
@@ -97,8 +97,8 @@ Cross-origin isolation, OPFS and sync hold on every load. Only what happens to e
    - The only cost is cosmetic and recoverable. An external image without CORP may not show until a reload, and its link stays in the note.
    - That does not meet "unavoidable", which the golden rules require before a patch.
 2. **What our `COEP` setting governs (ADR-0001 decision 4, clarified):** loads U and B, and the worker script's own response. Once the worker controls the page, upstream decides. The default stays `credentialless`. `require-corp` stays selectable, but it is enforced only until the worker takes over. `deploy/web/README.md` says so (M2-AC17-05).
-3. **M2-AC17 asserts the measured behaviour per load** (the Proposed rewording in `docs/backlog/M2.md`). Tests that fail by design, and tests that leave out loads C or W, are both ruled out.
-4. **The user-facing statement is a new limitation, L24 (Proposed),** not a change to L11. L11 is about browsers, and this applies to Chromium too. L11's Safari bullet stays true: Safari has no `credentialless`, so upstream degrades to `require-corp` there.
+3. **M2-AC17 asserts the measured behaviour per load** (the rewording in `docs/backlog/M2.md`). Tests that fail by design, and tests that leave out loads C or W, are both ruled out.
+4. **The user-facing statement is a new limitation, L24,** not a change to L11. L11 is about browsers, and this applies to Chromium too. L11's Safari bullet stays true: Safari has no `credentialless`, so upstream degrades to `require-corp` there.
 5. **Upstream-first: U23** (ARCHITECTURE §10, with a draft in §10.1). The worker should know the page's policy from its first response. If upstream fixes it, M2-AC17's load C row changes, and the bump gate (M6-AC3) shows that as a failing M2-AC17 test to re-read. It is not a regression.
 
 **Alternatives:**
