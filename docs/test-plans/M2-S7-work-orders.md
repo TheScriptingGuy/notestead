@@ -171,6 +171,79 @@ Run `coep-probe.spec.ts` and the two worker specs once (WO-4 env, `e2e_pre` firs
 
 ---
 
+# Part E: Firefox after ADR-0007 A6 (planner, 2026-12-01)
+Design: `docs/test-plans/M2-S7.md` §Firefox after ADR-0007 A6 (D6′, D10 to D14). **The Firefox specs (`tests/e2e/m2-s7/firefox-smoke.firefox.spec.ts`) do not change.** Part A's rules apply to WO-9 to WO-11.
+
+## Sequence
+| # | Order | Owner | Commits | Gate to the next |
+|---|---|---|---|---|
+| E1 | WO-9 RED: M2-AC18-03 rules F1 to F7, M2-AC18-05 (stock Firefox), M2-AC18-07, M2-AC18-08, the L20 exclusion | QA executor | `test(acceptance)`, `test(harness)` | each fails for its stated reason |
+| E2 | WO-10 GREEN: `NOTESTEAD_E2E_OUT`, the record tool, the L20 exclusion, the checklist section | QA executor | `test(harness)`, `docs(testing)` | all green except M2-AC18-03 F2 to F6 (they wait for CC-2) |
+| E3 | WO-11 record, stop | QA executor | `docs(test-plans)` | planner check |
+| E4 | CC-2 the characterisation layout in `e2e.yml` | ci-cd | `ci:` + worklog | M2-AC18-03 green; M1-S8, CI-EBG, DNS-2 `dns2-g*` suites green |
+| E5 | proof push (user approval) and CI evidence | orchestrator; ci-cd downloads; QA records | `docs(test-plans)` | §Proof push holds on both runners |
+| E6 | VERIFY, lead review | QA, lead | | merge waits for O9 |
+
+## WO-9 RED
+1. **M2-AC18-03 rewritten** (`tests/acceptance/m2-s7/ac18-firefox-ci.test.mts`, support `tests/acceptance/support/firefoxGate.mts`). Rules, each with a passing and a failing inline sample, then applied to `e2e.yml`'s `test` job:
+   - **F1** (unchanged from D6): exactly one Firefox install step: pinned Playwright, `--with-deps firefox`, Firefox only, an `id`, no `continue-on-error`, no `|| true`, after `browser` and after the apt-source step.
+   - **F2** every `playwright test` step **without** `--project firefox-smoke` (the gated steps): `NOTESTEAD_FIREFOX` is the literal `'0'`; `NOTESTEAD_FIREFOX_OFF_REASON` is non-empty and contains `ADR-0007 A6`; its `if:` contains no `steps.<firefox id>.`; no `continue-on-error`; no `NOTESTEAD_E2E_OUT`.
+   - **F3** exactly one step with `id: firefox-characterisation`; its `run` is `playwright test` with `--project firefox-smoke` and no other `--project`; env `NOTESTEAD_FIREFOX: '1'` and `NOTESTEAD_E2E_OUT: test-results/e2e-firefox`; `continue-on-error: true`; a `timeout-minutes`; its `if:` has the top-level `&&` terms `!cancelled()`, `steps.setup.outcome == 'success'`, `steps.bundle-check.outcome == 'success'`, `steps.podman.outcome == 'success'` and `steps.<firefox id>.outcome == 'success'`, none under `||`.
+   - **F4** order: the characterisation step comes after every gated E2E step and before the upload gate step (`node tests/harness/upload-gate.ts`).
+   - **F5** among the test steps (Playwright or contract), the characterisation step is the only one with `continue-on-error`.
+   - **F6** a report step runs `node tests/harness/tools/firefox-characterisation.ts`, with `if: always()` (top-level), `continue-on-error: true`, after the upload gate and before the upload step; its command or env carries `steps.<firefox id>.outcome`, `steps.firefox-characterisation.outcome` and `matrix.runner`; it writes `--out test-results/e2e/firefox-characterisation.json` and appends to `$GITHUB_STEP_SUMMARY`.
+   - **F7** (unchanged): the contract step does not reference the Firefox step and sets neither `NOTESTEAD_FIREFOX` nor `NST_SELFTEST_OUT`; no step sets `NOTESTEAD_CHROMIUM`.
+   - Also a sample of **CC-1's layout** (`NOTESTEAD_FIREFOX: '1'` on the gated step, no characterisation step) must give F2 and F3 findings.
+   - RED reason on today's `e2e.yml`: F2 (`NOTESTEAD_FIREFOX` is `'1'`), F3, F6. F1 and F7 pass.
+   - M1-S8-E08 must stay green on the samples' logic: the gate is after the **last** test step, and the characterisation step is a test step (F4 puts it before the gate). Check that `playwrightSteps` in `ac22-e2e-workflow.test.mts` counts it; if E08's "last test step" would not see it, narrow nothing, report it.
+2. **M2-AC18-05** (`ac18-safari-checklist.test.mts`): require the section `Stock Firefox (U24)` with the version, the sync-wizard outcome and the console line (D13). RED: the section is missing.
+3. **M2-AC18-07** `tests/unit/harness/firefoxCharacterisation.test.ts`: imports `characterise(inputs)` and `markdown(record)` from `tests/harness/tools/firefox-characterisation.ts` (pure functions; the CLI wrapper reads files and env). Cases: both passed → `passed` and the flag; one failed → `failed`, its first error line, no flag; JUnit missing → `not-run` with reason; one test missing → `not-run`; install `failure` → `not-run`, reason names the install; step `skipped` → `not-run`; a skipped test → `not-run`, never `passed`; a first error line with `?token=abc` loses the query; a 2 000-character error is cut to 300; the Firefox version comes from `browsers.json` (`null` when absent). RED: module missing.
+4. **M2-AC18-08** `tests/unit/harness/e2eOut.test.ts`: imports `e2ePaths(env)` from a new `tests/e2e/support/e2eOut.ts`; unset → today's paths exactly (`test-results/e2e/output`, `test-results/e2e/junit.xml`, `playwright-report`, `test-results/e2e/not-run.json`, `test-results/e2e/browsers.json`, `test-results/e2e/stack`); `test-results/e2e-firefox` → all six under it (HTML report at `test-results/e2e-firefox/playwright-report`); `/tmp/x`, `../x`, `test-results/../x` → refused with the variable's name. RED: module missing.
+5. **L20 exclusion**: a case in the existing L20 scan unit tests (`tests/unit/harness/`, next to the `sens` case) that a `web-sqlite.json` under `test-results/e2e-firefox/` is not counted and the output names the exclusion. RED: it is counted today.
+
+Commits: `test(acceptance): M2-AC18-03 rules for the Firefox characterisation (RED)`; `test(acceptance): M2-AC18-05 stock Firefox section (RED)`; `test(harness): Firefox record, E2E output dir, L20 exclusion (RED)`. Log every RED under `test-results/verify/m2-s7/wo9/`.
+
+## WO-10 GREEN
+1. `tests/e2e/support/e2eOut.ts` and its use in `playwright.config.ts`, `globalSetup.ts` (results root and `browsers.json`), `notRunReporter.ts`, the redacting reporter (its pending and complete markers in the same directory). With `NOTESTEAD_E2E_OUT` unset, `--list` and a WO-3-style comparison show the same paths as before.
+2. `tests/harness/tools/firefox-characterisation.ts` (D11), CLI: `node tests/harness/tools/firefox-characterisation.ts --runner <r> --install <outcome> --step <outcome> --junit test-results/e2e-firefox/junit.xml --browsers test-results/e2e-firefox/browsers.json --out test-results/e2e/firefox-characterisation.json`, Markdown on stdout. Argument names are QA's contract with CC-2; keep them.
+3. `scan-l20.ts` exclusion (D12).
+4. `docs/testing/manual/safari.md` section `Stock Firefox (U24)`; `docs/testing/strategy.md` §7: the characterisation layout (D6′), D10, D12, D14.
+5. **Local proof of the layout** (one heavy job at a time): `e2e_pre`, then `NOTESTEAD_FIREFOX=1 NOTESTEAD_E2E_OUT=test-results/e2e-firefox T=40m run test-results/verify/m2-s7/wo10/firefox.log corepack yarn playwright test --project firefox-smoke` (expected: the two tests fail as in WO-7); then `node tests/harness/upload-gate.ts` (exit 0; the e2e-firefox run is complete); then the tool with `--install success --step failure` (expected record `failed`, both first error lines, version 151.0); then `node tests/harness/tools/scan-l20.ts test-results` (the Firefox SQLite failures excluded and named).
+6. Regression: `corepack yarn jest tests/unit/harness tests/integration/harness`; the M1-S8, CI-EBG, DNS-2 and M2-S7 acceptance suites (M2-AC18-03 F2, F3, F6 still RED until CC-2, nothing else); `corepack yarn lint`.
+
+Commits: `test(harness): NOTESTEAD_E2E_OUT for a second Playwright run (D10)`; `test(harness): Firefox characterisation record (D11)`; `test(harness): L20 scan leaves out the Firefox characterisation (D12)`; `docs(testing): stock Firefox check and the characterisation layout`.
+
+**Stop conditions:** the upload gate does not treat `test-results/e2e-firefox/` like `test-results/e2e/`; the Firefox run passes locally (then the record and L11 need the planner before anything else); any change needed in a Firefox spec; any Chromium path changes with the variable unset.
+
+## WO-11 record, stop
+Append `## Results, part 3 (Firefox characterisation layout)` to the plan: RED and GREEN logs, the local record JSON (paste it), the L20 output line, the regression counts. Commit `docs(test-plans): M2-S7 Firefox characterisation record`. Stop and report.
+
+## CC-2 (ci-cd) the characterisation layout in `e2e.yml`
+- **Goal:** M2-AC18-03 (F1 to F7) green; M1-S8 (`tests/acceptance/m1-s8/*.test.mts`), CI-e2e-browser-gate and DNS-2 (`tests/acceptance/dns-2/*.test.mts`) stay green; `actionlint` clean.
+- **Change (D6′):**
+  1. The gated E2E step: `NOTESTEAD_FIREFOX: '0'`, `NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'`; remove `&& steps.firefox.outcome == 'success'` from its `if:`.
+  2. A step `Firefox characterisation (non-gating, ADR-0007 A6)`, `id: firefox-characterisation`, right after the gated E2E step: `continue-on-error: true`; `if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.firefox.outcome == 'success' }}`; `timeout-minutes: 25`; env `NOTESTEAD_WEB_ARTIFACT` (as the E2E step), `NOTESTEAD_FIREFOX: '1'`, `NOTESTEAD_E2E_OUT: test-results/e2e-firefox`; run `corepack yarn playwright test --project firefox-smoke`.
+  3. After the upload gate, before `Job summary`: a step `Firefox characterisation record (report, never blocking)`, `if: always()`, `continue-on-error: true`, run `node tests/harness/tools/firefox-characterisation.ts --runner "${{ matrix.runner }}" --install "${{ steps.firefox.outcome }}" --step "${{ steps.firefox-characterisation.outcome }}" --junit test-results/e2e-firefox/junit.xml --browsers test-results/e2e-firefox/browsers.json --out test-results/e2e/firefox-characterisation.json >> "$GITHUB_STEP_SUMMARY"`. Pass the outcomes through `env:` instead if actionlint or the repo's workflow rules prefer it; F6 accepts either.
+  4. The Firefox install step and the contract step unchanged.
+- **Check before editing:** the job's `timeout-minutes` leaves room for the extra step (a second stack plus two Firefox tests that each wait up to 180 s: about 15 min on x64, more on arm64). If not, report the numbers; do not cut the E2E budget.
+- **Notes:** CI-EBG reads the Chromium step only (RU-1); E08 requires the upload gate after the last test step, which the characterisation step is; the record step is written after the gate like L20's, and its input (the e2e-firefox JUnit) was inspected by the gate.
+- **Commands:** `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/m2-s7/*.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-e2e-browser-gate/*.test.mts' 'tests/acceptance/dns-2/*.test.mts'`; `actionlint` as pinned.
+- **Rules:** `.github/**` only; do not edit `tests/**`; worklog `docs/worklog/M2-S7.md` (CI section). Commit `ci(e2e): Firefox as a non-gating characterisation step (ADR-0007 A6)` with `Agent: ci-cd-specialist`. Never push. **Stop** if a rule of M2-AC18-03 conflicts with another workflow test: write it under `## Disputes` in the plan.
+
+## Proof push: what it must show (per runner, `ubuntu-26.04` and `ubuntu-26.04-arm`, the same head SHA)
+Recorded by QA with the run URL, head SHA and runner image (strategy §7); evidence under `test-results/ci/<run-id>/` and `~/joplin-web-app-work/ci-evidence/<run-id>/`.
+1. **Job conclusion `success`** with the characterisation step's outcome `failure` (or `success`) and conclusion `success`: the Firefox result does not decide the job. The gated E2E step's outcome is `success`.
+2. **Chromium only in the gated run:** `test-results/e2e/browsers.json` has Firefox off with the A6 reason; the gated JUnit has the Chromium tests only (60 at this head) and no `firefox-smoke` test; `not-run.json` count 0.
+3. **M2-AC17-01 to -04 pass**, each with its `coep-*.json` readings equal to F1's table, and `coep-worker-phase.json` showing `stopped` then `running`. The harness spec `coep-probe.spec.ts` passes.
+4. **Firefox installed and run:** the install step `success`; `test-results/e2e-firefox/` has its own `junit.xml` with exactly M2-AC18-01 and -02, `browsers.json` with Firefox on (151.0), and the stack logs.
+5. **The record:** `test-results/e2e/firefox-characterisation.json` in the artifact with `result` `failed` or `passed` (never `not-run` on a run where the install succeeded), the Firefox version, both tests and their first error lines; the job summary shows the same block. If `passed` on either runner, the bold flag line is there and **the planner is told before anything else** (L11 and M2-AC18 need review).
+6. **No side effects:** the upload gate `success`; the L20 line excludes the Firefox directory and names the exclusion; the DNS-2 AC4 checks of that run (`dns2-gate --mode ac4`) still read the gated run's web logs; the job time is inside its budget (record the step durations).
+7. **The acceptance and unit layers** (`ci.yml`) are green at the same head, including M2-AC18-03, -04, -05, -07, -08.
+
+The x64 Firefox result is new evidence for U24: QA records whether x64 fails the same way (`rc -1` on the first inserts) as the Pi and arm64. A difference between the runners goes to the architect.
+
+---
+
 # Part D: QA verify (after rows 8 to 11)
 - Pi: the four AC17 specs and the harness spec (WO-4 command), the static and unit suites, and the Firefox project if Q2 was approved. A full local regression (170-minute bound, strategy §7) because this story moves the launch options and adds a project.
 - CI: the proof run on the story head; per runner, the E2E JUnit, `browsers.json`, the four `coep-*.json` per AC17 test, and the Firefox results. Evidence under `test-results/ci/<run-id>/` and `~/joplin-web-app-work/ci-evidence/<run-id>/`.
