@@ -1,0 +1,158 @@
+# M2-S7 work orders
+
+These orders implement `docs/test-plans/M2-S7.md`. Read that plan first: Finding F1 (the effective-COEP table), decisions D1 to D9, the AC table and the harness items are the design. Part A is for the **QA executor (Sonnet)**, Part B for the **senior engineer**, Part C for the **ci-cd-specialist**, Part D for QA verify. The orchestrator dispatches each part separately.
+
+## Sequence and owners
+| # | Order | Owner | Commits | Gate to the next |
+|---|---|---|---|---|
+| 0 | Q1 ruling: amend M2-AC17, the limitation (L11 or new), U23 | architect | `docs(backlog)`, `docs(architecture)` | the AC text and the limitation number exist |
+| 1 | WO-0 pre-flight | QA executor | none | clean state, versions recorded |
+| 2 | WO-1 static and unit tests (RED): M2-AC17-05, M2-AC18-03, -04, -05, `extraWebArgs` | QA executor | `test(acceptance)`, `test(harness)` | RED logged, each for its stated reason |
+| 3 | WO-2 harness specs and AC specs (RED) | QA executor | `test(e2e)` | RED logged: missing harness exports only |
+| 4 | WO-3 harness GREEN (H-COI-01..05) | QA executor | `test(harness)` | unit green; `coep-probe.spec.ts` green |
+| 5 | WO-4 the Chromium AC run and the sensitivity runs | QA executor | none | M2-AC17-01..04 green; S1..S5 each fail where stated |
+| 6 | WO-5 Safari checklist and strategy entry | QA executor | `docs(testing)` | M2-AC18-05 green |
+| 7 | WO-6 record, **HARD STOP** | QA executor | `docs(test-plans)` | planner check |
+| 8 | SE-1 the COEP section in `deploy/web/README.md` | senior engineer | `docs(deploy)` + worklog | M2-AC17-05 green |
+| 9 | CC-1 Firefox in `e2e.yml` | ci-cd | `ci:` + worklog | M2-AC18-03 green, M1-S8 and CI-EBG suites green |
+| 10 | Q2: Firefox download on the Pi (user), then WO-7 Firefox local run | orchestrator → user; QA executor | none / `docs(test-plans)` | M2-AC18-01/02 green on arm64, or recorded PENDING-CI |
+| 11 | proof push and CI evidence; VERIFY | orchestrator (push), QA | `docs(test-plans)` | every AC green on both runners |
+| 12 | lead review, merge | lead, orchestrator | | |
+
+Row 0 comes first because the README test (M2-AC17-05) names the limitation, and the spec titles quote the amended AC. If the architect picks Q1 (b), **stop the whole sequence**: the plan is re-planned.
+
+---
+
+# Part A: QA executor (Sonnet)
+
+## Rules for every order
+- **Branch:** `feat/M2-S7-coi-browser-matrix`. WO-0 checks it.
+- **Commit trailer**, at the end of every message:
+  ```
+  Agent: qa-specialist
+  Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01HDZtZf644tRb9aJyBFPmyj
+  ```
+  If the orchestrator's dispatch names your model, use it in `Co-Authored-By`.
+- **Commit subjects:** `test(...)`, `chore(...)`, `docs(testing)` or `docs(test-plans)` only. Never push. Stage by path, never `git add -A`.
+- **Paths:** write only `tests/**`, `playwright.config.ts`, `docs/testing/**` and `docs/test-plans/M2-S7*.md` (the RED, GREEN, `## Results` and `## Findings (executor)` sections only). Never `.github/**`, `deploy/**`, `packages/**`, `upstream/**`, ADRs, the architecture, the backlog or STATUS.
+- **Test-first history:** a RED order is its own commit, before the code that makes it pass. Before the RED commit, `corepack yarn eslint --max-warnings 0 <its files>` is clean and `corepack yarn tsc -p tsconfig.json` (and `-p tests/acceptance/tsconfig.json`) reports **only** the missing modules or exports the RED is about. Never a stub.
+- **A GREEN commit never edits a RED test's assertions.** If it touches a shared harness module (`tests/stack/stack.ts`, `tests/e2e/support/fixtures.ts`, `projects.ts`, `globalSetup.ts`, `playwright.config.ts`), it also runs `corepack yarn jest tests/unit/harness tests/integration/harness` and the M1-S8 and CI-e2e-browser-gate acceptance suites. All must pass.
+- **Tests:** no `.only`, `.skip`, `fixme`, `waitForTimeout` or sleeps. Wait with `waitFor` (`tests/support/poll.ts`) or `expect.poll`, or a CDP event. Never weaken an assertion. **F1's table is planner-owned:** if a reading differs from it, stop (WO-4 stop conditions), do not change the expected value.
+- **Never download a browser.** Firefox is Q2's (user's) decision. Never run `playwright install`.
+- **No internet in tests:** the probe images are local (D2). The only external request remains upstream's connectivity check.
+- **Resources:** one heavy job at a time, Playwright 1 worker, long runs in the background with a timeout. Keep the test images (`NOTESTEAD_KEEP_IMAGE=1`); the orchestrator removes them after sign-off.
+- **Run environment (every heavy command):**
+  ```sh
+  cd ~/Joplin-Web-App
+  export NOTESTEAD_WEB_ARTIFACT=$HOME/joplin-web-app-work/ci-evidence/44916780204/extracted/web-bundle-v3.7.21
+  export NOTESTEAD_KEEP_IMAGE=1
+  run() { log=$1; shift; mkdir -p "$(dirname "$log")"; s=$(date +%s); LANG=C.UTF-8 timeout "${T:-100m}" "$@" > "$log" 2>&1; c=$?; echo "# duration $(( $(date +%s) - s )) s; exit $c" >> "$log"; return $c; }
+  e2e_pre() { [ -d test-results/e2e/stack ] && mkdir -p test-results/verify/m2-s7/stale-stack && mv test-results/e2e/stack "test-results/verify/m2-s7/stale-stack/$(date +%s)"; [ -d test-results/e2e/output ] && mkdir -p test-results/verify/m2-s7/prev-output && mv test-results/e2e/output "test-results/verify/m2-s7/prev-output/$(date +%s)"; true; }
+  ```
+  Logs go under `test-results/verify/m2-s7/<order>/`.
+
+## WO-0 pre-flight
+1. `git status` clean; `git rev-parse --abbrev-ref HEAD` is `feat/M2-S7-coi-browser-matrix`; `git log --oneline -1` is at or after the planner's commit.
+2. Record: `node --version`, `podman --version`, `corepack yarn playwright --version` (must be 1.61.1), `ls ~/.cache/ms-playwright` (r1228 present; record whether any `firefox-*` exists), `openssl version`.
+3. `podman ps -a` shows no test stack. If one is there that you did not start, **stop and report** it (strategy §8, leftover stacks).
+4. `podman images` has `localhost/notestead-web:stack-test` and the headless and device images (or the run builds them; record which).
+
+## WO-1 static and unit tests (RED)
+Files (each its own `describe` with inline positive and negative samples before the real file, as `tests/acceptance/support/browserGate.mts` does):
+1. `tests/acceptance/m2-s7/ac17-coep-docs.test.mts`, **M2-AC17-05**: on `deploy/web/README.md`:
+   - the `COEP` table row still says `credentialless` is the default;
+   - a section whose heading contains `COEP` (or "cross-origin isolation") that mentions, case-insensitively: `service worker`; `require-corp`; `credentialless`; `Cross-Origin-Resource-Policy`; the word `reload`; and the limitation id from the architect's row-0 ruling (e.g. `L11`; read it from `docs/architecture/ARCHITECTURE.md`, do not hard-code a guess).
+   - RED reason: the section does not exist yet.
+2. `tests/acceptance/m2-s7/ac18-firefox-ci.test.mts`, **M2-AC18-03**: rules of plan D6 as pure functions in `tests/acceptance/support/firefoxGate.mts` (parse with `jobsOf` from `browserGate.mts`; extend `GateStep` with `env` and `continueOnError` if needed, without changing existing results), applied to `e2e.yml`'s `test` job:
+   - a step whose `run` matches `corepack yarn playwright install --with-deps firefox` (Firefox only), with an `id`, no `continue-on-error`, no `|| true`, after the apt-source step of CI-EBG-2 and after the Chromium step;
+   - the step `browser` is still Chromium-only;
+   - the E2E step (`playwright test`) has `NOTESTEAD_FIREFOX` equal to `'1'`, or an expression that yields `'0'` only together with a non-empty `NOTESTEAD_FIREFOX_OFF_REASON`; its `if:` has a top-level `&&` term `steps.<firefox id>.outcome == 'success'` (not under `||`) when the value can be `'1'`;
+   - the contract step's `if:` does not reference the Firefox step;
+   - no step sets `NOTESTEAD_CHROMIUM`.
+   - RED reason: no Firefox step.
+3. **Narrow M1-S8-E07** (`tests/acceptance/m1-s8/ac22-e2e-workflow.test.mts:260`): it checks the step whose `run` installs Chromium (`/\bplaywright\s+install\b.*\bchromium\b/`), not the first `playwright install` step, so a later Firefox step does not trip it. Its assertions on that step are unchanged. Same commit as item 2, subject `test(acceptance): narrow M1-S8-E07 to the Chromium install step (M2-S7 D6)`. It must stay green on today's `e2e.yml`.
+4. `tests/acceptance/m2-s7/ac18-safari-checklist.test.mts`, **M2-AC18-05**: `docs/testing/manual/safari.md` has the headings `Prerequisites`, `Steps`, `Expected results`, `Results`, a step for each of: load, sync, unlock, open a note, external image without CORP, external image with CORP; and a results table header with `Date`, `Safari`, `OS`, `COEP`, `Result`. RED reason: the file does not exist.
+5. `tests/unit/harness/browserProjects.test.ts`, **M2-AC18-04**: imports `e2eProjects` and a new `browserGate(env, firefoxExecutableExists)` from `tests/e2e/support/projects.ts` and asserts plan D5's cases (table row M2-AC18-04). RED reason: `browserGate` missing; `e2eProjects` has no Firefox project.
+6. `tests/unit/harness/extraWebArgs.test.ts`, **H-COI-03**: a new pure `extraWebRunArgs(state, opts)` exported from `tests/stack/stack.ts` (the argv `upExtraWeb` passes to `podman run`) contains `-e COEP=require-corp` when `coep: 'require-corp'`, and no `COEP` at all when `coep` is omitted. RED reason: missing export.
+
+Commits: (1) `test(acceptance): M2-AC17-05 COEP docs (RED)`; (2+3) `test(acceptance): M2-AC18-03 Firefox in e2e.yml (RED); narrow M1-S8-E07`; (4) `test(acceptance): M2-AC18-05 Safari checklist (RED)`; (5+6) `test(harness): browser gate and extra-web COEP args (RED)`.
+
+Run and keep the logs: each new file fails, each for its RED reason above; M1-S8 suite still green.
+
+## WO-2 harness and AC specs (RED)
+1. `tests/e2e/support/coepProbe.ts` (types and the `coepTest = test.extend(...)` declaration only come in WO-3; in WO-2 the specs import names that do not exist yet).
+2. `tests/e2e/harness/coep-probe.spec.ts`: **H-COI-01** and **H-COI-02** as in the plan's harness table.
+3. `tests/e2e/m2-s7/coep-credentialless.spec.ts`: **M2-AC17-01** and **M2-AC17-03**. `tests/e2e/m2-s7/coep-require-corp.spec.ts`: **M2-AC17-02** and **M2-AC17-04**. Shared steps in `tests/e2e/m2-s7/support.ts` (inside `tests/e2e`, QA-owned), one function per load reading: `expectLoad(page, probe, { load: 'U'|'B'|'W'|'C', coep: 'credentialless'|'require-corp' }, expected)`. The expected values are a constant table in that file, **copied from F1's table with its row letters**, so a reviewer compares them line by line.
+   - Order inside 01/02: context (worker allowed) → first document reading (U) → `openUnlockedWebApp` → OPFS check (`opfsPaths` holds a `joplin.sqlite` file) → new note typed (title with run tag; body: run tag line plus `![nocorp](https://probe.notestead.test/<token>/nocorp.png)`, the same for `corp-cross` and `corp-same`, each on its own line) → `syncWebThenHeadless` → data assertions (D4) → reload → load W readings with the note open → `restartWorkerCold` → load C readings with the note open.
+   - Order inside 03/04: context with `serviceWorkers: 'block'` → `swController` is `null` → load B readings on the first document → login, unlock, OPFS, probe note, sync, data (D4) → open the note → load B image readings → reload → load B again (still no controller).
+   - Each load's readings are attached as `coep-<load>.json` (headers, `crossOriginIsolated`, image results, hit counts), on success too: they are the AC's evidence.
+   - Every test calls `network.allow('https://probe.notestead.test/')` on its context.
+4. `tests/e2e/m2-s7/firefox-smoke.firefox.spec.ts`: **M2-AC18-01** and **M2-AC18-02** (`test.use({ e2eeSeed: { notes: 2 } })` for 02). Uses the plain `test` from `fixtures.ts`; no Chromium-only API (no CDP, no `--host-resolver-rules`).
+
+Commit: `test(e2e): M2-S7 COEP modes and Firefox smoke (RED)`. RED reason in the log: TypeScript reports only the missing exports of `coepProbe.ts`, `fixtures.ts` (`coep`, `serviceWorkers`, `ignoreHTTPSErrors` options) and `NoteScreen.viewerExternalImages`. Do **not** run the E2E specs in WO-2 (they cannot compile).
+
+## WO-3 harness GREEN
+Implement H-COI-01 to H-COI-05 exactly as the plan's harness table and D2, D5 say:
+1. `coepProbe` (worker): `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=probe.notestead.test -addext subjectAltName=DNS:probe.notestead.test` into `mkdtemp`; `https.createServer` on `127.0.0.1:0`; images from `writePng` 7 × 5; `/plain.html`; per-token hit log; teardown closes the server and removes the directory. A missing `openssl` fails with that message.
+2. `coepTest = test.extend` in `coepProbe.ts`: the worker fixture plus a worker-scoped `launchOptions` override that appends `--host-resolver-rules=MAP probe.notestead.test:443 127.0.0.1:<port>` to the incoming `launchOptions.args` and keeps everything else.
+3. `extraWebRunArgs` + `extraWebs.start({ coep })`; `appContexts.open(url, label, { serviceWorkers, ignoreHTTPSErrors })` (defaults unchanged for every existing caller).
+4. `effectiveDocumentPolicy`, `restartWorkerCold` in `tests/e2e/support/swPhase.ts` (Chromium only; it throws a clear error on another browser).
+5. `NoteScreen.viewerExternalImages(prefix)` and the settle wait.
+6. D5: `browserGate` and the `firefox-smoke` project in `projects.ts`; Chromium launch options moved from the top-level `use` into the two Chromium projects in `playwright.config.ts` (the result for Chromium must be identical: compare `corepack yarn playwright test --list` before and after, same count, and the globalSetup Chromium line); globalSetup prints and writes `browsers.json`, and fails per D5.
+
+Run: WO-1's unit tests and `extraWebArgs` green; `corepack yarn jest tests/unit/harness tests/integration/harness` green; M1-S8 and CI-e2e-browser-gate acceptance suites green; then `e2e_pre; T=40m run test-results/verify/m2-s7/wo3/coep-probe.log corepack yarn playwright test tests/e2e/harness/coep-probe.spec.ts` green.
+
+Commits: `test(harness): coepProbe fixture and swPhase helpers (H-COI-01, -02, -04)`, `test(harness): extra-web COEP and context options (H-COI-03)`, `test(harness): browser gate and firefox-smoke project (H-COI-05, M2-AC18-04)`.
+
+## WO-4 the Chromium AC run and the sensitivity runs
+1. `e2e_pre; T=60m run test-results/verify/m2-s7/wo4/ac17.log corepack yarn playwright test tests/e2e/m2-s7/coep-credentialless.spec.ts tests/e2e/m2-s7/coep-require-corp.spec.ts` (the Firefox spec is not collected: `NOTESTEAD_FIREFOX` unset). Record per test the duration and the four `coep-<load>.json` attachments.
+2. Sensitivity runs S1 to S5 of the plan, one at a time, each as an uncommitted edit, reverted with `git checkout -- <file>` after; `git status` clean after each. Record the failing assertion line of each. S6 needs Firefox, so it moves to WO-7.
+3. **Stop conditions (report, do not fix):**
+   - any reading that differs from F1's table (header, isolation or image), even once;
+   - a "blocked" image whose request never reached the probe server, or a hit log that is empty for a whole load;
+   - `restartWorkerCold` never sees `stopped`;
+   - a test that passes and fails on two identical runs (run the four tests a second time if anything looked uneven; flaky is a bug);
+   - the run needs more than 60 minutes.
+
+## WO-5 Safari checklist and strategy entry
+1. `docs/testing/manual/safari.md`, per plan D7 and M2-AC18-05: prerequisites (an HTTPS origin, for example the user's Cloudflare hostname; `COEP` value; a test account, never real notes); steps; the expected result per step for each mode, taken from F1 (Safari: `crossOriginIsolated` true only after upstream's degrade to `require-corp`; external images render only with `CORP: cross-origin`); an empty results table.
+2. `docs/testing/strategy.md`: in §4, the `coepProbe` fixture and the host-map rule (D2); in §7, the Firefox gate (D5) and the CI Firefox step (D6); in §5, "the effective policy is asserted per load (D1)".
+
+Commit: `docs(testing): M2-S7 Safari checklist and strategy entries`. M2-AC18-05 is green after it.
+
+## WO-6 record, HARD STOP
+Append `## Results (QA executor, Pi arm64, <date>)` to `docs/test-plans/M2-S7.md`: per test ID PASS/FAIL, command, duration, log path; the RED log paths of WO-1 and WO-2; the sensitivity table with the failing line of each; the Chromium line printed by globalSetup; `browsers.json`. Mark M2-AC17-05 RED (SE), M2-AC18-03 RED (ci-cd), M2-AC18-01/02 PENDING (Q2 or CI), M2-AC18-06 MANUAL. Commit `docs(test-plans): M2-S7 executor record`. **Stop and report** to the orchestrator.
+
+## WO-7 (after Q2 only) Firefox on the Pi
+Only if the user approved the download and the orchestrator says it is done: `NOTESTEAD_FIREFOX=1`, `e2e_pre; T=40m run test-results/verify/m2-s7/wo7/firefox.log corepack yarn playwright test --project firefox-smoke`. Then sensitivity S6. If Firefox does not start for missing system libraries, **stop**: record the error, install nothing; arm64 Firefox evidence then comes from CI. Append the results; commit `docs(test-plans): M2-S7 Firefox on the Pi`.
+
+---
+
+# Part B: senior engineer
+
+## SE-1 the COEP section in `deploy/web/README.md`
+- **Goal:** M2-AC17-05 green. Documentation only; no change to the Caddyfile, the entrypoint or the default (`credentialless` stays).
+- **Content:** what `COEP` governs (the first load and browsers or contexts without a service worker); that upstream's service worker then decides the policy (a freshly started worker serves `require-corp`, a running one `credentialless`, whatever `COEP` says; plan F1); what that means for external images in notes (without `Cross-Origin-Resource-Policy: cross-origin` they may not show until a reload; with it they always show); when to choose `require-corp` (Safari, which has no `credentialless`); and the limitation id from the architect's ruling.
+- **Commands:** `node --test --test-concurrency=1 --test-reporter=spec tests/acceptance/m2-s7/ac17-coep-docs.test.mts` (must go from RED to GREEN); `corepack yarn lint`.
+- **Rules:** do not edit `tests/**`; disagreements go under `## Disputes` in the plan. Worklog `docs/worklog/M2-S7.md`. Commit `docs(deploy): COEP and the service worker (M2-AC17)` with `Agent: senior-engineer`.
+- **Stop:** if the test demands wording you think is wrong, write a Dispute and stop.
+
+---
+
+# Part C: ci-cd-specialist
+
+## CC-1 Firefox in `e2e.yml`
+- **Goal:** M2-AC18-03 green; M1-S8 (`tests/acceptance/m1-s8/*.test.mts`) and CI-e2e-browser-gate (`tests/acceptance/ci-e2e-browser-gate/*.test.mts`) stay green.
+- **Change (plan D6):** in job `test`, a step `Playwright's Firefox` (`id: firefox`), `corepack yarn playwright install --with-deps firefox`, after the apt-source step and after `browser`, no `continue-on-error`; the E2E step gets `NOTESTEAD_FIREFOX: '1'` and `&& steps.firefox.outcome == 'success'` in its `if:`; the contract step is unchanged. Optionally, the job summary prints `test-results/e2e/browsers.json`.
+- **Before editing, check** that Playwright 1.61.1 ships a Firefox build for `ubuntu-26.04` x64 and arm64 (Playwright's browser download table for that version; no download from the Pi). If arm64 has none, **stop and report**: the fallback (that runner `NOTESTEAD_FIREFOX: '0'` with `NOTESTEAD_FIREFOX_OFF_REASON`) is the planner's decision.
+- **Commands:** `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/m2-s7/ac18-firefox-ci.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-e2e-browser-gate/*.test.mts'`; `actionlint` as the repo pins it.
+- **Rules:** `.github/**` only; do not edit `tests/**`; worklog `docs/worklog/M2-S7-ci.md` (or a CI section of `docs/worklog/M2-S7.md`, coordinate with SE through the orchestrator). Commit `ci(e2e): install Playwright's Firefox for the M2-AC18 smoke` with `Agent: ci-cd-specialist`. Never push.
+
+---
+
+# Part D: QA verify (after rows 8 to 11)
+- Pi: the four AC17 specs and the harness spec (WO-4 command), the static and unit suites, and the Firefox project if Q2 was approved. A full local regression (170-minute bound, strategy §7) because this story moves the launch options and adds a project.
+- CI: the proof run on the story head; per runner, the E2E JUnit, `browsers.json`, the four `coep-*.json` per AC17 test, and the Firefox results. Evidence under `test-results/ci/<run-id>/` and `~/joplin-web-app-work/ci-evidence/<run-id>/`.
+- `git log --format='%h %an %s%n%b' -- tests/` after the SE and ci-cd commits: report any `tests/**` change not made by QA.
+- Resolve every Dispute; append `## Results` per AC; sign off or not.
