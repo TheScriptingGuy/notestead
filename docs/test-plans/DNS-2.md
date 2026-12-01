@@ -852,6 +852,47 @@ F-SWU-1's six switches: 1 (B2) C committed in 16 555 ms after the load; 2 (A) R,
 
 **Reading, for the planner (the ruling is hers):** with Playwright's expected revision the `unknown` is gone (unknown 0) and the split is C 4, R 2, closer to the WO-13 baseline (C 5, R 1) than to WO-15 (C 1, R 4, unknown 1), by one run; a single run per configuration, so run-to-run variance (R was 3 of 6 in M2-S5 WO-12) is not excluded. RU-D15's first branch ("the `unknown` and the shift go away with r1228") is what this run shows for the `unknown`.
 
+## V-R3 (QA executor, 2026-12-01): R-3, e2e run 46481747200, head 26f634a, on `ubuntu-26.04` and `ubuntu-26.04-arm`
+Evidence: `~/joplin-web-app-work/ci-evidence/46481747200/` (job logs `x64-job-142070761340.log`, `arm64-job-142070761502.log`, both `test-results-e2e-*` artifacts). **No interpretation beyond the gate's verdict.** R-3 is a pre-check and does not count toward AC4 (ADR-0012).
+
+### The gate (`dns2-gate --mode r3`, as the plan defines)
+`node tests/harness/tools/dns2-gate.ts --mode r3 --expect ubuntu-26.04,ubuntu-26.04-arm --job-log ubuntu-26.04=<x64 log> --job-log ubuntu-26.04-arm=<arm64 log> --out test-results/ci/46481747200/dns2-gate-r3.json <both artifact dirs>`: 2 s, **exit 0, run verdict GO** (`green/gate-r3.log`, `test-results/ci/46481747200/dns2-gate-r3.json`), no reasons.
+
+| runner | verdict | qualified | podman | aardvark-dns | compose-stack samples | probe episodes | lookup server lines | failed tests | notes |
+|---|---|---|---|---|---|---|---|---|---|
+| ubuntu-26.04 | **GO** | yes | 5.7.0 | 1.16.0-3 | 15 775 | 0 | 0 | 0 | one flaky test listed for the planner (T4a): `tests/e2e/m2-s3/search.spec.ts:21`, M2-AC6 (a unique word found by the web UI search after a headless sync and a web sync; its NEG) |
+| ubuntu-26.04-arm | **GO** | yes | 5.7.0 | 1.16.0-3 | 15 310 | 0 | 0 | 0 | none |
+
+The flaky test is listed, not decided (T4a): Playwright retried it on x64 and it passed; it is the planner's to read.
+
+### The usual V-E items
+| item | x64 `ubuntu-26.04` | arm64 `ubuntu-26.04-arm` |
+|---|---|---|
+| contract (jest) | 19 suites, 111 of 111 (all of `dns2-c0` to `c5d` and `s1`) | 19 suites, 111 of 111 |
+| e2e | 52 passed and 1 flaky (24.9 m), none failed | 53 passed (24.3 m) |
+| L20 (`scan-l20.ts` over each artifact) | 0 qualifying, 0 non-qualifying | 0 qualifying, 0 non-qualifying |
+| AC1 block | present, no fallback line, every exit 0; podman 5.7.0 (`5.7.0+ds2-3build1`), netavark 1.16.1 (`1.16.1-3.1`), aardvark-dns 1.16.0-3, event logger journald | same (arm64 builds) |
+| evidence container's nameserver order | `10.89.0.1`, `10.89.1.1` | `10.89.0.1`, `10.89.1.1` |
+| `search` line of that container | `dns.podman dns.podman` and the Azure internal domain | the same shape |
+| podman action | `python3 --version`: **Python 3.14.4**; `Successfully installed podman-compose-1.3.0 python-dotenv-1.2.4 pyyaml-6.0.3` (the hash-pinned wheels installed under 26.04's Python); `podman-compose version 1.3.0` | the same |
+| `dns-timeline` step and `dns-timeline.json` | present, 9 450 bytes (E2: 42 937) | present, 9 481 bytes (E2: 29 138); no 1 MiB RECORD |
+| the tool at this head over each artifact | equals the artifact JSON (n, m, c, precondition, `h2`, stacks, controls) | equals |
+| `aardvark-journal` | one `netavark[...]: timeout met: exiting after 30 secs of inactivity` line, no permission error, exit 0 (on 4.9.3 it was `-- No entries --`) | the same line |
+| upload gate | 18:57:39.1 to 18:57:41.8 = **2.7 s** (E2 x64: 1.5 s) | 18:57:37.7 to 18:57:39.2 = **1.6 s** (E2 arm64: 1.5 s); nowhere near +2 min |
+
+### Compose stacks per runner (7 per runner, probe and events file in each; the timeline tool)
+Both runners: `n = 0`, `m = 0`; x64 `c = 0.2697`, arm64 `c = 0.2701`; 0 Caddy lookup lines; 0 probe gaps, 0 unparsed event lines, a complete events tail in every stack; 4 controls each (`dns2-c1` and the two `dns2-c2` probes, left out of n).
+
+| stack | x64 samples | x64 ep | x64 order = web's | arm64 samples | arm64 ep | arm64 order = web's |
+|---|---|---|---|---|---|---|
+| contract/dns-2/stack-probe | 100 | 0 | true | 100 | 0 | true |
+| contract/m1-s6/ac18-up | 170 | 0 | false | 190 | 0 | false |
+| contract/m1-s6/ac20 | 380 | 0 | false | 380 | 0 | true |
+| contract/m1-s6a/c1 | 360 | 0 | false | 350 | 0 | true |
+| contract/m1-s7/c1r1 | 570 | 0 | true | 630 | 0 | false |
+| e2e/stack | 13 975 | 0 | false | 13 455 | 0 | true |
+| nst-guardpos | 220 | 0 | true | 205 | 0 | false |
+
 ## Disputes
 (none yet)
 
