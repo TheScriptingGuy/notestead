@@ -8,6 +8,7 @@
 //      passwords and its Data API token; the workers append every per-test secret (M1-S6a C1). The redacting reporter
 //      removes the registry in onExit: Playwright runs this teardown before the reporters' onEnd.
 // The returned function is the global teardown: logs written, everything the run created removed.
+import { chooseChromium } from './chromium.ts';
 import { accountSecrets, downStack, newStack, registerToken, upCore, upDefault } from '../../stack/stack.ts';
 import type { StackState } from '../../stack/stack.ts';
 import { join } from 'node:path';
@@ -20,6 +21,9 @@ const globalSetup = async (): Promise<() => Promise<void>> => {
 	const resultsRoot = process.env.NST_SELFTEST_OUT ?? join(findRepoRoot(), 'test-results', 'e2e');
 	let state: StackState | undefined;
 	createSecretsFile();
+	// Which Chromium this run uses, once (RU-D19): a run on a fallback revision must say so in its record.
+	const chromium = chooseChromium();
+	process.stdout.write(`[notestead] Chromium: ${chromium.note}${chromium.expectedRevision ? `; Playwright expects r${chromium.expectedRevision}` : ''}\n`);
 	try {
 		state = newStack({ name: 'e2e', logsDir: join(resultsRoot, 'stack') });
 		if (state.owned) {
