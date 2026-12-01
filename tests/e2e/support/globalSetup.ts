@@ -4,11 +4,17 @@
 //   2. otherwise the compose test stack comes up: server and web, a default E2EE account and its headless service,
 //      every service `healthy` (M1-AC18), or the run aborts naming the service;
 //   3. the stack's state goes to the workers in NOTESTEAD_E2E_STACK;
+// Before any of that, the run's browser set (docs/test-plans/M2-S7.md D5): the Chromium choice and the Firefox gate are printed once and
+// written to test-results/e2e/browsers.json; a Firefox that is required and missing, or an unset gate in CI, fails the run. The harness
+// self-tests (NST_SELFTEST_OUT, Chromium only, run by the contract layer) skip the Firefox gate: it is the E2E run's.
 //   4. the run's secret registry (NOTESTEAD_SECRETS_FILE, tests/support/secrets.ts) holds the default account's
 //      passwords and its Data API token; the workers append every per-test secret (M1-S6a C1). The redacting reporter
 //      removes the registry in onExit: Playwright runs this teardown before the reporters' onEnd.
 // The returned function is the global teardown: logs written, everything the run created removed.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { firefox } from '@playwright/test';
 import { chooseChromium } from './chromium.ts';
+import { browserGate } from './projects.ts';
 import { accountSecrets, downStack, newStack, registerToken, upCore, upDefault } from '../../stack/stack.ts';
 import type { StackState } from '../../stack/stack.ts';
 import { join } from 'node:path';
@@ -17,13 +23,42 @@ import { createSecretsFile, registerSecrets } from '../../support/secrets.ts';
 
 export const stackEnv = 'NOTESTEAD_E2E_STACK';
 
+// Playwright's own Firefox: is its executable installed, and which version the pinned Playwright expects (browsers.json of playwright-core).
+const firefoxInstalled = (): boolean => {
+	try {
+		return existsSync(firefox.executablePath());
+	} catch {
+		return false;
+	}
+};
+
+const firefoxVersion = (): string => {
+	try {
+		const browsers = JSON.parse(readFileSync(join(findRepoRoot(), 'node_modules', 'playwright-core', 'browsers.json'), 'utf8')) as { browsers: { name: string; browserVersion?: string }[] };
+		return browsers.browsers.find(b => b.name === 'firefox')?.browserVersion ?? 'version unknown';
+	} catch {
+		return 'version unknown';
+	}
+};
+
 const globalSetup = async (): Promise<() => Promise<void>> => {
 	const resultsRoot = process.env.NST_SELFTEST_OUT ?? join(findRepoRoot(), 'test-results', 'e2e');
 	let state: StackState | undefined;
-	createSecretsFile();
 	// Which Chromium this run uses, once (RU-D19): a run on a fallback revision must say so in its record.
 	const chromium = chooseChromium();
 	process.stdout.write(`[notestead] Chromium: ${chromium.note}${chromium.expectedRevision ? `; Playwright expects r${chromium.expectedRevision}` : ''}\n`);
+	if (!process.env.NST_SELFTEST_OUT) {
+		const gate = browserGate(process.env, process.env.NOTESTEAD_FIREFOX === '1' && firefoxInstalled());
+		const line = gate.firefox ? `${gate.line} (${firefoxVersion()})` : gate.line;
+		process.stdout.write(`[notestead] ${line}\n`);
+		mkdirSync(resultsRoot, { recursive: true });
+		writeFileSync(join(resultsRoot, 'browsers.json'), `${JSON.stringify({
+			chromium: { note: chromium.note, expectedRevision: chromium.expectedRevision ?? null },
+			firefox: { enabled: gate.firefox, line, reason: gate.reason ?? null, failure: gate.failure ?? null },
+		}, null, 2)}\n`);
+		if (gate.failure) throw new Error(`Notestead test harness: aborting before any test runs.\n${gate.failure}`);
+	}
+	createSecretsFile();
 	try {
 		state = newStack({ name: 'e2e', logsDir: join(resultsRoot, 'stack') });
 		if (state.owned) {
