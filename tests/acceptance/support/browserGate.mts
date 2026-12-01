@@ -11,6 +11,8 @@ export interface GateStep {
 	run?: string;
 	if?: string;
 	continueOnError: boolean;
+	// the step's own `env:` map (M2-S7: the Firefox gate reads NOTESTEAD_FIREFOX and its reason)
+	env: Record<string, string>;
 }
 
 export interface GateJob {
@@ -34,6 +36,7 @@ export const jobsOf = (yamlText: string): GateJob[] => {
 			run: str(s.run),
 			if: str(s.if),
 			continueOnError: s['continue-on-error'] === true || s['continue-on-error'] === 'true',
+			env: isDict(s.env) ? Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, str(v) ?? ''])) : {},
 		})),
 	}));
 };
@@ -43,7 +46,9 @@ export const label = (job: GateJob, step: GateStep): string => `${job.id} step $
 // Steps that need Playwright's browser: the E2E layer, and the contract layer (its harness self-tests run inner
 // Playwright runs against Chromium; run 39568721933 x64: 18 failures "Executable doesn't exist" without it).
 export const needsBrowser = (s: GateStep): boolean => /\bplaywright\s+test\b|\btest:contract\b|jest\.contract\.config/.test(s.run ?? '');
-export const isBrowserInstall = (s: GateStep): boolean => /\bplaywright\s+install\b/.test(s.run ?? '');
+// The Chromium install. M2-S7 D6 adds a separate Firefox install step (firefoxGate.mts), which is not "the browser install" of
+// these rules: the contract layer needs Chromium only, and the Firefox step has its own checks.
+export const isBrowserInstall = (s: GateStep): boolean => /\bplaywright\s+install\b[^\n]*\bchromium\b/.test(s.run ?? '');
 
 // The top-level `&&` terms of a step condition, or undefined when the condition has a top-level `||` (then no single
 // term is required). `${{ }}` is stripped; parentheses and quoted strings are respected.
