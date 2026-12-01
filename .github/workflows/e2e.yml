@@ -293,6 +293,14 @@ jobs:
         id: browser
         run: corepack yarn playwright install --with-deps chromium
 
+      # M2-S7 D6 (M2-AC18): Firefox in its own step, so the Chromium step above stays Chromium-only (CI-EBG). It comes after
+      # the apt-source step because `--with-deps` runs apt, and after `browser`. Playwright 1.61.1 has a Firefox build for
+      # ubuntu26.04-x64 and ubuntu26.04-arm64 (firefox-ubuntu-24.04[-arm64].zip, registry in playwright-core/lib/coreBundle.js,
+      # browsers.json firefox 1532 / 151.0). No continue-on-error: the E2E step below requires this step's success.
+      - name: Playwright's Firefox (the repo's pinned Playwright)
+        id: firefox
+        run: corepack yarn playwright install --with-deps firefox
+
       # The contract layer and the E2E layer run one after the other (one heavy job per runner), and the second runs
       # even when the first failed, so one run reports both (but neither runs without the browser).
       - name: Contract layer, every tests/contract file (Jest JSON)
@@ -307,13 +315,14 @@ jobs:
 
       - name: E2E layer, every Playwright spec
         id: e2e
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' && steps.firefox.outcome == 'success' }}
         # CC-1 (CI-M2-S2): the arm64 E2E step took 1645 s in proof run 1, 69% of the 40-minute run budget, and M2-S3
         # adds large attachments. The step limit stays at least 4 minutes above the run budget (CI-T-02/04).
         timeout-minutes: 60
         env:
           NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
           NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
+          NOTESTEAD_FIREFOX: '1'
         run: corepack yarn playwright test
 
       # C1-R2: after every test step, whatever happened (failure, timeout, cancellation). Exit 0 = safe to upload.
