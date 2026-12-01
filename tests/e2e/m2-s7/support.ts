@@ -3,6 +3,7 @@
 // load B). The expected values are the constant table below, copied from F1's table with its row letters: a reviewer compares them
 // line by line. Never edited to make a reading pass: a reading that differs from F1 is a finding for the planner.
 import { createHash, randomBytes } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { test } from '@playwright/test';
 import { serverItemContent } from '../../stack/stack.ts';
 import type { Account, HeadlessService, StackState } from '../../stack/stack.ts';
@@ -82,8 +83,11 @@ export interface LoadReading {
 	images?: { variant: string; complete: boolean; naturalWidth: number; naturalHeight: number; hits: number; secFetchModes: (string | null)[] }[];
 }
 
+// Written into the test's output dir and attached by path, so the evidence is a file under test-results/ on success too.
 const attach = async (name: string, value: unknown): Promise<void> => {
-	await test.info().attach(name, { body: `${JSON.stringify(value, null, 2)}\n`, contentType: 'application/json' });
+	const path = test.info().outputPath(name);
+	writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+	await test.info().attach(name, { path, contentType: 'application/json' });
 };
 
 // One load reading, in the order of plan D1: the document as the page received it, whether a worker controls the page,
