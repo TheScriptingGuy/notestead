@@ -1,0 +1,49 @@
+# Review DNS-2 (proxy name-resolution stalls), round 1
+
+Verdict: APPROVE
+
+Scope: `main..HEAD` at 994a1d8 (68 commits: 54 QA, 3 ci-cd, 3 architect plus rulings). Per RU-D20 the status before review is AC1, AC2 and AC5 PASS, AC3 decided (ADR-0012, accepted by the user on 2026-11-29), AC4 pending CI after the merge.
+
+Summary: this is a measurement-and-decision story, and the work is sound. The probe, events log, timeline join, gate and F-STALL tests are test-first and strict. The only change to CI is the runner move, the evidence steps and the hash-pinned wheels. No product code changed, as ADR-0012 requires. The R-3 gate reproduces GO from the committed evidence, and the AC4 gate is ready for the three runs on `main`. I have two minor gate gaps, a few nits and one process note, none blocking.
+
+## Code findings
+
+1. **minor** `tests/support/dns2Gate.ts` `evaluateRunner`: a missing `jest-results.json` or `junit.xml` is not a reason. `failed` is built from whichever of the two exist, so a runner whose results files are absent reports `failedTests: 0`. Scenario: the E2E step is killed before it writes JUnit, the compose-stack timeline still shows at least 10 000 samples from the contract layer, and R-3 prints GO with no test verdict. In R-3 it is masked by the 10 000-sample need and by the planner reading the figures, and AC4 mode does not use `failed` at all, so the exposure is small. Fix (QA, next touch; I think this is F-GATE-1): add "no Jest JSON" and "no JUnit" as NO-GO reasons in R-3 mode, with a unit case.
+2. **minor** `tests/support/proxyDnsScan.ts` `scanAc4` and `tests/harness/tools/dns2-gate.ts`: the verdict does not require any web log to have been read. Scenario: an artifact set with the `device-dev1-neg.log` control but no `*_web_1.log` gives 0 `lookup server` lines and PASS, which is exactly the AC4 claim, with nothing to look at. Fix (QA): add "no web log read" as a FAIL reason of the AC4 rule (and a `dns2-u4` NEG). This matters for M1 to M3, where artifacts are downloaded by hand.
+3. **minor** `.github/workflows/e2e.yml` evidence step: `podman run ... docker.io/library/node:22-bookworm-slim` uses a floating tag. It runs only to print `resolv.conf`, in a `continue-on-error` step that cannot affect the gate, but it is an unpinned pull on every run (rate limit, drift). Fix (ci-cd, next touch): pin by index digest, or use an image the harness already builds.
+4. **nit** `.github/actions/podman/action.yml:3` still says "podman (4.9 on Ubuntu 24.04)", now stale for the job's runners. Update the comment with the next `.github` change.
+5. **nit** `docs/worklog/DNS-2.md` CC-5: "I did not run it on a 26.04 image; E1/E2 will show it". E1/E2 were on 24.04; it was R-3 that showed the apt step working. The record is otherwise honest; correct the sentence.
+
+Checked and fine:
+- **CI workflow.** `runner-dns-evidence` is read-only: it creates two labelled throwaway networks and one `--rm` container, removes the networks in the same step, writes no containers.conf and installs nothing, every command has an `|| echo "... exit $?"` fallback, and acceptance guards (`dns2-a1`) with NEG fixtures n01 to n07 hold the shape. `dns-timeline` and `aardvark-journal` run after the upload gate on the L20 pattern. The timeline file is value-free by construction (times, series, test-network addresses, container names, paths without query). The journal prints to the job log only. Matrix is `[ubuntu-26.04, ubuntu-26.04-arm]` for the `test` job only (guard `dns2-g2` with NEGs, including a bundle-on-26.04 NEG); `bundle`, `ci.yml` and `web-bundle.yml` stay on 24.04 as ADR-0012 says. Actions pins and job permissions are untouched by this diff.
+- **`.github/actionlint.yaml`.** Declares the two GitHub-hosted labels under `self-hosted-runner.labels`, the only mechanism the pinned actionlint 1.7.12 offers, with a removal note and ADR link. It exempts only these two names. Accepted deviation, recorded in the worklog (F-AL-1 routes the removal).
+- **`requirements.txt`.** Only the two cp314 PyYAML 6.0.3 hashes are added to the same pinned version (user-approved), with the source URL and date; `--require-hashes` still applies. The comment's claims on podman-compose and python-dotenv are consistent with the worklog.
+- **Playwright 1.59.1 to 1.61.1** (`package.json`, `yarn.lock`): exact pin kept, only the three Playwright entries change, with new checksums. License Apache-2.0. Guard `dns2-g3` with NEGs (range, stale lock).
+- **R-3 gate reproduced.** `dns2-gate.ts --mode r3` over `ci-evidence/46481747200` gives GO on both runners: podman 5.7.0, aardvark-dns 1.16.0-3, 0 lookup lines, 0 episodes, 15 775 (x64) and 15 310 (arm64) compose-stack samples, 0 failed tests. The x64 flaky `M2-AC6` is listed in the gate's notes for the planner (T4a) and is routed (SEARCH-1), not hidden. The gate logic is conservative where it matters: an unparsable AC1 version is not qualified, `podman version` or `dpkg-query` fallback lines disqualify, a missing runner is NO-GO, lookups of any duration fail, episodes in AC4 mode are routed but never change the verdict, matching ADR-0012.
+- **Scan.** `lookup ... i/o timeout` of any name and duration fails, NXDOMAIN lines are not counted, a `dial tcp` 502/504 outside the named M1-AC20 test fails, exactly one `device-dev1-neg.log` is required, duplicate lines across `*_web_1.log` and attachments are counted once.
+- **No product change.** The diff outside `docs/`, `tests/` and `.github/` is `package.json` and `yarn.lock` only; nothing under `packages/`, `deploy/`, `upstream/` or `patches/`. The Caddyfile is untouched and `dns2-g1` (with NEGs for `lb_try_duration`, a 15 s dial, `lb_retries`) pins it.
+- **Probe image.** `dns-watch` is a scratch image from a digest-pinned `golang:1.26-alpine`, non-root (65534), no shell, `read_only`, `cap_drop: ALL`, `no-new-privileges`, labelled so the sweep removes it. A test fixture, not published.
+- **Secrets and values.** A grep of the diff and of the R-3 job logs for tokens, passwords, bearer strings and long hex finds only workflow text, `REDACTED` Caddyfile fixture lines and pinned SHAs. The evidence stores durations, counts, versions and test-network addresses.
+- **ADR conformance.** ADR-0012 (accepted by the user), ADR-0007 A5, L23 in ARCHITECTURE §9 and M5-AC15 are consistent with the plan's decisions and with what was built; the AC2 finding's tables match V-E1/V-E2.
+
+## Process findings
+
+1. **Test-first holds.** RED before GREEN for the AC1/AC2 wiring (`773303b`), the join (`82df0b4` then `496abf1`), the probe (`4927b26` then `f226156`, `5b88f6a`), RU-D1 (`755d818`, `6b8b8c9`), RU-D2/D3b (`5fd5f0b`, `3cd9f35`), RU-D6 (`6056835`, `6059e36`), RU-D11 (`eb1402e`, `2837d15`), the guards and gate (`9b02d19`, `6638d23`, then `12fc1f6`, `f5b2b22`) and F-STALL (`97b2ff0`, `3399e15`). The ci-cd commits (`ccbab5b`, `0e9a6a4`, `2f9766a`, `5e13c0e`) follow their RED acceptance tests, and the ci-cd worklog records RED then GREEN.
+2. **Ownership holds.** Every commit touching `tests/**`, `package.json` or `yarn.lock` is `Agent: qa-specialist`. The ci-cd commits touch only `.github/**` and `docs/worklog/DNS-2.md`. The SE has no commit, correctly (no product change). The architect's commits are `docs/adr`, `docs/architecture` and `docs/backlog` only. Every commit has one `Agent:` trailer and a `Co-Authored-By` line (14 name Opus 5.5, 48 Sonnet 5.5, which is a model-name difference only).
+3. **RU-D7 correction commits** (`934b81a`, `e6768ee`, `b070ec6`) are legitimate: each lands before its GREEN, changes test inputs or expected counts that followed from the test's own input (three planted episodes instead of one; a stall placed in the second half of the reversed nameserver; the fixture log read only after the case's own `armed` line), and says so in the message. `e6768ee` even adds a second assertion (`webOrder` `'none'` in web's own order) instead of removing one. None weakens an assertion or hides a failure.
+4. **minor** `cd6b4ac` (healthcheck in the image), `5dbade9` (c4 waits for events), `55db207` (c0 compares nameserver sets) and `a6a6da8` (u02b real events) have no separate RED commit; each is a ruling-driven correction to a test or fixture that QA owns, and the plan's RED/GREEN records (`62ad907`, `8bfcbf3`) cover the runs. Not repeated work; noted only.
+5. **Honest reporting.** Rulings RU-D1 to RU-D20 are written before the work they order, no run was repeated to get a result, every `lookup server` line is listed with its duration, and the AC2 finding states what the evidence cannot separate (podman generation vs kernel and virtualisation). The status line in RU-D20 matches what I found.
+
+## What the AC4 runs must show (M1 merge push, then the next two e2e runs on `main`)
+
+- `dns2-gate.ts --mode ac4 --expect ubuntu-26.04,ubuntu-26.04-arm` GO on both runners for each of M1, M2, M3, with the AC1 block qualifying (podman 5.x, aardvark-dns >= 1.14) every time.
+- 0 `lookup server` lines of any duration, 0 `dial tcp` 502/504 lines outside M1-AC20, exactly one `device-dev1-neg.log` per runner.
+- Before M1 is judged, finding 2 above (web-log presence) should be fixed or the person running the gate must check by hand that each runner's artifacts contain web logs. Episodes are recorded and routed to the architect.
+- The Playwright 1.61.1 effect on L20 (tie rule) and L22 (`H-SWU-01`, now `@characterisation`) shows up as findings, not waivers, per ADR-0012's consequences.
+
+## Verification
+
+- `corepack yarn lint`: exit 0.
+- `corepack yarn jest tests/unit`: 43 suites, 381 tests passed.
+- `node tests/harness/tools/dns2-gate.ts --mode r3` over `ci-evidence/46481747200`: GO on both runners (figures above); read-only.
+- `git log`/`git diff main...HEAD` inspected for ownership, trailers, order, secrets and the product-code check. Not run: E2E, contract, container builds.

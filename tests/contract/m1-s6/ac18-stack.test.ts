@@ -30,9 +30,14 @@ describe('M1-AC18 compose test stack: up, healthy, down clean', () => {
 		const core = parse(readFileSync(join(repoRoot, 'tests', 'stack', 'compose.yaml'), 'utf8')) as { 'x-podman'?: { in_pod?: boolean }; services: Record<string, { healthcheck?: { test?: unknown }; ports?: string[]; init?: boolean }> };
 		const hl = parse(readFileSync(join(repoRoot, 'tests', 'stack', 'compose.headless.yaml'), 'utf8')) as typeof core;
 		const services = { ...core.services, ...hl.services };
-		expect(Object.keys(services).sort()).toEqual(['headless', 'server', 'web']);
+		expect(Object.keys(services).sort()).toEqual(['dns-watch', 'headless', 'server', 'web']);
 		for (const [name, service] of Object.entries(services)) {
-			expect({ name, test: typeof service.healthcheck?.test }).toEqual({ name, test: 'string' });
+			// dns-watch (DNS-2) is a scratch image with no shell: its exec-form check is the image's HEALTHCHECK, not the compose
+			// file's (podman-compose wraps compose checks in /bin/sh -c); the others have a string check (CMD-SHELL)
+			if (name === 'dns-watch') {
+				expect({ name, test: service.healthcheck?.test }).toEqual({ name, test: undefined });
+				expect(readFileSync(join(repoRoot, 'tests', 'fixtures', 'dns-2', 'dns-watch', 'Containerfile'), 'utf8')).toMatch(/^HEALTHCHECK .*CMD \["\/dns-watch", "-health"\]$/m);
+			} else expect({ name, test: typeof service.healthcheck?.test }).toEqual({ name, test: 'string' });
 		}
 		expect(hl.services.headless.init).toBe(true);
 		expect(core['x-podman']?.in_pod).toBe(false);

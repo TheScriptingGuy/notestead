@@ -232,7 +232,7 @@ The measured outage per cycle on the Pi is **~16–19 s** for small deltas: thre
 - **Contract:** a throwaway `joplin/server` container ↔ `web` proxy ↔ `headless` ↔ MCP, with snapshots of REST shapes and the upstream `tools/list`.
 - **E2E:** Playwright in Chromium against the `web` container, with a fresh context and OPFS per test and data assertions through REST/MCP.
 - **Everywhere:** negative controls, `expect.poll`, no sleeps, logs attached.
-- **Where it runs:** Pi with 1 worker; CI on `ubuntu-24.04` and `ubuntu-24.04-arm`.
+- **Where it runs:** Pi with 1 worker; CI on `ubuntu-24.04` and `ubuntu-24.04-arm`, except the contract and E2E job, which runs on `ubuntu-26.04` and `ubuntu-26.04-arm` (podman 5.7.0; ADR-0007 A5, ADR-0012, 2026-11-29).
 
 ## 9. Known limitations (stated plainly)
 
@@ -309,6 +309,7 @@ The measured outage per cycle on the Pi is **~16–19 s** for small deltas: thre
   - **Measured rate on the Pi (arm64, Chromium), which varies between runs:** `H-SWU-01` (six worker-changing switches per run) hung 2 of 6 with Playwright's worker instrumentation on and 4 of 6 with it off (WO-10); 1 of 5 in WO-11's first run, where `M2-AC16-03` also hung; 0 of 7 self-reloads in the signed-off run (WO-11R). The WO-8 full regression's `M2-AC16-03` hang has the same signature. Because it happens with the instrumentation off, it is not a test artefact. Other browsers are not measured.
   - **Detection:** `H-SWU-01` records the count of committed (C) and raced (R) switches per run (`sw-switches`); `M2-AC16-03` accepts (R) only with the full signature followed by one committed user reload (RU-13, RU-15). A change in the rate, or the race disappearing after an upstream fix, shows up in those counts at the L22 review.
   - **Remedy upstream:** U21 (draft in §10.1). Evidence: [`docs/test-plans/M2-S5.md`](../test-plans/M2-S5.md), WO-10 diagnosis, RU-12 to RU-16.
+- **L23. On podman 4.x hosts (aardvark-dns 1.4.0: Ubuntu 24.04's and Debian 12's distribution podman, and Raspberry Pi OS based on Debian 12), a request through the web proxy sometimes fails with a 502 after 10 s.** On those versions, podman's DNS service sometimes stops answering one container for 5 to 75 s, which we measured on Ubuntu 24.04 (DNS-2). It affects every container name that a container resolves: the web proxy's `JOPLIN_SERVER_URL` when it names a container, the headless service's `web`, and `cloudflared`'s `web`. A failed request reaches nothing, so nothing is applied twice or lost. The web app and the headless service try again on their next sync, and a login that fails can be retried. **Use podman 5.4 or newer (aardvark-dns 1.14 or newer, for example Debian 13 or Ubuntu 26.04), or Docker.** On an older podman, an IP address in `JOPLIN_SERVER_URL` removes the proxy's own lookup, but the other two names remain. We did not see this on podman 5.4.2, and we have not tested Debian 12. *(Added 2026-11-29, DNS-2; ADR-0012, accepted by the user. The deploy guide states it, M5-AC15.)*
 
 ## 10. Upstream-first ledger
 Each shim we carry has an upstream change that would remove it. Filing uses the user's GitHub account (Q11, approved at gate 1; U2 and U5 go privately through Joplin's security policy):
@@ -400,6 +401,7 @@ Before filing: check upstream's issues for an existing report, and re-check the 
 | [0009](../adr/0009-repository-layout-and-tooling.md) | Repository layout and tooling |
 | [0010](../adr/0010-branding-overlay-and-source-offer.md) | Branding overlay (trademark) and AGPL source offer |
 | [0011](../adr/0011-plugins-on-web-compatibility-route.md) | Desktop-only plugins on web: an opt-in plugin compatibility repackager, no patches, upstream contributions deferred (accepted 2026-11-19) |
+| [0012](../adr/0012-proxy-name-resolution-stalls-on-podman-4.md) | Name-resolution stalls on podman 4.x: container CI moves to Ubuntu 26.04 runners, the proxy's bounds stay, the affected versions become known limitation L23 (accepted 2026-11-29, DNS2-AC3, O7) |
 
 ## 13. Delivery plan and ownership
 
@@ -425,7 +427,7 @@ The user approved the plan on 2026-10-04 (tag `plan-approved-v1`) with the recom
 | Q2 | TLS front | **Cloudflare Tunnel** (`cloudflared` → `web`). The existing reverse proxy stays documented as the alternative. | ADR-0002, ADR-0006, ADR-0008, S6, L16, L17, M1-AC10–12, M5-AC9/11/13 |
 | Q3 | The user's Joplin Server | **3.7.x.** Its `APP_BASE_URL`, a direct `JOPLIN_SERVER_URL`, `USER_CONTENT_BASE_URL` and the Cloudflare plan are deploy-time configuration, collected in M5-S4. | S5 (resolution), M5-S6 prerequisites |
 | Q4 | Clients and E2EE keys | **All clients on 3.7.x; one master password unlocks all keys.** | S5 (resolution), ADR-0005 |
-| Q5 | GitHub push, visibility, runners | Repo stays **public** and is renamed to `TheScriptingGuy/notestead` before the first push (D3); GitHub-hosted `ubuntu-24.04` + `ubuntu-24.04-arm`. The rename and push themselves still need approval (O2). | channels.md, M1-S3/S8 |
+| Q5 | GitHub push, visibility, runners | Repo stays **public** and is renamed to `TheScriptingGuy/notestead` before the first push (D3); GitHub-hosted `ubuntu-24.04` + `ubuntu-24.04-arm`. The rename and push themselves still need approval (O2). **Updated 2026-11-29 (O7):** the contract and E2E job runs on `ubuntu-26.04` + `ubuntu-26.04-arm`. | channels.md, M1-S3/S8 |
 | Q6 | Headless sync outage | **Accepted** (~16–19 s per cycle; requests wait). | ADR-0003, L7 |
 | Q7 | Exposure | **MCP on behind TLS** with a ≥ 32-byte bearer token and an Origin allow-list; **REST gateway off.** **Updated 2026-10-04 (L17 decision):** the user's deployment publishes `/mcp` through the Cloudflare Tunnel (`MCP_PUBLIC=true`) behind **Cloudflare Access plus the bearer token**, so cloud MCP clients such as claude.ai connectors can reach it. The user accepts L17: Cloudflare can read the decrypted note content that MCP returns. The **product default for other users stays opt-in** (`MCP_PUBLIC=false`, Access off; `/mcp` only on the host). Whether a given cloud client can present both credentials is checked by O4. | ADR-0004, ADR-0006, ADR-0008, M4-AC18, M5-AC11, M5-AC14 |
 | Q8 | Account model | **The full account.** | ADR-0008 |
@@ -457,3 +459,4 @@ Routed to the architect by channels.md §11 and recorded: the D7 rule (above), a
 |---|---|---|---|
 | O5 | Desktop-only plugins on web (study [PLUGINS-WEB](../spikes/PLUGINS-WEB.md), decisions D1 to D6) | **2026-11-19.** D1 **yes**: build the plugin repackager, phase 1a (manifest change) first, then 1b (menu script), opt-in per plugin and off by default. D2 **not now**: no `patches/` exception. D3 and D5 **not now**: no upstream PRs or plugin-author requests (U15 to U19 stay unfiled). D4: a page in the `web` container. D6: the risk wording is accepted. | ADR-0011 (Accepted), L2, §2, §5, §6 row 12, M2-S12 |
 | O6 | Upstream's Joplin Cloud logo in the web app's sync wizard (M2-S6 Q1) | **2026-11-20: (a)**, accept it as nominative use; include it in the trademark review before the first public release; document it with an E2E test. | ADR-0010 (Consequences, Amendments 2026-11-21), L21, `M2-S6-LOGO-01` |
+| O7 | DNS-2 mitigation (ADR-0012): (a) the e2e `test` job on `ubuntu-26.04`/`-arm` with `@playwright/test` 1.61.1 instead of a proxy retry; (b) podman 4.x / aardvark-dns 1.4.0 hosts as known limitation L23, with the 15 s dead-server bound kept | **2026-11-29: both approved as recommended.** The proxy gets no retry, and the bound stays DNS1-AC3's 15 s. | ADR-0012 (Accepted), ADR-0007 A5, L23, §8, Q5, M2 §DNS-2, M5-AC15 |

@@ -45,7 +45,7 @@ describe('M1-AC19 real-server guard', () => {
 	});
 
 	afterAll(async () => {
-		downStack(stack);
+		await downStack(stack);
 		await new Promise<void>(resolve => (canary ? canary.close(() => resolve()) : resolve()));
 	});
 
@@ -104,7 +104,7 @@ describe('M1-AC19 real-server guard', () => {
 		const pin = readPin();
 		stack = newStack({ name: 'guardpos', images: {
 			server: `${pin.server.image}:${pin.server.tag}`, web: images.NOTESTEAD_WEB_IMAGE, headless: images.NOTESTEAD_HEADLESS_IMAGE,
-			device: images.NOTESTEAD_DEVICE_IMAGE, built: [],
+			device: images.NOTESTEAD_DEVICE_IMAGE, dnsWatch: images.NOTESTEAD_DNS_WATCH_IMAGE, built: [],
 		} });
 		await upCore(stack);
 		await upDefault(stack);

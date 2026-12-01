@@ -19,7 +19,7 @@ const main = async (): Promise<void> => {
 			await upCore(state);
 			await upDefault(state);
 		} catch (error) {
-			downStack(state);
+			await downStack(state);
 			throw error;
 		}
 		process.stdout.write(`project: ${state.project}\nweb: ${state.webUrl}\nJOPLIN_SERVER_URL=${state.serverUrl}\n`);
@@ -27,7 +27,7 @@ const main = async (): Promise<void> => {
 	} else if (command === 'down' && project) {
 		const file = descriptorPath(project);
 		if (!existsSync(file)) throw new Error(`no stack descriptor ${file}`);
-		downStack({ ...JSON.parse(readDescriptorFile(file)) as StackState, owned: true });
+		await downStack({ ...JSON.parse(readDescriptorFile(file)) as StackState, owned: true });
 	} else {
 		throw new Error('usage: node tests/stack/cli.ts up | down <project>');
 	}

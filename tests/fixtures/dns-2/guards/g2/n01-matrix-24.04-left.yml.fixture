@@ -1,0 +1,383 @@
+# E2E (M1-S8, M1-AC22; ADR-0001, ADR-0007): the compose test stack under podman, every contract test file and every
+# Playwright spec, on ubuntu-24.04 (x64) and ubuntu-24.04-arm (arm64), both with the ONE web bundle built on x64.
+# - bundle: restores web-bundle.yml's cache entry (same key and path), or on a miss runs M1-S2's T90 exactly as
+#   web-bundle.yml does (and saves the entry); uploads the verified artifact for this run. x64 only (ADR-0001).
+# - test: downloads that artifact, checks it with sha256sum -c and writes its SHA256SUMS to the job summary (evidence
+#   X5), installs podman-compose and Playwright's own Chromium, then runs the contract layer and Playwright with
+#   NOTESTEAD_WEB_ARTIFACT pointing at it.
+# Uploads (C1-R2, C5): results leave the runner only through the upload gate (tests/harness/upload-gate.ts, QA), which
+# runs after the tests whatever happened, redacts or removes what an unfinished run left behind and deletes the
+# throwaway passwords; the upload requires its success, never takes planted.json and never takes hidden files.
+# ADR-0007 deviation (docs/worklog/M1-S8.md): Chromium is installed on the runner by the repo's pinned Playwright
+# instead of running in the Playwright container image, because a container job cannot run the podman stack.
+# No secret is used anywhere; the token is read-only.
+name: e2e
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+  # M2-S4 D8 / CC-NET: the nightly run includes the @network E2E tests (they need the internet), at an off-peak time.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      network:
+        description: 'Include the @network E2E tests (they download from GitHub)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_COLOR: '0'
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  bundle:
+    name: bundle (x64 build, ubuntu-24.04)
+    # Same-repo pull requests are already tested by their push run; pull_request runs are for forks.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pin
+        id: pin
+        run: |
+          tag=$(node -p "JSON.parse(require('node:fs').readFileSync('upstream/joplin-version.json', 'utf8')).web.tag")
+          echo "web.tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # The same path and key as web-bundle.yml's save step: a hit is the bundle T90 built and verified for this pin and
+      # this packages/web-build.
+      - name: Restore the bundle cached by web-bundle.yml (ADR-0001)
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/web-bundle-out
+          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}
+
+      - name: Disk space for the upstream build (~13 GB under the work dir)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          df -h / "$RUNNER_TEMP"
+          avail_kib=$(df --output=avail -k "$RUNNER_TEMP" | tail -n 1)
+          if [ "$avail_kib" -lt $((25 * 1024 * 1024)) ]; then
+            echo "Less than 25 GiB free: removing preinstalled toolchains this job does not use"
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+            df -h / "$RUNNER_TEMP"
+          fi
+
+      - name: Set up Node and install
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+
+      - name: T90, the full build on a cache miss (M1-AC5 / M1-AC27, as web-bundle.yml)
+        id: t90
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p test-results/junit
+          NOTESTEAD_BUILD_OUT="$RUNNER_TEMP/web-bundle-out" NOTESTEAD_BUILD_WORK="$RUNNER_TEMP/web-build-work" \
+            node --test --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=junit --test-reporter-destination=test-results/junit/m1-s2-t90.xml \
+              tests/acceptance/m1-s2/optin/ac5-build.optin.mts
+
+      - name: Check the bundle and record its SHA256SUMS
+        working-directory: ${{ runner.temp }}/web-bundle-out
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+          SOURCE: ${{ steps.cache.outputs.cache-hit == 'true' && 'restored from the web-bundle.yml cache' || 'built by T90 in this job' }}
+        run: |
+          ls -l
+          expected=$(printf '%s\n' SHA256SUMS bundle-manifest.json "web-bundle-${TAG}.tar.zst" | sort)
+          actual=$(find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::the bundle must hold exactly SHA256SUMS, bundle-manifest.json and web-bundle-${TAG}.tar.zst"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
+          {
+            echo "### Bundle artifact SHA256SUMS (${SOURCE})"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bundle artifact for the test jobs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: web-bundle-x64
+          path: ${{ runner.temp }}/web-bundle-out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Cache the bundle T90 built (same key as web-bundle.yml)
+        if: steps.cache.outputs.cache-hit != 'true' && steps.t90.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/web-bundle-out
+          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}
+
+      - name: T90 job summary
+        if: always() && steps.t90.outcome != 'skipped'
+        env:
+          OUTCOME: ${{ steps.t90.outcome }}
+        run: node .github/scripts/junit-summary.ts --outcome "$OUTCOME" "T90 full web build (ubuntu-24.04, cache miss)" test-results/junit/m1-s2-t90.xml >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: test (${{ matrix.runner }})
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # CC-NET: the network step diffs against the previous push or the merge base, so it needs the history.
+          fetch-depth: 0
+
+      # CC-NET (M2-S4 D8): @network E2E tests run nightly, on request and when the event changes the upstream pin
+      # (a Joplin bump may change the plugin repository). Every other run leaves them out (playwright.config.ts).
+      # Event data comes in through env, never interpolated into the script.
+      - name: Decide whether the @network E2E tests run
+        id: network
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_NETWORK: ${{ github.event.inputs.network }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pin=upstream/joplin-version.json
+          reason=''
+          changed() { git diff --name-only "$@" -- 2>/dev/null | grep -qx "$pin"; }
+          if [ "$EVENT" = schedule ]; then
+            reason='nightly schedule'
+          elif [ "$EVENT" = workflow_dispatch ] && [ "$DISPATCH_NETWORK" = true ]; then
+            reason='requested by workflow_dispatch'
+          elif [ "$EVENT" = push ]; then
+            if [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != '' ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              range=("$BEFORE" "$GITHUB_SHA")
+            else
+              git fetch --no-tags origin main 2>/dev/null || true
+              base=$(git merge-base origin/main "$GITHUB_SHA" 2>/dev/null || true)
+              range=("${base:-$GITHUB_SHA~1}" "$GITHUB_SHA")
+            fi
+            if changed "${range[@]}"; then reason="push changes $pin"; fi
+          elif [ "$EVENT" = pull_request ]; then
+            if changed "$PR_BASE...$PR_HEAD"; then reason="pull request changes $pin"; fi
+          fi
+          if [ -n "$reason" ]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+            echo "network tests: included ($reason)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            echo 'network tests: excluded' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up Node and install
+        id: setup
+        uses: ./.github/actions/setup
+
+      - name: Download the x64 bundle artifact
+        id: bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: web-bundle-x64
+          path: ${{ runner.temp }}/web-bundle
+
+      - name: sha256sum -c SHA256SUMS, and SHA256SUMS to the job summary
+        id: bundle-check
+        working-directory: ${{ runner.temp }}/web-bundle
+        env:
+          TAG: ${{ needs.bundle.outputs.tag }}
+        run: |
+          ls -l
+          expected=$(printf '%s\n' SHA256SUMS bundle-manifest.json "web-bundle-${TAG}.tar.zst" | sort)
+          actual=$(find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::the artifact must hold exactly SHA256SUMS, bundle-manifest.json and web-bundle-${TAG}.tar.zst"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
+          {
+            echo "### Bundle artifact SHA256SUMS (x64 build, used on ${{ matrix.runner }})"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Podman and the pinned podman-compose
+        id: podman
+        uses: ./.github/actions/podman
+
+      # DNS-2 AC1 (docs/test-plans/DNS-2.md, D8): read-only evidence of the runner's podman, netavark and aardvark-dns
+      # before any test runs. Every command ends in a `||` fallback that prints its exit status, because the default
+      # shell is `bash -e` and a failing probe must not end the step. It creates two labelled throwaway networks and one
+      # labelled `--rm` container, and removes the networks again in the same step. It never changes the runner.
+      - name: Runner DNS evidence (podman, netavark, aardvark-dns; read-only)
+        id: runner-dns-evidence
+        continue-on-error: true
+        run: |
+          {
+            echo "### Runner DNS evidence (${{ matrix.runner }})"
+            echo '```'
+            podman version || echo "podman version exit $?"
+            podman info --format '{{json .Host.NetworkBackendInfo}}' || echo "podman info NetworkBackendInfo exit $?"
+            podman info --format '{{.Host.EventLogger}}' || echo "podman info EventLogger exit $?"
+            dpkg-query -W podman netavark aardvark-dns || echo "dpkg-query exit $?"
+            podman network create --label io.github.thescriptingguy.notestead.test=runner-evidence nst-runner-evidence-front || echo "network create front exit $?"
+            podman network create --label io.github.thescriptingguy.notestead.test=runner-evidence --internal nst-runner-evidence-back || echo "network create back exit $?"
+            podman run --rm --label io.github.thescriptingguy.notestead.test=runner-evidence --name nst-runner-evidence-ctr --network nst-runner-evidence-front --network nst-runner-evidence-back docker.io/library/node:22-bookworm-slim cat /etc/resolv.conf || echo "podman run exit $?"
+            podman events --stream=false --since 5m --filter container=nst-runner-evidence-ctr --format json || echo "podman events container exit $?"
+            podman events --stream=false --since 5m --filter type=network --format json || echo "podman events network exit $?"
+            podman network rm nst-runner-evidence-front nst-runner-evidence-back || echo "network-remove exit $?"
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # `--with-deps` runs apt-get update over every configured source, and one broken preinstalled third-party source
+      # fails it (run 39568721933 x64: packages.microsoft.com 403, "no longer signed", exit 100; the arm64 runner had the
+      # same source and it happened to answer). The runner is ephemeral and nothing here uses those sources, so only the
+      # Ubuntu archive stays (ubuntu.sources; in that run x64 reached it through file:/etc/apt/apt-mirrors.txt, arm64
+      # through ports.ubuntu.com). A retry cannot fix a source that fails every time. If a changed runner image keeps no
+      # Ubuntu archive source, the step fails loudly instead of leaving apt with nothing.
+      - name: Keep apt to the Ubuntu archive (runner's third-party sources out of the way)
+        run: |
+          shopt -s nullglob
+          for f in /etc/apt/sources.list.d/*; do
+            if [ "$(basename "$f")" != "ubuntu.sources" ]; then
+              echo "removing third-party apt source: $f"
+              sudo rm -f -- "$f"
+            fi
+          done
+          ls -l /etc/apt/sources.list.d
+          # An Ubuntu archive source must remain: an active URIs: line in ubuntu.sources (a mirror list file
+          # /etc/apt/apt-mirrors.txt or an ubuntu.com host), or an active deb line in /etc/apt/sources.list.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          if { [ -s "$ubuntu_sources" ] && grep -Eq '^URIs:.*(apt-mirrors\.txt|ubuntu\.com)' "$ubuntu_sources"; } ||
+             { [ -s /etc/apt/sources.list ] && grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]' /etc/apt/sources.list; }; then
+            echo "Ubuntu archive source kept"
+          else
+            echo "::error::no Ubuntu archive source is left in /etc/apt (ubuntu.sources or sources.list); the runner image layout changed"
+            exit 1
+          fi
+
+      # The contract layer and the E2E layer both drive Playwright's Chromium, so a failed install fails the job here
+      # (no continue-on-error) and both layers below require this step's success.
+      - name: Playwright's Chromium (the repo's pinned Playwright)
+        id: browser
+        run: corepack yarn playwright install --with-deps chromium
+
+      # The contract layer and the E2E layer run one after the other (one heavy job per runner), and the second runs
+      # even when the first failed, so one run reports both (but neither runs without the browser).
+      - name: Contract layer, every tests/contract file (Jest JSON)
+        id: contract
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' }}
+        timeout-minutes: 75
+        env:
+          NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
+        run: |
+          mkdir -p test-results/contract
+          corepack yarn test:contract --verbose --json --outputFile=test-results/contract/jest-results.json
+
+      - name: E2E layer, every Playwright spec
+        id: e2e
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' }}
+        # CC-1 (CI-M2-S2): the arm64 E2E step took 1645 s in proof run 1, 69% of the 40-minute run budget, and M2-S3
+        # adds large attachments. The step limit stays at least 4 minutes above the run budget (CI-T-02/04).
+        timeout-minutes: 60
+        env:
+          NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
+          NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
+        run: corepack yarn playwright test
+
+      # C1-R2: after every test step, whatever happened (failure, timeout, cancellation). Exit 0 = safe to upload.
+      - name: Upload gate (redaction finished, no throwaway passwords)
+        id: gate
+        if: always()
+        run: node tests/harness/upload-gate.ts
+
+      # L20 tie (2026-11-13): count and report the qualifying WEB-SQLITE-1 occurrences per runner; it never blocks.
+      # continue-on-error: the tool exits 1 only when an input directory cannot be read, and a reporting step must not turn
+      # an otherwise green job red. NOTESTEAD_RUNNER names the runner for the report (the results folder is `test-results`).
+      # test-results/l20-scan.json is written here, after the upload gate, so the gate never inspected it: it is value-free
+      # by construction (counts and statement kinds, no values) and the upload below takes it uninspected (M2-S3 r1 F4).
+      - name: L20 occurrences (count and report, never blocking)
+        id: l20
+        if: always()
+        continue-on-error: true
+        env:
+          NOTESTEAD_RUNNER: ${{ matrix.runner }}
+        run: node tests/harness/tools/scan-l20.ts test-results >> "$GITHUB_STEP_SUMMARY"
+
+      # DNS-2 AC2: the per-runner DNS timeline. Like the L20 step it runs after the gate, so the gate never inspected
+      # test-results/dns-timeline.json: it is value-free by construction (times, durations, series, test-network
+      # addresses, test container names, method and path without the query), and the upload below takes it uninspected.
+      - name: DNS timeline (report, never blocking)
+        id: dns-timeline
+        if: always()
+        continue-on-error: true
+        env:
+          NOTESTEAD_RUNNER: ${{ matrix.runner }}
+        run: node tests/harness/tools/dns-timeline.ts test-results --out test-results/dns-timeline.json >> "$GITHUB_STEP_SUMMARY"
+
+      # DNS-2 AC2: the aardvark-dns and netavark journal of this boot (each job has a fresh runner VM). Read-only, no
+      # sudo (a permission error is evidence too), and it prints to the job log only, never into test-results/.
+      - name: Aardvark-dns and netavark journal (job log only)
+        id: aardvark-journal
+        if: always()
+        run: |
+          journalctl -t aardvark-dns -t netavark --no-pager -o short-iso-precise -b || echo "journalctl exit $?"
+
+      - name: Job summary
+        if: always() && steps.gate.outcome == 'success'
+        run: |
+          node .github/scripts/e2e-summary.ts "Contract and E2E (${{ matrix.runner }})" \
+            --jest test-results/contract/jest-results.json --junit test-results/e2e/junit.xml >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test results (Jest JSON, Playwright JUnit, HTML report, traces; through the gate)
+        if: always() && steps.gate.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-results-e2e-${{ matrix.runner }}
+          # Hidden files stay out (the default): the gate does not redact them.
+          path: |
+            test-results/
+            playwright-report/
+            !**/planted.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Leftovers and runner resources
+        if: always()
+        run: |
+          podman ps -a --format '{{.Names}} {{.Status}}' || true
+          podman network ls --format '{{.Name}}' || true
+          podman volume ls --format '{{.Name}}' || true
+          df -h / "$RUNNER_TEMP"
+          free -m

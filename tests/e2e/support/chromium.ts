@@ -2,8 +2,10 @@
 // - CI: the browser of the pinned Playwright (the official Playwright container image, or `playwright install`).
 // - NOTESTEAD_CHROMIUM=<path>: that executable.
 // - Locally: Playwright's own revision when it is installed; otherwise the newest installed `chromium-<rev>` in the
-//   browser cache, passed as executablePath (spike S4 proved r1223 works with Playwright 1.59.1, which expects r1217).
-//   No browser is ever downloaded by the harness.
+//   browser cache, passed as executablePath (the S4 fallback: r1223 under Playwright 1.59.1, which expected r1217).
+//   The fallback is not the rule (RU-D19): after a Playwright bump the Pi installs Playwright's own revision (a browser download only,
+//   `corepack yarn playwright install chromium`, never `--with-deps`, with the user's approval), a run on a fallback says so, and it is
+//   not sign-off evidence for the service-worker or characterisation specs. No browser is ever downloaded by the harness.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

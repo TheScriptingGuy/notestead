@@ -1,0 +1,8 @@
+# actionlint 1.7.12 (pinned in .github/scripts/pinned-tools.json) does not know the GitHub-hosted Ubuntu 26.04 labels
+# yet (runner image: actions/runner-images images/ubuntu/Ubuntu2604-Readme.md). `self-hosted-runner.labels` is
+# actionlint's only mechanism for extra labels; these two are GitHub-hosted, not self-hosted. Remove this file when the
+# pinned actionlint knows them (ADR-0012).
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm

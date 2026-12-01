@@ -1,0 +1,62 @@
+# DNS-2 fixture (docs/test-plans/DNS-2.md, dns2-a1-02 and dns2-a2-*): a workflow whose job `test` has the evidence and
+# wiring steps written to the rules. Never run; outside .github/ and with the .fixture suffix on purpose. The invalid/
+# cases are this file with the one edit each, listed in tests/acceptance/support/runnerEvidenceCases.mts.
+name: fixture-dns-2
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Podman and the pinned podman-compose
+        id: podman
+        uses: ./.github/actions/podman
+
+      - name: Runner DNS evidence (read-only)
+        id: runner-dns-evidence
+        run: |
+          NETA="nst-dns2-a-${GITHUB_RUN_ID}"
+          NETB="nst-dns2-b-${GITHUB_RUN_ID}"
+          CTR="nst-dns2-ev-${GITHUB_RUN_ID}"
+          podman version || echo "podman version exit $?"
+          podman info --format '{{json .Host.NetworkBackendInfo}}' || echo "podman info network backend exit $?"
+          podman info --format '{{.Host.EventLogger}}' || echo "podman info event logger exit $?"
+          podman network create --label io.github.thescriptingguy.notestead.test=ci "$NETA" || echo "podman network create exit $?"
+          podman network create --internal --label io.github.thescriptingguy.notestead.test=ci "$NETB" || echo "podman network create exit $?"
+          podman run --rm --name "$CTR" --label io.github.thescriptingguy.notestead.test=ci --network "$NETA" --network "$NETB" docker.io/library/node:22-bookworm-slim cat /etc/resolv.conf || echo "podman run exit $?"
+          podman events --stream=false --since 2m --filter container="$CTR" --format json || echo "podman events exit $?"
+          podman network rm "$NETA" || echo "podman network rm exit $?"
+          podman network rm "$NETB" || echo "podman network rm exit $?"
+          { echo '### Runner DNS evidence'; echo 'collected'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Contract layer
+        id: contract
+        run: corepack yarn test:contract
+
+      - name: Upload gate
+        id: gate
+        if: always()
+        run: node tests/harness/upload-gate.ts
+
+      - name: DNS timeline
+        id: dns-timeline
+        if: always()
+        continue-on-error: true
+        run: node tests/harness/tools/dns-timeline.ts test-results --out test-results/dns-timeline.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: aardvark-dns journal
+        id: aardvark-journal
+        if: always()
+        run: |
+          journalctl -t aardvark-dns -t netavark --no-pager -o short-iso-precise --since "2026-01-01" || echo "journalctl exit $?"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-results
+          path: test-results/

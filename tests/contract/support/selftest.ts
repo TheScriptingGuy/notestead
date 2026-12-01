@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactText } from '../../support/redact.ts';
+import { dnsWatchImage } from './dnsWatch.ts';
 import { deviceImage, headlessImage } from './headless.ts';
 import { repoRoot, webImageInfo } from './podman.ts';
 
@@ -57,6 +58,7 @@ export const stackImagesEnv = (): Record<string, string> => ({
 	NOTESTEAD_WEB_IMAGE: webImageInfo().image,
 	NOTESTEAD_HEADLESS_IMAGE: headlessImage(),
 	NOTESTEAD_DEVICE_IMAGE: deviceImage(),
+	NOTESTEAD_DNS_WATCH_IMAGE: dnsWatchImage(),
 });
 
 // `env` entries set to undefined are removed from the inner environment. `root`: the story's results dir.

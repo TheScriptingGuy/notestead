@@ -1,5 +1,6 @@
 // M1-AC22 (static half): `.github/workflows/e2e.yml` runs the compose stack, the Playwright E2E suite and the contract
-// suites on `ubuntu-24.04` and `ubuntu-24.04-arm`, consuming the x64-built web bundle artifact on both, and uploads
+// suites on the test-job runners `ubuntu-26.04` and `ubuntu-26.04-arm` (ADR-0012 §1: podman 5.x; M1-S8 first had them on 24.04),
+// consuming the web bundle artifact that the `bundle` job builds on `ubuntu-24.04` (the bundle runner, unchanged), on both, and uploads
 // traces on failure, only through the upload gate (C1-R2) and never with `planted.json` (C5). Plus the other workflow
 // requirements M1-S8 routes to the ci-cd specialist (`df`/`free` after T90). The CI half (a green run on both runners
 // after the push) is verified from the run's artifacts: docs/test-plans/M1-S8.md §CI evidence.
@@ -17,9 +18,10 @@ import { repoRoot } from '../support/repo.mts';
 const contract = 'docs/test-plans/M1-S8.md §e2e.yml contract';
 const workflowsDir = join(repoRoot, '.github', 'workflows');
 const e2ePath = join(workflowsDir, 'e2e.yml');
-const runners = ['ubuntu-24.04', 'ubuntu-24.04-arm'] as const;
-const x64 = 'ubuntu-24.04';
-const arm = 'ubuntu-24.04-arm';
+// ADR-0012 §1: the test jobs run on 26.04; the bundle job (x64 build) stays on ubuntu-24.04.
+const runners = ['ubuntu-26.04', 'ubuntu-26.04-arm'] as const;
+const bundleRunner = 'ubuntu-24.04';
+const arm = 'ubuntu-26.04-arm';
 
 type Dict = Record<string, unknown>;
 
@@ -213,7 +215,7 @@ describe('M1-AC22 e2e.yml (static)', () => {
 		});
 	}
 
-	it('M1-S8-E05 the bundle is built on x64 only: no arm64 job and no test job builds it; a same-run artifact comes from an ubuntu-24.04 job the test jobs need', () => {
+	it('M1-S8-E05 the bundle is built on x64 only: no arm64 job and no test job builds it; a same-run artifact comes from an ubuntu-24.04 bundle job the test jobs need', () => {
 		const { jobs } = requireE2e();
 		for (const job of jobs) {
 			const building = job.steps.filter(buildsBundle);
@@ -235,7 +237,7 @@ describe('M1-AC22 e2e.yml (static)', () => {
 				const name = str(b.with.name) ?? '';
 				const producers = upstream(job).filter(p => p.steps.some(s => action(s) === 'actions/upload-artifact' && str(s.with.name) === name));
 				assert.ok(producers.length > 0, `${where(job, b)}: no job in its needs uploads ${name}`);
-				for (const p of producers) assert.deepEqual(p.runners, [x64], `${where(p)} uploads ${name} but does not run on ${x64} only`);
+				for (const p of producers) assert.deepEqual(p.runners, [bundleRunner], `${where(p)} uploads ${name} but does not run on ${bundleRunner} only`);
 			}
 		}
 	});
