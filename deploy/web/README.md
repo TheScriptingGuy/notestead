@@ -48,6 +48,21 @@ stdout with `X-API-AUTH`, `Authorization`, `Cookie`, the Cloudflare Access crede
 
 For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works inside the image.
 
+## Cross-origin isolation (COEP) and the service worker
+The app needs a cross-origin isolated page (OPFS and the SQLite database depend on it). `COEP` sets the
+`Cross-Origin-Embedder-Policy` header, `credentialless` by default. It governs the first load and browsers or contexts
+without a service worker. Once upstream's service worker controls the page, **the worker decides the policy**, whatever
+`COEP` says: a worker that has just started (the first visit after installing it, and usually a new tab after a while)
+serves `require-corp`, and a running worker serves `credentialless`. Isolation, OPFS and sync hold on every load.
+
+What you may notice (limitation L24 in the [architecture](../../docs/architecture/ARCHITECTURE.md)): an external image
+in a note without a `Cross-Origin-Resource-Policy: cross-origin` header may not show when you open the app. Reload the
+page once; the running worker uses `credentialless` and the image shows. The link in your note is never changed, and
+nothing is lost. Images that are attached to notes (resources) are not affected. For the same reason `COEP=require-corp`
+is enforced only until the service worker takes over.
+
+Choose `require-corp` for Safari, which has no `credentialless`. Leave the default for every other browser.
+
 ## Updating Caddy
 The base image is pinned by its multi-arch index digest. To update, take the new `caddy:<version>-alpine` tag, read its
 index digest from the registry (`Docker-Content-Digest` of the image index; it must list `linux/amd64` and
