@@ -127,6 +127,12 @@ Append `## Results (QA executor, Pi arm64, <date>)` to `docs/test-plans/M2-S7.md
 ## WO-7 (after Q2 only) Firefox on the Pi
 Only if the user approved the download and the orchestrator says it is done: `NOTESTEAD_FIREFOX=1`, `e2e_pre; T=40m run test-results/verify/m2-s7/wo7/firefox.log corepack yarn playwright test --project firefox-smoke`. Then sensitivity S6. If Firefox does not start for missing system libraries, **stop**: record the error, install nothing; arm64 Firefox evidence then comes from CI. Append the results; commit `docs(test-plans): M2-S7 Firefox on the Pi`.
 
+## WO-8 (after the planner's rulings RU-3 and RU-4) two evidence attachments
+1. `tests/e2e/harness/coep-probe.spec.ts` attaches `browser.version()` of the `coepTest` browser (RU-3).
+2. `reloadWarm` returns the first reload's document reading, and the AC17 worker flows attach it as `coep-W-pre.json`, **not asserted** (RU-4).
+
+Run `coep-probe.spec.ts` and the two worker specs once (WO-4 env, `e2e_pre` first). Commit `test(harness): M2-S7 W-pre and probe-browser evidence (RU-3, RU-4)`; append the counts (how many W-pre readings were from a stopped worker) to `## Results`. No assertion changes.
+
 ---
 
 # Part B: senior engineer
@@ -138,6 +144,11 @@ Only if the user approved the download and the orchestrator says it is done: `NO
 - **Rules:** do not edit `tests/**`; disagreements go under `## Disputes` in the plan. Worklog `docs/worklog/M2-S7.md`. Commit `docs(deploy): COEP and the service worker (M2-AC17)` with `Agent: senior-engineer`.
 - **Stop:** if the test demands wording you think is wrong, write a Dispute and stop.
 
+### SE-1 notes from the planner (2026-12-01, after WO-6)
+- The test (`tests/acceptance/m2-s7/ac17-coep-docs.test.mts`) reads the limitation id from `docs/architecture/ARCHITECTURE.md`: today **L24** (PROPOSED). Name `L24` in the section. The COEP table row must keep `credentialless` as the default.
+- Words the section must contain (case-insensitive): `service worker`, `require-corp`, `credentialless`, `Cross-Origin-Resource-Policy`, `reload`, and `L24`, under a heading that contains `COEP` or "cross-origin isolation". Follow L24's wording for users (ARCHITECTURE §9) rather than restating F1's table.
+- L24 waits for the user's confirmation (O8). Write the section as if confirmed; if the user rejects O8, the section is revised with the story.
+
 ---
 
 # Part C: ci-cd-specialist
@@ -148,6 +159,15 @@ Only if the user approved the download and the orchestrator says it is done: `NO
 - **Before editing, check** that Playwright 1.61.1 ships a Firefox build for `ubuntu-26.04` x64 and arm64 (Playwright's browser download table for that version; no download from the Pi). If arm64 has none, **stop and report**: the fallback (that runner `NOTESTEAD_FIREFOX: '0'` with `NOTESTEAD_FIREFOX_OFF_REASON`) is the planner's decision.
 - **Commands:** `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/m2-s7/ac18-firefox-ci.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-e2e-browser-gate/*.test.mts'`; `actionlint` as the repo pins it.
 - **Rules:** `.github/**` only; do not edit `tests/**`; worklog `docs/worklog/M2-S7-ci.md` (or a CI section of `docs/worklog/M2-S7.md`, coordinate with SE through the orchestrator). Commit `ci(e2e): install Playwright's Firefox for the M2-AC18 smoke` with `Agent: ci-cd-specialist`. Never push.
+
+### CC-1 notes from the planner (2026-12-01, after WO-6)
+- **CI-EBG reads the Chromium step only** (`tests/acceptance/support/browserGate.mts`, `5d9dd09`, ruling RU-1): the existing gate and apt rules apply to the step that installs `chromium`. The Firefox step is checked by `tests/acceptance/m2-s7/ac18-firefox-ci.test.mts` (support `tests/acceptance/support/firefoxGate.mts`): run it first and read its failing message.
+- **Keep the two installs as two steps.** One step installing `chromium firefox` fails both M1-S8-E07 (the Chromium step stays Chromium-only) and M2-AC18-03.
+- **The Firefox step must come after the apt-source step** (CI-EBG-2's reason applies: `--with-deps` runs apt) and after `browser`; no `continue-on-error`, no `|| true`.
+- **The E2E step:** `NOTESTEAD_FIREFOX: '1'` and `&& steps.firefox.outcome == 'success'` as a top-level term of its `if:`. **The contract step:** unchanged; do not set `NOTESTEAD_FIREFOX` or `NST_SELFTEST_OUT` there (RU-2).
+- If Playwright 1.61.1 has no Firefox for `ubuntu-26.04-arm`, stop and report before editing (the `'0'` plus `NOTESTEAD_FIREFOX_OFF_REASON` fallback is the planner's decision).
+- Optional: print `test-results/e2e/browsers.json` in the job summary; the upload gate already uploads it under `test-results/**`.
+- The proof run on the story head is the AC18 x64 and arm64 evidence; the push needs the orchestrator (and the user's approval for a branch push, as for earlier proof runs).
 
 ---
 
