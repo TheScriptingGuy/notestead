@@ -965,6 +965,12 @@ Read myself:
    - U22 (Caddy upstream candidate);
    - M5-AC15 (deploy guide, L23).
 
+## WO-16 (RU-D19, 2026-12-01, Pi arm64): the Pi follows Playwright's Chromium revision
+No RED: the work adds no decision logic (a rule in the strategy, a header comment, one console line that prints `ChromiumChoice.note`).
+- `74343c4` `docs(testing)`: `docs/testing/strategy.md` §7 states the rule (after a Playwright bump the Pi installs Playwright's own revision, a browser download only, never `--with-deps`, with the user's approval each time; a run on a fallback revision says so; such a run is not sign-off evidence for the service-worker or characterisation specs, with the r1223 and r1228 H-SWU-01 numbers as the reason); `tests/e2e/support/chromium.ts` header comment only (no logic change).
+- `860c93c` `test(harness)`: `tests/e2e/support/globalSetup.ts` prints once `[notestead] Chromium: <note>; Playwright expects r<rev>`. Shown by a local run (`tests/e2e/harness/opfs-files.spec.ts`, 4 passed, 104 s, `test-results/verify/dns-2/wo16/globalsetup.log`): `[notestead] Chromium: Playwright's chromium-1228; Playwright expects r1228`.
+- Checks: `corepack yarn jest tests/unit/harness tests/integration/harness` 387 tests pass (31 s); `corepack yarn lint` clean (87 s); logs in `wo16/`.
+
 ## Disputes
 (none yet)
 
