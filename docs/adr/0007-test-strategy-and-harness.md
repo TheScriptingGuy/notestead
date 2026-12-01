@@ -143,3 +143,42 @@ This amendment replaces the runner names in §Where things run and the Playwrigh
 - **A4 then reads:** the browser comes from `corepack yarn playwright install --with-deps chromium` at the pinned `@playwright/test` **1.61.1**. Ubuntu 26.04 needs Playwright 1.61 or later. Locally, the S4 rule is unchanged.
 - **Detection:** the DNS-2 AC1 evidence step and the `dns-watch` probe stay in every run. A run whose AC1 block does not show podman 5.x and aardvark-dns ≥ 1.14 on both runners does not count as DNS-2 AC4 evidence.
 - **Upgrade impact:** the runner label floats weekly. A podman change on the image shows up in the AC1 block, and any return of the stalls shows up in the probe's episodes and in the scan.
+
+## Amendment A6 (2026-12-01, M2-S7 / M2-AC18: Firefox; architect's ruling, PROPOSED where it changes M2-AC18, waits for the user, O9)
+**Finding** (M2-S7 "Results, part 2", commit `f4d161f`; logs `test-results/verify/m2-s7/wo7/`). The Pi ran Playwright 1.61.1 with its Firefox 151.0 (`firefox-1532`). M2-AC18-01 and -02 fail because the app never reaches the sync wizard within 180 s. The console shows:
+- `OPFS syncer: xClose() async error`;
+- `sqlite3_step() rc=-1` on `INSERT folders` and `INSERT logs`;
+- `Startup failure … set up welcome utils`.
+
+No assertion was changed. S6 proves that the project really runs Firefox. Two facts matter for reading it:
+- **Upstream says Firefox works:** "It also runs in Firefox, but startup is slow" (`upstream:readme/apps/web.md:13` at `v3.7.21`). So this is a defect against upstream's own claim, not an unsupported browser.
+- **Playwright's Firefox is a patched build**, not stock Firefox. Until stock Firefox reproduces the failure, we can't tell an upstream defect from an artefact of the automation build.
+
+The worker's `respondWith() … non-Response value 'undefined'` is a separate, smaller upstream defect. When a fetch throws and nothing is cached, the handler returns `cache.match(request)`, which is `undefined` (`upstream:packages/app-mobile/web/serviceWorker.ts:184-193`). It only affects the connectivity check, which is allowed to fail (L15).
+
+**Ruling:**
+1. **No fix of ours.** Reuse-never-fork: we don't patch upstream's database layer or worker, and there is no shim we could add to a static bundle for an OPFS write failure.
+2. **x64 evidence first, without a red job (answer to (a)).** On the M2-S7 branch, and later on `main`:
+   - **The gated E2E step runs Chromium only:** `NOTESTEAD_FIREFOX: '0'` with `NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'`, which D5's gate already allows and records.
+   - **A separate step `firefox-characterisation`** follows it, after the Firefox install step, with `continue-on-error: true` and `if: !cancelled()` plus the setup conditions. It runs `NOTESTEAD_FIREFOX=1 … playwright test --project firefox-smoke` against the same stack image. It writes its outcome (`passed`/`failed`, each test's first error line, Firefox version, runner) to the job summary and to `test-results/e2e/firefox-characterisation.json` in the artifact. It never changes the job's conclusion.
+   - **The specs are unchanged.** They assert a working app: no weakened assertion, and no inverted "expect it to fail" test. A failure is visible every run and blocks nothing. A pass is flagged in the summary as **"Firefox passes: review L11 and M2-AC18"**, for the planner.
+   - The Firefox install step keeps no `continue-on-error`. If Firefox can't even be installed, that is a CI defect, and the characterisation step reports `not-run` with the reason.
+   - **The first push with this is the x64 evidence run.** It needs the user's approval as every branch push does. It may be pushed before O9 is answered, because it changes nothing on `main`.
+3. **M2-AC18 (answer to (b); PROPOSED, the rewording in `docs/backlog/M2.md`):** the Firefox smoke is a **non-gating characterisation** on both runners in every e2e run, and its result is recorded per run.
+   - Firefox is listed in **L11** as not working in our tests (Proposed text in ARCHITECTURE §9).
+   - The stock-Firefox check joins the Safari manual checklist (M2-AC18-06).
+   - The upstream issue is **U24**, a draft the user files once stock Firefox reproduces the failure.
+   - **Promotion back to gating** is a later planner decision, after the characterisation passes in 3 consecutive e2e runs on both runners.
+4. **Alternatives:**
+   - Keep Firefox gated: CI stays red until upstream fixes it, so rejected.
+   - Remove Firefox from CI: an upstream fix would go unnoticed, so rejected.
+   - Tests that assert the failure: brittle, and they would pass on a half-broken app, so rejected.
+   - Patch upstream: rejected (1).
+
+**QA and ci-cd (once ruled, before O9):**
+- QA amends D6, M2-AC18-03 and the gate rules for the two-step layout:
+  - the E2E step does not require Firefox's success;
+  - the characterisation step has `continue-on-error: true`, and that is its only allowed `continue-on-error` among the test steps;
+  - its outcome file is uploaded.
+- ci-cd implements it.
+- The merge of M2-S7 waits for O9.

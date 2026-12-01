@@ -256,6 +256,7 @@ The measured outage per cycle on the Pi is **~16–19 s** for small deltas: thre
   - Chromium-family browsers are the reference.
   - Safari (no COEP `credentialless`) runs in `require-corp` mode, where external images without CORP headers don't load.
   - Firefox is smoke-tested only.
+    - *PROPOSED (2026-12-01, M2-S7; waits for the user, O9), replacing the line above:* **Firefox: the web app doesn't start in our Firefox tests.** In Playwright's Firefox 151 on Linux arm64, the app's database writes in browser storage fail and the app never finishes starting. The x64 result is pending CI. Upstream says Firefox works but starts slowly. We haven't checked a regular Firefox yet; that is in the manual checklist. Use a Chromium-family browser or Safari. Our CI runs the Firefox smoke test on every run and reports when it starts passing (ADR-0007 A6; upstream issue U24).
   - A secure context (HTTPS, or `127.0.0.1` locally) is required.
 - **L12.** **MCP restrictions:** remote images and links in AI-written bodies are refused by default, tag deletion and permanent deletes are off by default, and revision restore is unsupported.
 - **L13.** **Upstream MCP is beta.** Its tools can change between patch releases. Snapshot tests make this visible, and the REST fallback keeps tool names stable.
@@ -340,6 +341,7 @@ Each shim we carry has an upstream change that would remove it. Filing uses the 
 | U21 | *(candidate, not filed; draft in §10.1)* app-mobile web: reload on `navigator.serviceWorker` `controllerchange` instead of the registration's `updatefound`, so the automatic reload after a worker update no longer races `skipWaiting()`/`clients.claim()` | L22 (nothing we carry; `H-SWU-01` shows when it lands) |
 | U22 | *(candidate, not filed; ADR-0012)* Caddy: a `grace_period` (serve the last good result when a refresh fails) for `dynamic a` upstreams, as `dynamic srv` has (caddy#5832) | L23's proxy part, for hosts on podman 4.x |
 | U23 | *(candidate, not filed; draft in §10.1; the user files it)* app-mobile web: the service worker should know the page's COEP from its first response instead of starting at `require-corp` (`serviceWorker.ts:41`) | L24, and M2-AC17's load C row |
+| U24 | *(candidate, not filed; draft in §10.1; to be filed once stock Firefox reproduces it)* app-mobile web: the app fails to start in Firefox (OPFS SQLite writes `rc=-1`, `xClose() async error`); and the service worker resolves `respondWith()` with `undefined` when a fetch fails and nothing is cached | the Firefox part of L11 (Proposed), M2-AC18's non-gating characterisation |
 
 ### 10.1 Draft issue texts (unfiled; the user files them)
 **U20.** Title: *Web app: the production web build crashes at start when served from a `localhost` origin.*
@@ -385,7 +387,14 @@ Evidence for both: L22, [`docs/test-plans/M2-S5.md`](../test-plans/M2-S5.md) (WO
 >
 > **Evidence:** a probe with two COEP modes and three images (no CORP, `CORP: cross-origin`, `CORP: same-origin`) in the note viewer's sandboxed frame, on Chromium 149, at `v3.7.21`.
 
-Before filing: check upstream's issues for an existing report, and re-check the behaviour at the pin in force then. This applies to U20, U21 and U23.
+**U24.** Title: *Web app: does not start in Firefox: OPFS SQLite writes fail (`rc=-1`) during startup.* (File only after a stock Firefox reproduces it; until then the evidence is Playwright's patched Firefox build.)
+> **Actual:** on a fresh profile in Firefox 151 (Linux arm64, Playwright's build), the app never reaches the sync wizard. The console shows `OPFS syncer: xClose() async error`, `sqlite3_step() rc=-1` on `INSERT folders` and `INSERT logs`, and `Startup failure … set up welcome utils`. The same bundle starts normally in Chromium. `readme/apps/web.md` says Firefox is supported but slow to start.
+>
+> **Second, smaller issue in the same area:** `packages/app-mobile/web/serviceWorker.ts` (lines 184-193) returns `cache.match(request)` from `respondWith()` when the fetch throws. For a request that isn't cached, that is `undefined`, which Firefox reports as `respondWith() … non-Response value 'undefined'` and then as a CORS failure. Returning `Response.error()` when there is no cached copy would make the failure explicit.
+>
+> **Evidence:** the M2-S7 Firefox smoke test (browser console and trace), and x64 CI evidence once the characterisation run exists.
+
+Before filing: check upstream's issues for an existing report, and re-check the behaviour at the pin in force then. This applies to U20, U21, U23 and U24.
 
 ## 11. Spike results (M0)
 
@@ -464,6 +473,7 @@ Routed to the architect by channels.md §11 and recorded: the D7 rule (above), a
 | **O2** | **Approve the repo rename** to `TheScriptingGuy/notestead` **and the first push** | when CI is needed: M1-AC9 and M1-AC22 (M1-S3/S8) | Approve both together once M1-S1…S7 are green on the Pi, so the first push already contains a working skeleton. |
 | **O3** | **Confirm the Docker Hub and npm accounts `thescriptingguy` are yours**, with 2FA on | npm before Phase 1b; Docker Hub before Phase 2 | Confirm before M5-S3 starts. |
 | **O4** | **How claude.ai connectors authenticate through Access.** Not verified yet: as far as we know, claude.ai custom connectors use OAuth and can't send static headers (`Authorization: Bearer …`, `CF-Access-Client-Id/-Secret`). Cloudflare Access can act as the OAuth server for a self-hosted MCP application (Cloudflare changelog 2025-08-26). The origin then receives a `Cf-Access-Jwt-Assertion` and not our bearer token. | M5-S4, before M5-AC14 is finalised | A short spike in M5-S4 with the user's Cloudflare account. If claude.ai can't send our bearer token, **keep the bearer mandatory for header-capable clients** (Claude Code, Claude Desktop) and add an opt-in second credential for the tunnel path only: an Access JWT that `web` validates (team JWKS, application AUD) and that maps to a separately revocable MCP identity. This relaxes ADR-0008's "bearer always mandatory" rule, so it needs your explicit OK. |
+| **O9** | **M2-S7 / M2-AC18: Firefox** (ADR-0007 A6). The web app doesn't start in Playwright's Firefox on the Pi: its database writes in browser storage fail. Change M2-AC18 so the Firefox smoke test runs in every CI run as a **non-gating record**, with its result in the job summary and a flag when it starts passing. List Firefox as not working in L11, and draft upstream issue U24. | before M2-S7 merges | **Confirm.** Gating keeps CI red on an upstream defect. Removing the test would hide the day upstream fixes it. The tests themselves stay unchanged. |
 
 ### 14.3 Decided after gate 1
 
