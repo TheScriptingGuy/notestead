@@ -660,6 +660,38 @@ export class NoteScreen {
 		return readings.find(r => r.found) ?? readings.find(r => r.placeholder) ?? { found: false, placeholder: false };
 	}
 
+	// The images of the note viewer whose `src` starts with `prefix` (M2-S7 H-COI-04: external https images of the COEP probe), in any
+	// frame: the variant is the file name without its extension, then the element's state. `complete` with a natural width of 0 is an
+	// image the browser refused or could not load; a `complete` image with a width renders.
+	public async viewerExternalImages(prefix: string): Promise<{ variant: string; complete: boolean; naturalWidth: number; naturalHeight: number }[]> {
+		type Reading = { variant: string; complete: boolean; naturalWidth: number; naturalHeight: number };
+		const perFrame = await Promise.all(this.page.frames().map(async (frame): Promise<Reading[]> => {
+			try {
+				return await frame.evaluate((p): Reading[] => {
+					interface Img { complete: boolean; naturalWidth: number; naturalHeight: number; src: string }
+					const doc = (globalThis as unknown as { document: { querySelectorAll: (s: string) => ArrayLike<Img> } }).document;
+					return Array.from(doc.querySelectorAll('img')).filter(i => i.src.startsWith(p)).map(i => ({
+						variant: (new URL(i.src).pathname.split('/').pop() ?? '').replace(/\.[a-z]+$/, ''),
+						complete: i.complete,
+						naturalWidth: i.naturalWidth,
+						naturalHeight: i.naturalHeight,
+					}));
+				}, prefix);
+			} catch {
+				return []; // a frame that detached while it was read
+			}
+		}));
+		return perFrame.flat();
+	}
+
+	// Waits until the viewer shows the three probe images and each is `complete` (loaded or refused): the reading is then final.
+	public async waitImagesSettled(prefix: string, timeoutMs = 60_000): Promise<void> {
+		await waitFor(`the note viewer to show three images of ${prefix} and each to be complete`, async () => {
+			const images = await this.viewerExternalImages(prefix);
+			return images.length === 3 && images.every(i => i.complete) ? true : undefined;
+		}, { timeoutMs, intervalMs: 250 });
+	}
+
 	// The bytes the viewer shows: fetched inside that frame from its own blob: URL (the page's CSP allows connect-src blob:).
 	public async viewerImageBytes(resourceId: string): Promise<Buffer> {
 		if (!/^[0-9a-f]{32}$/.test(resourceId)) throw new Error('viewerImageBytes: a resource id is 32 hex characters');
