@@ -4,7 +4,7 @@
 // prints a Markdown table per runner and the line `L20 occurrences (qualifying): N; non-qualifying SQLite failures: M`, and
 // writes test-results/l20-scan.json. The runner is `--runner <name>` or the env var NOTESTEAD_RUNNER, else a
 // `test-results-e2e-<runner>` folder name, else `local`; the run id is GITHUB_RUN_ID, else `local`.
-// Paths with a `sens` segment (QA's sensitivity runs, which inject faults on purpose, e.g. test-results/verify/m2-s3/sens/…) are
+// Files under test-results/e2e-firefox/ (the non-gating Firefox characterisation, M2-S7 D12) are left out and named in the output. Paths with a `sens` segment (QA's sensitivity runs, which inject faults on purpose, e.g. test-results/verify/m2-s3/sens/…) are
 // not scanned: an injected fault is not an occurrence (review M2-S3-r1 F2). A file that is not valid JSON is named on stderr and skipped. It never fails the job: it exits 0 unless an input directory cannot be read.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,6 +41,7 @@ try {
 	process.exit(1);
 }
 const scan = scanL20(files, { runner });
+for (const path of scan.excluded) process.stderr.write(`scan-l20: left out ${path}: test-results/e2e-firefox/ is the Firefox characterisation (M2-S7 D12, U24), not an L20 occurrence\n`);
 for (const path of scan.skipped) process.stderr.write(`scan-l20: skipped ${path}: not valid JSON\n`);
 const runId = process.env.GITHUB_RUN_ID ?? 'local';
 const runners = [...new Set(scan.occurrences.map(o => o.runner))].sort();
@@ -51,5 +52,6 @@ for (const runner of runners) {
 	}
 }
 process.stdout.write(`\nL20 occurrences (qualifying): ${scan.qualifying}; non-qualifying SQLite failures: ${scan.nonQualifying}\n`);
+if (scan.excluded.length > 0) process.stdout.write(`Left out: ${scan.excluded.length} SQLite file(s) under test-results/e2e-firefox/ (the Firefox characterisation, not L20; see firefox-characterisation.json)\n`);
 mkdirSync('test-results', { recursive: true });
 writeFileSync(join('test-results', 'l20-scan.json'), `${JSON.stringify({ runId, ...scan }, null, 2)}\n`);
