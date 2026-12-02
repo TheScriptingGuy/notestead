@@ -1,6 +1,7 @@
-// M2-AC18-03 (docs/test-plans/M2-S7.md D6): .github/workflows/e2e.yml installs Playwright's Firefox in its own step, on every
-// runner of the `test` matrix, and the E2E step runs the Firefox smoke only when that install succeeded (or records why Firefox is
-// off on a runner). Each rule is proven first on small inline workflows (positive and negative controls), then applied to the file.
+// M2-AC18-03 (docs/test-plans/M2-S7.md D6' and §Firefox after ADR-0007 A6, rules F1 to F7): .github/workflows/e2e.yml installs
+// Playwright's Firefox in its own step and runs the Firefox smoke as a NON-GATING characterisation: the gated E2E steps run Chromium
+// only, one `firefox-characterisation` step (continue-on-error, its own results directory) runs the smoke, and a report step writes
+// the record. Each rule is proven first on small inline workflows (positive and negative controls), then applied to the file.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,73 +16,121 @@ const wf = (steps: string): string => `on: push\njobs:\n  test:\n    runs-on: ub
 const guard = '      - id: apt-sources\n        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list\n';
 const chromium = '      - id: browser\n        run: corepack yarn playwright install --with-deps chromium\n';
 const firefox = (extra = '', run = 'corepack yarn playwright install --with-deps firefox', id = 'firefox'): string => `      - id: ${id}\n        run: ${run}\n${extra}`;
-const ffOk = "${{ !cancelled() && steps.browser.outcome == 'success' && steps.firefox.outcome == 'success' }}";
-const e2eStep = (env = "          NOTESTEAD_FIREFOX: '1'\n", cond = ffOk): string => `      - id: e2e\n        if: ${cond}\n        env:\n${env}        run: corepack yarn playwright test\n`;
-const contract = (cond = "${{ !cancelled() && steps.browser.outcome == 'success' }}"): string => `      - id: contract\n        if: ${cond}\n        run: corepack yarn test:contract\n`;
-const good = (): string => wf(guard + chromium + firefox() + contract() + e2eStep());
+const setup = "!cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success'";
+const gatedIf = `\${{ ${setup} && steps.browser.outcome == 'success' }}`;
+const gatedEnv = "          NOTESTEAD_FIREFOX: '0'\n          NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'\n";
+const gated = (env = gatedEnv, cond = gatedIf, run = 'corepack yarn playwright test'): string => `      - id: e2e\n        if: ${cond}\n        env:\n${env}        run: ${run}\n`;
+const charIf = `\${{ ${setup} && steps.firefox.outcome == 'success' }}`;
+const charStep = (o: { id?: string; run?: string; env?: string; coe?: boolean; timeout?: boolean; cond?: string } = {}): string => `${[
+	`      - id: ${o.id ?? 'firefox-characterisation'}`,
+	`        if: ${o.cond ?? charIf}`,
+	...(o.coe === false ? [] : ['        continue-on-error: true']),
+	...(o.timeout === false ? [] : ['        timeout-minutes: 25']),
+	'        env:',
+	(o.env ?? "          NOTESTEAD_FIREFOX: '1'\n          NOTESTEAD_E2E_OUT: test-results/e2e-firefox\n").replace(/\n$/, ''),
+	`        run: ${o.run ?? 'corepack yarn playwright test --project firefox-smoke'}`,
+].join('\n')}\n`;
+const gate = '      - id: gate\n        if: always()\n        run: node tests/harness/upload-gate.ts\n';
+const reportRun = 'node tests/harness/tools/firefox-characterisation.ts --runner "${{ matrix.runner }}" --install "${{ steps.firefox.outcome }}" --step "${{ steps.firefox-characterisation.outcome }}" --junit test-results/e2e-firefox/junit.xml --browsers test-results/e2e-firefox/browsers.json --out test-results/e2e/firefox-characterisation.json >> "$GITHUB_STEP_SUMMARY"';
+const report = (o: { cond?: string; coe?: boolean; run?: string } = {}): string => `      - id: ff-record\n        if: ${o.cond ?? 'always()'}\n${o.coe === false ? '' : '        continue-on-error: true\n'}        run: ${o.run ?? reportRun}\n`;
+const upload = '      - uses: actions/upload-artifact@v7\n        with:\n          name: x\n          path: test-results/\n';
+const contract = (cond = `\${{ ${setup} && steps.browser.outcome == 'success' }}`, env = ''): string => `      - id: contract\n        if: ${cond}\n${env ? `        env:\n${env}` : ''}        run: corepack yarn test:contract\n`;
+const good = (): string => wf(guard + chromium + firefox() + contract() + gated() + charStep() + gate + report() + upload);
+const findings = (yaml: string): string[] => firefoxFindings(jobsOf(yaml));
+const has = (yaml: string, rule: string, pattern: RegExp): boolean => findings(yaml).some(f => f.startsWith(`${rule}:`) && pattern.test(f));
 
 describe('M2-AC18-03 the checker on inline workflows', () => {
-	it('M2-AC18-03-00 positive controls: a Firefox step after the guard and Chromium, an E2E step with NOTESTEAD_FIREFOX 1 gated on it', () => {
-		assert.deepEqual(firefoxFindings(jobsOf(good())), []);
+	it('M2-AC18-03-00 positive control: the characterisation layout passes every rule', () => {
+		assert.deepEqual(findings(good()), []);
 	});
 
-	it('M2-AC18-03-01 positive control: an expression that yields 1 or 0 passes when it has a reason and the gate, and a literal 0 passes with a reason', () => {
-		const expr = "          NOTESTEAD_FIREFOX: ${{ matrix.runner == 'ubuntu-26.04' && '1' || '0' }}\n          NOTESTEAD_FIREFOX_OFF_REASON: Playwright has no Firefox build for this runner\n";
-		assert.deepEqual(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep(expr)))), []);
-		const off = "          NOTESTEAD_FIREFOX: '0'\n          NOTESTEAD_FIREFOX_OFF_REASON: no Firefox build for linux arm64\n";
-		assert.deepEqual(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep(off, '${{ !cancelled() && steps.browser.outcome == \'success\' }}')))), []);
+	it('M2-AC18-03-01 F1 NEG: no Firefox step, two, no id, continue-on-error, || true, no --with-deps, another browser, npx, wrong order', () => {
+		assert.ok(has(wf(guard + chromium + gated() + charStep() + gate + report() + upload), 'F1', /exactly one/));
+		assert.ok(has(wf(guard + chromium + firefox() + firefox('', 'corepack yarn playwright install --with-deps firefox', 'f2') + gated() + charStep() + gate + report() + upload), 'F1', /exactly one/));
+		const base = (ff: string): string => wf(guard + chromium + ff + gated() + charStep() + gate + report() + upload);
+		assert.ok(has(base('      - run: corepack yarn playwright install --with-deps firefox\n'), 'F1', /needs an id/));
+		assert.ok(has(base(firefox('        continue-on-error: true\n')), 'F1', /fail visibly/));
+		assert.ok(has(base(firefox('', 'corepack yarn playwright install --with-deps firefox || true')), 'F1', /fail visibly/));
+		assert.ok(has(base(firefox('', 'corepack yarn playwright install firefox')), 'F1', /--with-deps/));
+		assert.ok(has(base(firefox('', 'corepack yarn playwright install --with-deps firefox chromium')), 'F1', /Firefox only/));
+		assert.ok(has(base(firefox('', 'npx playwright install --with-deps firefox')), 'F1', /pinned Playwright/));
+		assert.ok(has(wf(guard + firefox() + chromium + gated() + charStep() + gate + report() + upload), 'F1', /after the Chromium install/));
+		assert.ok(has(wf(chromium + firefox() + guard + gated() + charStep() + gate + report() + upload), 'F1', /after the apt-source step/));
+		assert.ok(has(wf(`${guard}      - id: browser\n        run: corepack yarn playwright install --with-deps chromium firefox\n${firefox()}${gated()}${charStep()}${gate}${report()}${upload}`), 'F1', /Chromium only/));
 	});
 
-	it('M2-AC18-03-02 NEG: no Firefox step, or two, is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + e2eStep()))).some(f => /exactly one/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + firefox('', 'corepack yarn playwright install --with-deps firefox', 'firefox2') + e2eStep()))).some(f => /exactly one/.test(f)));
+	it('M2-AC18-03-02 F2 NEG: the gated E2E step with NOTESTEAD_FIREFOX 1, without the A6 reason, depending on the Firefox step, with continue-on-error or NOTESTEAD_E2E_OUT is flagged', () => {
+		const withGated = (g: string): string => wf(guard + chromium + firefox() + contract() + g + charStep() + gate + report() + upload);
+		assert.ok(has(withGated(gated("          NOTESTEAD_FIREFOX: '1'\n          NOTESTEAD_FIREFOX_OFF_REASON: 'ADR-0007 A6'\n")), 'F2', /must set NOTESTEAD_FIREFOX to '0'/));
+		assert.ok(has(withGated(gated('          OTHER: x\n')), 'F2', /must set NOTESTEAD_FIREFOX to '0'/));
+		assert.ok(has(withGated(gated("          NOTESTEAD_FIREFOX: '0'\n")), 'F2', /OFF_REASON/));
+		assert.ok(has(withGated(gated("          NOTESTEAD_FIREFOX: '0'\n          NOTESTEAD_FIREFOX_OFF_REASON: 'no build'\n")), 'F2', /ADR-0007 A6/));
+		assert.ok(has(withGated(gated(gatedEnv, `\${{ ${setup} && steps.firefox.outcome == 'success' }}`)), 'F2', /must not depend on the Firefox install step/));
+		assert.ok(has(withGated(gated(gatedEnv).replace('        run:', '        continue-on-error: true\n        run:')), 'F2', /continue-on-error/));
+		assert.ok(has(withGated(gated(`${gatedEnv}          NOTESTEAD_E2E_OUT: test-results/e2e-firefox\n`)), 'F2', /NOTESTEAD_E2E_OUT/));
 	});
 
-	it('M2-AC18-03-03 NEG: a Firefox step without an id, with continue-on-error, with || true, without --with-deps, or with another browser is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(`${guard}${chromium}      - run: corepack yarn playwright install --with-deps firefox\n${e2eStep()}`))).some(f => /needs an id/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox('        continue-on-error: true\n') + e2eStep()))).some(f => /fail visibly/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox('', 'corepack yarn playwright install --with-deps firefox || true') + e2eStep()))).some(f => /fail visibly/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox('', 'corepack yarn playwright install firefox') + e2eStep()))).some(f => /--with-deps/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox('', 'corepack yarn playwright install --with-deps firefox chromium') + e2eStep()))).some(f => /Firefox only/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox('', 'npx playwright install --with-deps firefox') + e2eStep()))).some(f => /pinned Playwright/.test(f)));
+	it('M2-AC18-03-03 F2/F3 NEG: CC-1\'s layout (NOTESTEAD_FIREFOX 1 on the gated step, no characterisation step) is flagged by both', () => {
+		const cc1 = wf(guard + chromium + firefox() + contract() + gated("          NOTESTEAD_FIREFOX: '1'\n", `\${{ ${setup} && steps.browser.outcome == 'success' && steps.firefox.outcome == 'success' }}`) + gate);
+		assert.ok(has(cc1, 'F2', /must set NOTESTEAD_FIREFOX to '0'/));
+		assert.ok(has(cc1, 'F3', /exactly one step with id firefox-characterisation, found 0/));
 	});
 
-	it('M2-AC18-03-04 NEG: a Firefox step before the Chromium step or before the apt-source step is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(guard + firefox() + chromium + e2eStep()))).some(f => /after the Chromium install/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(chromium + firefox() + guard + e2eStep()))).some(f => /after the apt-source step/.test(f)));
+	it('M2-AC18-03-04 F3 NEG: the characterisation step with the wrong project, env, continue-on-error, timeout or if: is flagged', () => {
+		const withChar = (c: string): string => wf(guard + chromium + firefox() + gated() + c + gate + report() + upload);
+		assert.ok(has(withChar(charStep({ run: 'corepack yarn playwright test' })), 'F3', /--project firefox-smoke/));
+		assert.ok(has(withChar(charStep({ run: 'corepack yarn playwright test --project firefox-smoke --project chromium' })), 'F3', /no other project/));
+		assert.ok(has(withChar(charStep({ env: "          NOTESTEAD_FIREFOX: '0'\n          NOTESTEAD_E2E_OUT: test-results/e2e-firefox\n" })), 'F3', /NOTESTEAD_FIREFOX must be '1'/));
+		assert.ok(has(withChar(charStep({ env: "          NOTESTEAD_FIREFOX: '1'\n" })), 'F3', /NOTESTEAD_E2E_OUT must be/));
+		assert.ok(has(withChar(charStep({ env: "          NOTESTEAD_FIREFOX: '1'\n          NOTESTEAD_E2E_OUT: test-results/e2e\n" })), 'F3', /NOTESTEAD_E2E_OUT must be/));
+		assert.ok(has(withChar(charStep({ coe: false })), 'F3', /continue-on-error: true/));
+		assert.ok(has(withChar(charStep({ timeout: false })), 'F3', /timeout-minutes/));
+		assert.ok(has(withChar(charStep({ cond: `\${{ ${setup} }}` })), 'F3', /lacks the top-level && term for firefox/));
+		assert.ok(has(withChar(charStep({ cond: "${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.firefox.outcome == 'success' }}" })), 'F3', /podman/));
+		assert.ok(has(withChar(charStep({ cond: `\${{ ${setup} && steps.firefox.outcome == 'success' || always() }}` })), 'F3', /top-level && terms/));
+		assert.ok(has(wf(guard + chromium + firefox() + gated() + charStep({ id: 'other' }) + gate + report() + upload), 'F3', /found 0/));
 	});
 
-	it('M2-AC18-03-05 NEG: a Chromium step that also installs Firefox is flagged', () => {
-		const both = '      - id: browser\n        run: corepack yarn playwright install --with-deps chromium firefox\n';
-		assert.ok(firefoxFindings(jobsOf(wf(guard + both + firefox() + e2eStep()))).some(f => /Chromium only/.test(f)));
+	it('M2-AC18-03-05 F4 NEG: the characterisation step before a gated E2E step or after the upload gate is flagged', () => {
+		assert.ok(has(wf(guard + chromium + firefox() + charStep() + gated() + gate + report() + upload), 'F4', /after every gated E2E step/));
+		assert.ok(has(wf(guard + chromium + firefox() + gated() + gate + charStep() + report() + upload), 'F4', /before the upload gate/));
 	});
 
-	it('M2-AC18-03-06 NEG: an E2E step without NOTESTEAD_FIREFOX, with another value, or a 0 without a reason is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep('          OTHER: x\n')))).some(f => /must set NOTESTEAD_FIREFOX/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep("          NOTESTEAD_FIREFOX: 'yes'\n")))).some(f => /not '1' or '0'/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep("          NOTESTEAD_FIREFOX: '0'\n", "${{ !cancelled() && steps.browser.outcome == 'success' }}")))).some(f => /OFF_REASON/.test(f)));
-		const exprNoReason = "          NOTESTEAD_FIREFOX: ${{ matrix.x && '1' || '0' }}\n";
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep(exprNoReason)))).some(f => /OFF_REASON/.test(f)));
+	it('M2-AC18-03-06 F5 NEG: another test step with continue-on-error is flagged (the contract step, a second E2E step)', () => {
+		assert.ok(has(wf(guard + chromium + firefox() + contract().replace('        run:', '        continue-on-error: true\n        run:') + gated() + charStep() + gate + report() + upload), 'F5', /contract/));
+		assert.ok(has(wf(guard + chromium + firefox() + gated(gatedEnv).replace('        run:', '        continue-on-error: true\n        run:') + charStep() + gate + report() + upload), 'F5', /e2e/));
 	});
 
-	it('M2-AC18-03-07 NEG: NOTESTEAD_FIREFOX 1 without the Firefox outcome as a top-level && term (absent, under ||, another step) is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep(undefined, "${{ !cancelled() && steps.browser.outcome == 'success' }}")))).some(f => /does not require steps\.firefox\.outcome/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep(undefined, "${{ steps.firefox.outcome == 'success' || always() }}")))).some(f => /does not require steps\.firefox\.outcome/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep(undefined, "${{ steps.browser.outcome == 'success' }}")))).some(f => /does not require steps\.firefox\.outcome/.test(f)));
-		assert.ok(firefoxFindings(jobsOf(wf(`${guard}${chromium}${firefox()}      - id: e2e\n        env:\n          NOTESTEAD_FIREFOX: '1'\n        run: corepack yarn playwright test\n`))).some(f => /does not require steps\.firefox\.outcome/.test(f)));
+	it('M2-AC18-03-07 F6 NEG: a missing report step, a conditional one, one that blocks, one before the gate or after the upload, or one without the outcomes is flagged', () => {
+		const withReport = (r: string, tail = upload): string => wf(guard + chromium + firefox() + gated() + charStep() + gate + r + tail);
+		assert.ok(has(withReport(''), 'F6', /found 0/));
+		assert.ok(has(withReport(report({ cond: "${{ steps.gate.outcome == 'success' }}" })), 'F6', /must be always/));
+		assert.ok(has(withReport(report({ cond: '${{ always() && steps.gate.outcome == \'success\' }}' })), 'F6', /must be always/));
+		assert.ok(has(withReport(report({ coe: false })), 'F6', /continue-on-error: true/));
+		assert.ok(has(wf(guard + chromium + firefox() + gated() + charStep() + report() + gate + upload), 'F6', /after the upload gate/));
+		assert.ok(has(wf(guard + chromium + firefox() + gated() + charStep() + gate + upload + report()), 'F6', /before the upload step/));
+		assert.ok(has(withReport(report({ run: reportRun.replace('--install "${{ steps.firefox.outcome }}"', '') })), 'F6', /steps\.firefox\.outcome/));
+		assert.ok(has(withReport(report({ run: reportRun.replace('--runner "${{ matrix.runner }}"', '') })), 'F6', /matrix\.runner/));
+		assert.ok(has(withReport(report({ run: reportRun.replace(' >> "$GITHUB_STEP_SUMMARY"', '') })), 'F6', /GITHUB_STEP_SUMMARY/));
+		assert.ok(has(withReport(report({ run: reportRun.replace('test-results/e2e/firefox-characterisation.json', 'x.json') })), 'F6', /--out/));
 	});
 
-	it('M2-AC18-03-08 NEG: a contract step that depends on the Firefox step is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + contract(ffOk) + e2eStep()))).some(f => /contract layer does not depend on Firefox/.test(f)));
+	it('M2-AC18-03-08 F6 positive control: the outcomes may come through env: instead of the command line', () => {
+		const viaEnv = '      - id: ff-record\n        if: always()\n        continue-on-error: true\n        env:\n          INSTALL: ${{ steps.firefox.outcome }}\n          STEP: ${{ steps.firefox-characterisation.outcome }}\n          RUNNER: ${{ matrix.runner }}\n        run: node tests/harness/tools/firefox-characterisation.ts --runner "$RUNNER" --install "$INSTALL" --step "$STEP" --out test-results/e2e/firefox-characterisation.json >> "$GITHUB_STEP_SUMMARY"\n';
+		assert.deepEqual(findings(wf(guard + chromium + firefox() + contract() + gated() + charStep() + gate + viaEnv + upload)), []);
 	});
 
-	it('M2-AC18-03-09 NEG: a step that sets NOTESTEAD_CHROMIUM is flagged', () => {
-		assert.ok(firefoxFindings(jobsOf(wf(guard + chromium + firefox() + e2eStep("          NOTESTEAD_FIREFOX: '1'\n          NOTESTEAD_CHROMIUM: /usr/bin/chromium\n")))).some(f => /NOTESTEAD_CHROMIUM/.test(f)));
+	it('M2-AC18-03-09 F7 NEG: a contract step that depends on Firefox or sets NOTESTEAD_FIREFOX or NST_SELFTEST_OUT, and a step that sets NOTESTEAD_CHROMIUM, are flagged', () => {
+		const withContract = (c: string): string => wf(guard + chromium + firefox() + c + gated() + charStep() + gate + report() + upload);
+		assert.ok(has(withContract(contract(charIf)), 'F7', /does not depend on Firefox/));
+		assert.ok(has(withContract(contract(undefined, "          NOTESTEAD_FIREFOX: '0'\n")), 'F7', /NOTESTEAD_FIREFOX/));
+		assert.ok(has(withContract(contract(undefined, '          NST_SELFTEST_OUT: x\n')), 'F7', /NST_SELFTEST_OUT/));
+		assert.ok(has(wf(guard + chromium + firefox() + gated(`${gatedEnv}          NOTESTEAD_CHROMIUM: /usr/bin/chromium\n`) + charStep() + gate + report() + upload), 'F7', /NOTESTEAD_CHROMIUM/));
 	});
 });
 
 describe('M2-AC18-03 .github/workflows/e2e.yml', () => {
-	it('M2-AC18-03-10 the test job installs Playwright\'s Firefox in its own step and the E2E step runs the Firefox smoke only after it succeeded (D6)', () => {
+	it('M2-AC18-03-10 the test job has the Firefox install step, a gated Chromium-only E2E step, the non-gating characterisation step and its report step (D6\')', () => {
 		const jobs = jobsOf(e2e());
 		assert.ok(jobs.some(j => j.steps.some(s => /\bplaywright\s+test\b/.test(s.run ?? ''))), 'e2e.yml has an E2E-layer step');
 		assert.deepEqual(firefoxFindings(jobs), []);

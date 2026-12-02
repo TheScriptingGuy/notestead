@@ -11,6 +11,8 @@ export interface GateStep {
 	run?: string;
 	if?: string;
 	continueOnError: boolean;
+	// `timeout-minutes` as written (M2-S7 F3)
+	timeoutMinutes?: string;
 	// the step's own `env:` map (M2-S7: the Firefox gate reads NOTESTEAD_FIREFOX and its reason)
 	env: Record<string, string>;
 }
@@ -36,6 +38,7 @@ export const jobsOf = (yamlText: string): GateJob[] => {
 			run: str(s.run),
 			if: str(s.if),
 			continueOnError: s['continue-on-error'] === true || s['continue-on-error'] === 'true',
+			timeoutMinutes: str(s['timeout-minutes']),
 			env: isDict(s.env) ? Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, str(v) ?? ''])) : {},
 		})),
 	}));
