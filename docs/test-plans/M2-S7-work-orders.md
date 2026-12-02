@@ -238,6 +238,14 @@ Append `## Results, part 3 (Firefox characterisation layout)` to the plan: RED a
 - Do not add `NOTESTEAD_NETWORK_TESTS` to the characterisation step (the Firefox specs have no `@network` test; the default leaves them unfiltered either way).
 - The full acceptance set to run before the commit: `'tests/acceptance/m2-s7/*.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-e2e-browser-gate/*.test.mts' 'tests/acceptance/dns-2/*.test.mts'`: 115 of 115 expected.
 
+### CC-3 (ci-cd) after the ci run 46949411205 (RU-15, RU-16)
+- **Change:** in `e2e.yml` job `test`, the step `firefox-characterisation` gets `NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}` (the same expression as the gated E2E step). The CC-2 amendment "do not add `NOTESTEAD_NETWORK_TESTS`" is **withdrawn** (my error). Nothing else changes.
+- **Before the commit (RU-16):** `corepack yarn test:acceptance` passes in full on the Pi (320 of 320 expected, NT-03 included), plus `corepack yarn lint` and `actionlint`. Keep the log under `test-results/verify/m2-s7/cc3/`.
+- Commit `ci(e2e): the Firefox characterisation step reads the network flag (M2-S4 NT-03)` with `Agent: ci-cd-specialist`. Never push.
+
+### Before any later proof push (RU-16)
+The orchestrator pushes only after a full `corepack yarn test:acceptance`, `corepack yarn lint` and `corepack yarn jest tests/unit/harness tests/integration/harness` passed on the Pi at that head, each with its log path in the dispatch report.
+
 ## Proof push: what it must show (per runner, `ubuntu-26.04` and `ubuntu-26.04-arm`, the same head SHA)
 Recorded by QA with the run URL, head SHA and runner image (strategy §7); evidence under `test-results/ci/<run-id>/` and `~/joplin-web-app-work/ci-evidence/<run-id>/`.
 1. **Job conclusion `success`** with the characterisation step's outcome `failure` (or `success`) and conclusion `success`: the Firefox result does not decide the job. The gated E2E step's outcome is `success`.
