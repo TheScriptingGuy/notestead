@@ -5,7 +5,7 @@
 //      every service `healthy` (M1-AC18), or the run aborts naming the service;
 //   3. the stack's state goes to the workers in NOTESTEAD_E2E_STACK;
 // Before any of that, the run's browser set (docs/test-plans/M2-S7.md D5): the Chromium choice and the Firefox gate are printed once and
-// written to test-results/e2e/browsers.json; a Firefox that is required and missing, or an unset gate in CI, fails the run. The harness
+// written to browsers.json in the run's results directory (test-results/e2e, or NOTESTEAD_E2E_OUT: tests/e2e/support/e2eOut.ts); a Firefox that is required and missing, or an unset gate in CI, fails the run. The harness
 // self-tests (NST_SELFTEST_OUT, Chromium only, run by the contract layer) skip the Firefox gate: it is the E2E run's.
 //   4. the run's secret registry (NOTESTEAD_SECRETS_FILE, tests/support/secrets.ts) holds the default account's
 //      passwords and its Data API token; the workers append every per-test secret (M1-S6a C1). The redacting reporter
@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { firefox } from '@playwright/test';
 import { chooseChromium } from './chromium.ts';
+import { e2ePaths } from './e2eOut.ts';
 import { browserGate } from './projects.ts';
 import { accountSecrets, downStack, newStack, registerToken, upCore, upDefault } from '../../stack/stack.ts';
 import type { StackState } from '../../stack/stack.ts';
@@ -42,7 +43,7 @@ const firefoxVersion = (): string => {
 };
 
 const globalSetup = async (): Promise<() => Promise<void>> => {
-	const resultsRoot = process.env.NST_SELFTEST_OUT ?? join(findRepoRoot(), 'test-results', 'e2e');
+	const resultsRoot = process.env.NST_SELFTEST_OUT ?? join(findRepoRoot(), e2ePaths(process.env).root);
 	let state: StackState | undefined;
 	// Which Chromium this run uses, once (RU-D19): a run on a fallback revision must say so in its record.
 	const chromium = chooseChromium();
@@ -54,7 +55,7 @@ const globalSetup = async (): Promise<() => Promise<void>> => {
 		mkdirSync(resultsRoot, { recursive: true });
 		writeFileSync(join(resultsRoot, 'browsers.json'), `${JSON.stringify({
 			chromium: { note: chromium.note, expectedRevision: chromium.expectedRevision ?? null },
-			firefox: { enabled: gate.firefox, line, reason: gate.reason ?? null, failure: gate.failure ?? null },
+			firefox: { enabled: gate.firefox, version: gate.firefox ? firefoxVersion() : null, line, reason: gate.reason ?? null, failure: gate.failure ?? null },
 		}, null, 2)}\n`);
 		if (gate.failure) throw new Error(`Notestead test harness: aborting before any test runs.\n${gate.failure}`);
 	}

@@ -21,6 +21,7 @@
 //   and the browser process's locale environment (en-GB, whatever the host's locale is).
 import { defineConfig, devices } from '@playwright/test';
 import { browserLocaleEnv, chooseChromium } from './tests/e2e/support/chromium.ts';
+import { e2ePaths } from './tests/e2e/support/e2eOut.ts';
 import { e2eProjects } from './tests/e2e/support/projects.ts';
 import { actionTimeoutMs, ciGlobalTimeoutMs, navigationTimeoutMs } from './tests/e2e/support/timeouts.ts';
 
@@ -32,11 +33,13 @@ const excludedTags = (env: NodeJS.ProcessEnv): RegExp | undefined => {
 	return tags.length > 0 ? new RegExp(tags.join('|')) : undefined;
 };
 const chromium = chooseChromium();
+// NOTESTEAD_E2E_OUT moves the run's results (the Firefox characterisation, M2-S7 D10); unset keeps every path.
+const paths = e2ePaths(process.env);
 
 export default defineConfig({
 	testDir: 'tests/e2e',
 	testMatch: '**/*.spec.ts',
-	outputDir: 'test-results/e2e/output',
+	outputDir: paths.outputDir,
 	forbidOnly: true,
 	grepInvert: excludedTags(process.env),
 	workers: ci ? undefined : 1,
@@ -49,10 +52,10 @@ export default defineConfig({
 	globalSetup: './tests/e2e/support/globalSetup.ts',
 	reporter: [
 		['./tests/e2e/support/redactingReporter.ts'],
-		['./tests/e2e/support/notRunReporter.ts'],
+		['./tests/e2e/support/notRunReporter.ts', { outputFile: paths.notRun }],
 		['list'],
-		['html', { outputFolder: 'playwright-report', open: 'never' }],
-		['junit', { outputFile: 'test-results/e2e/junit.xml' }],
+		['html', { outputFolder: paths.htmlReport, open: 'never' }],
+		['junit', { outputFile: paths.junit }],
 	],
 	use: {
 		// Off on purpose: the `webApp` fixture records its context's trace itself and attaches it on failure, without

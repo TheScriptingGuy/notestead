@@ -18,7 +18,7 @@ export default class NotRunReporter implements Reporter {
 	private readonly listOnly: boolean;
 
 	public constructor(options: { outputFile?: string; _mode?: string } = {}) {
-		this.outputFile = resolve(options.outputFile ?? `${findRepoRoot()}/test-results/e2e/not-run.json`);
+		this.outputFile = resolve(findRepoRoot(), options.outputFile ?? 'test-results/e2e/not-run.json');
 		this.listOnly = options._mode === 'list';
 	}
 
