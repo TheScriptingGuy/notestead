@@ -1,7 +1,7 @@
 # ADR-0007: Test strategy and harness
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day, on 2026-10-16 for M1 as built, and on 2026-11-29 (A5, ADR-0012: container CI on Ubuntu 26.04) (see Amendments). Proposed in Phase A (2026-10-03). The QA specialist owns and expands it in `docs/testing/strategy.md` once the plan is approved.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day, on 2026-10-16 for M1 as built, on 2026-11-29 (A5, ADR-0012: container CI on Ubuntu 26.04), and on 2026-12-01 (A6: Firefox is a non-gating characterisation) (see Amendments). Proposed in Phase A (2026-10-03). The QA specialist owns and expands it in `docs/testing/strategy.md` once the plan is approved.
 
 ## Context
 - **Upstream has no tests for the web build and no CI job builds it** (findings §1). Our suite is therefore the only gate between an upstream bump and the user's notes.
@@ -144,7 +144,7 @@ This amendment replaces the runner names in §Where things run and the Playwrigh
 - **Detection:** the DNS-2 AC1 evidence step and the `dns-watch` probe stay in every run. A run whose AC1 block does not show podman 5.x and aardvark-dns ≥ 1.14 on both runners does not count as DNS-2 AC4 evidence.
 - **Upgrade impact:** the runner label floats weekly. A podman change on the image shows up in the AC1 block, and any return of the stalls shows up in the probe's episodes and in the scan.
 
-## Amendment A6 (2026-12-01, M2-S7 / M2-AC18: Firefox; architect's ruling, PROPOSED where it changes M2-AC18, waits for the user, O9)
+## Amendment A6 (2026-12-01, M2-S7 / M2-AC18: Firefox; **Accepted** by the user on 2026-12-01, O9)
 **Finding** (M2-S7 "Results, part 2", commit `f4d161f`; logs `test-results/verify/m2-s7/wo7/`). The Pi ran Playwright 1.61.1 with its Firefox 151.0 (`firefox-1532`). M2-AC18-01 and -02 fail because the app never reaches the sync wizard within 180 s. The console shows:
 - `OPFS syncer: xClose() async error`;
 - `sqlite3_step() rc=-1` on `INSERT folders` and `INSERT logs`;
@@ -164,8 +164,8 @@ The worker's `respondWith() … non-Response value 'undefined'` is a separate, s
    - **The specs are unchanged.** They assert a working app: no weakened assertion, and no inverted "expect it to fail" test. A failure is visible every run and blocks nothing. A pass is flagged in the summary as **"Firefox passes: review L11 and M2-AC18"**, for the planner.
    - The Firefox install step keeps no `continue-on-error`. If Firefox can't even be installed, that is a CI defect, and the characterisation step reports `not-run` with the reason.
    - **The first push with this is the x64 evidence run.** It needs the user's approval as every branch push does. It may be pushed before O9 is answered, because it changes nothing on `main`.
-3. **M2-AC18 (answer to (b); PROPOSED, the rewording in `docs/backlog/M2.md`):** the Firefox smoke is a **non-gating characterisation** on both runners in every e2e run, and its result is recorded per run.
-   - Firefox is listed in **L11** as not working in our tests (Proposed text in ARCHITECTURE §9).
+3. **M2-AC18 (answer to (b); the rewording in `docs/backlog/M2.md`, accepted 2026-12-01):** the Firefox smoke is a **non-gating characterisation** on both runners in every e2e run, and its result is recorded per run.
+   - Firefox is listed in **L11** as not working in our tests (ARCHITECTURE §9).
    - The stock-Firefox check joins the Safari manual checklist (M2-AC18-06).
    - The upstream issue is **U24**, a draft the user files once stock Firefox reproduces the failure.
    - **Promotion back to gating** is a later planner decision, after the characterisation passes in 3 consecutive e2e runs on both runners.
@@ -181,4 +181,4 @@ The worker's `respondWith() … non-Response value 'undefined'` is a separate, s
   - the characterisation step has `continue-on-error: true`, and that is its only allowed `continue-on-error` among the test steps;
   - its outcome file is uploaded.
 - ci-cd implements it.
-- The merge of M2-S7 waits for O9.
+- The user accepted O9 on 2026-12-01, so the merge of M2-S7 no longer waits on it.
