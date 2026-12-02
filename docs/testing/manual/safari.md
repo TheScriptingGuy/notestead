@@ -53,6 +53,19 @@ If `crossOriginIsolated` is `false` after step 8, or the app shows a blank page 
 Notes column and report it. Isolation, the OPFS-backed database and sync are what the app needs; only external images without CORP are
 expected to be missing (limitation L24, `docs/architecture/ARCHITECTURE.md` section 9).
 
+## Stock Firefox (U24)
+
+Playwright's Firefox build fails to run the app (OPFS SQLite writes fail, `rc -1`; `docs/test-plans/M2-S7.md`, ADR-0007 A6). Whether a **released** Firefox does is not known, and
+the CI characterisation cannot tell (it also uses Playwright's build). Do this once on a released Firefox, not Playwright's build, on any desktop, with the HTTPS origin and a test
+account as above:
+
+1. Note the Firefox **version** (Help, About Firefox) and the operating system.
+2. Load the app in a private window. Does the **sync wizard** show within a minute? (yes, no, or a blank or stuck page)
+3. Open the console (F12). Note the **first** line that starts with `sqlite3_step() rc=` if there is one, and any `Startup failure` line.
+4. If the wizard shows, configure the sync, unlock, and open a note as in the Steps above, and say whether each worked.
+
+Report the version, the sync-wizard outcome and the console line in the Results table's Notes column, with COEP set to the default.
+
 ## Results
 
 Add one row per run. Result is PASS when every expected result above held, FAIL otherwise (say which step in Notes).
