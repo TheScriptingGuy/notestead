@@ -230,6 +230,14 @@ Append `## Results, part 3 (Firefox characterisation layout)` to the plan: RED a
 - **Commands:** `node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/m2-s7/*.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-e2e-browser-gate/*.test.mts' 'tests/acceptance/dns-2/*.test.mts'`; `actionlint` as pinned.
 - **Rules:** `.github/**` only; do not edit `tests/**`; worklog `docs/worklog/M2-S7.md` (CI section). Commit `ci(e2e): Firefox as a non-gating characterisation step (ADR-0007 A6)` with `Agent: ci-cd-specialist`. Never push. **Stop** if a rule of M2-AC18-03 conflicts with another workflow test: write it under `## Disputes` in the plan.
 
+### CC-2 amendments after the planner's check (2026-12-02; RU-8 to RU-12)
+- **GO.** The QA side is in (`350f46a`…`235c247`); M2-AC18-03-10 is the one RED test and it waits for this order.
+- The tool's arguments are final: `--runner --install --step --junit --browsers --out` (the comment at the top of `tests/harness/tools/firefox-characterisation.ts`). F6 reads them from the step's `run` or `env`.
+- The characterisation step **must** set `NOTESTEAD_WEB_ARTIFACT` like the gated step: M1-S8-E02 treats a `--project` run as a full-run step (RU-10).
+- The upload gate stays **after** the characterisation step (F4 and M1-S8-E08 both check it, RU-9). The record step goes after the gate and **before the one `actions/upload-artifact` step** of the job (F6).
+- Do not add `NOTESTEAD_NETWORK_TESTS` to the characterisation step (the Firefox specs have no `@network` test; the default leaves them unfiltered either way).
+- The full acceptance set to run before the commit: `'tests/acceptance/m2-s7/*.test.mts' 'tests/acceptance/m1-s8/*.test.mts' 'tests/acceptance/ci-e2e-browser-gate/*.test.mts' 'tests/acceptance/dns-2/*.test.mts'`: 115 of 115 expected.
+
 ## Proof push: what it must show (per runner, `ubuntu-26.04` and `ubuntu-26.04-arm`, the same head SHA)
 Recorded by QA with the run URL, head SHA and runner image (strategy §7); evidence under `test-results/ci/<run-id>/` and `~/joplin-web-app-work/ci-evidence/<run-id>/`.
 1. **Job conclusion `success`** with the characterisation step's outcome `failure` (or `success`) and conclusion `success`: the Firefox result does not decide the job. The gated E2E step's outcome is `success`.
