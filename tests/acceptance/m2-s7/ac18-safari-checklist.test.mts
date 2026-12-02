@@ -55,6 +55,14 @@ export const checklistProblems = (md: string): string[] => {
 		if (!/Cross-Origin-Resource-Policy|\bCORP\b/.test(expected)) problems.push('Expected results do not cover CORP');
 		if (!/crossOriginIsolated/.test(expected)) problems.push('Expected results do not cover crossOriginIsolated');
 	}
+	// D13 (docs/test-plans/M2-S7.md, ADR-0007 A6.3): the stock-Firefox check (U24), by hand on a released Firefox, not Playwright's build.
+	const firefox = bodyOf(md, /^Stock Firefox \(U24\)$/i);
+	if (firefox === undefined) problems.push('no "Stock Firefox (U24)" heading');
+	else {
+		if (!/\bversion\b/i.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the Firefox version');
+		if (!/sync wizard/i.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the sync-wizard outcome');
+		if (!/sqlite3_step\(\) rc=/.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the console\'s first `sqlite3_step() rc=` line');
+	}
 	const results = bodyOf(md, /^Results$/i);
 	if (results === undefined) problems.push('no "Results" heading');
 	else {
@@ -78,6 +86,8 @@ const good = [
 	'6. Open the note with an external image with CORP.',
 	'## Expected results',
 	'Safari has no credentialless: crossOriginIsolated is true after the app degrades to require-corp. Images need Cross-Origin-Resource-Policy.',
+	'## Stock Firefox (U24)',
+	'On a released Firefox, not Playwright\'s build: note the version, whether the sync wizard shows, and the first `sqlite3_step() rc=` line of the console if any.',
 	'## Results',
 	'| Date | Safari | OS | COEP | Result |',
 	'|---|---|---|---|---|',
@@ -101,6 +111,15 @@ describe('M2-AC18-05 the checker on inline samples', () => {
 		assert.ok(checklistProblems(good.replace('An HTTPS origin.', 'An origin.')).some(p => /HTTPS/.test(p)));
 		assert.ok(checklistProblems(good.replace('| COEP |', '| Mode |')).some(p => /"COEP" column/.test(p)));
 		assert.ok(checklistProblems(good.replace('Safari has no credentialless', 'Safari')).some(p => /credentialless/.test(p)));
+	});
+});
+
+describe('M2-AC18-05 the stock-Firefox section on inline samples', () => {
+	it('M2-AC18-05-04 NEG: a checklist without the Stock Firefox (U24) section, or one that misses the version, the sync wizard or the console line, is flagged', () => {
+		assert.ok(checklistProblems(good.replace('## Stock Firefox (U24)', '## Firefox')).some(p => /Stock Firefox \(U24\)" heading/.test(p)));
+		assert.ok(checklistProblems(good.replace('note the version, ', 'note ')).some(p => /Firefox version/.test(p)));
+		assert.ok(checklistProblems(good.replace('whether the sync wizard shows, ', '')).some(p => /sync-wizard/.test(p)));
+		assert.ok(checklistProblems(good.replace('the first `sqlite3_step() rc=` line', 'the console')).some(p => /sqlite3_step/.test(p)));
 	});
 });
 
