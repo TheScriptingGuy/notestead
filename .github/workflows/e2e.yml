@@ -337,6 +337,7 @@ jobs:
         timeout-minutes: 25
         env:
           NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
+          NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
           NOTESTEAD_FIREFOX: '1'
           NOTESTEAD_E2E_OUT: test-results/e2e-firefox
         run: corepack yarn playwright test --project firefox-smoke
