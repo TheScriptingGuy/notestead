@@ -19,6 +19,8 @@ export interface GateStep {
 
 export interface GateJob {
 	id: string;
+	// the job's own `timeout-minutes` as written (M2-S7 F8)
+	timeoutMinutes?: string;
 	steps: GateStep[];
 }
 
@@ -30,6 +32,7 @@ export const jobsOf = (yamlText: string): GateJob[] => {
 	const doc = parse(yamlText) as Dict;
 	return Object.entries(isDict(doc.jobs) ? doc.jobs : {}).filter(([, j]) => isDict(j)).map(([id, j]) => ({
 		id,
+		timeoutMinutes: str((j as Dict)['timeout-minutes']),
 		steps: (Array.isArray((j as Dict).steps) ? (j as Dict).steps as unknown[] : []).filter(isDict).map((s, index) => ({
 			index,
 			id: str(s.id),

@@ -2,7 +2,7 @@
 // Firefox is a non-gating characterisation: the gated E2E steps run Chromium only, one `firefox-characterisation` step runs the Firefox
 // smoke into its own results directory with continue-on-error, and a report step writes the record. Pure functions over a parsed
 // workflow job, so the acceptance test can prove each rule on small inline workflows (positive and negative controls) before
-// applying it to the real file, the way browserGate.mts does for Chromium. Findings start with the rule's name (F1 to F7).
+// applying it to the real file, the way browserGate.mts does for Chromium. Findings start with the rule's name (F1 to F8).
 import { isBrowserInstall, neutralisesSources, topLevelConjuncts } from './browserGate.mts';
 import type { GateJob, GateStep } from './browserGate.mts';
 
@@ -102,8 +102,24 @@ export const firefoxFindings = (jobs: GateJob[]): string[] => jobs.flatMap(job =
 		if (upload && r.index > upload.index) out.push(`F6: ${where(job, r)}: must come before the upload step, so the record is in the artifact`);
 		if (!upload) out.push(`F6: ${job.id}: no upload-artifact step`);
 		for (const need of [`steps.${install.id}.outcome`, `steps.${characterisationId}.outcome`, 'matrix.runner']) if (!text.includes(need)) out.push(`F6: ${where(job, r)}: its command or env must carry ${need}`);
+		// RU-19: GitHub sets RUNNER_* and GITHUB_* itself and overrides a step's value of that name (the record said "GitHub Actions 1000001044").
+		const runnerArg = /--runner\s+("?)(\$\{\{\s*env\.(\w+)\s*\}\}|\$\{?(\w+)\}?)\1/.exec(r.run ?? '');
+		const source = runnerArg?.[3] ?? runnerArg?.[4];
+		if (source && /^(RUNNER_|GITHUB_)/.test(source)) out.push(`F6: ${where(job, r)}: --runner takes its value from ${source}, a name GitHub sets itself and overrides; pass the matrix label under another name (for example NOTESTEAD_RUNNER: \${{ matrix.runner }})`);
 		if (!/--out\s+test-results\/e2e\/firefox-characterisation\.json\b/.test(r.run ?? '')) out.push(`F6: ${where(job, r)}: must write --out test-results/e2e/firefox-characterisation.json`);
 		if (!/>>\s*"?\$GITHUB_STEP_SUMMARY"?/.test(r.run ?? '')) out.push(`F6: ${where(job, r)}: must append its Markdown to $GITHUB_STEP_SUMMARY`);
+	}
+
+	// F8 (RU-20): the job's timeout covers its test steps' ceilings plus 20 minutes for setup and the report steps; a job cut by its timeout
+	// skips the always() upload and loses the evidence.
+	const ceilingSteps = job.steps.filter(x => isContractStep(x) || isE2eStep(x));
+	const ceilings = ceilingSteps.map(x => ({ step: x, minutes: Number(x.timeoutMinutes) }));
+	for (const c of ceilings) if (!Number.isFinite(c.minutes) || c.minutes <= 0) out.push(`F8: ${where(job, c.step)}: needs a numeric timeout-minutes (found ${JSON.stringify(c.step.timeoutMinutes ?? null)})`);
+	const jobMinutes = Number(job.timeoutMinutes);
+	if (!Number.isFinite(jobMinutes) || jobMinutes <= 0) out.push(`F8: ${job.id}: needs a numeric job timeout-minutes (found ${JSON.stringify(job.timeoutMinutes ?? null)})`);
+	else if (ceilings.every(c => Number.isFinite(c.minutes) && c.minutes > 0)) {
+		const sum = ceilings.reduce((n, c) => n + c.minutes, 0);
+		if (jobMinutes < sum + 20) out.push(`F8: ${job.id}: timeout-minutes ${jobMinutes} is below the step ceilings ${ceilings.map(c => c.minutes).join(' + ')} = ${sum} plus 20 = ${sum + 20}`);
 	}
 
 	// F7: the contract step
