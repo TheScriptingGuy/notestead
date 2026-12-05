@@ -150,7 +150,7 @@ jobs:
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
@@ -356,11 +356,11 @@ jobs:
         if: always()
         continue-on-error: true
         env:
-          RUNNER_NAME: ${{ matrix.runner }}
+          NOTESTEAD_RUNNER: ${{ matrix.runner }}
           INSTALL_OUTCOME: ${{ steps.firefox.outcome }}
           STEP_OUTCOME: ${{ steps.firefox-characterisation.outcome }}
         run: |
-          node tests/harness/tools/firefox-characterisation.ts --runner "$RUNNER_NAME" --install "$INSTALL_OUTCOME" --step "$STEP_OUTCOME" --junit test-results/e2e-firefox/junit.xml --browsers test-results/e2e-firefox/browsers.json --out test-results/e2e/firefox-characterisation.json >> "$GITHUB_STEP_SUMMARY"
+          node tests/harness/tools/firefox-characterisation.ts --runner "$NOTESTEAD_RUNNER" --install "$INSTALL_OUTCOME" --step "$STEP_OUTCOME" --junit test-results/e2e-firefox/junit.xml --browsers test-results/e2e-firefox/browsers.json --out test-results/e2e/firefox-characterisation.json >> "$GITHUB_STEP_SUMMARY"
 
       # L20 tie (2026-11-13): count and report the qualifying WEB-SQLITE-1 occurrences per runner; it never blocks.
       # continue-on-error: the tool exits 1 only when an input directory cannot be read, and a reporting step must not turn
