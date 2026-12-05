@@ -258,6 +258,21 @@ Recorded by QA with the run URL, head SHA and runner image (strategy §7); evide
 
 The x64 Firefox result is new evidence for U24: QA records whether x64 fails the same way (`rc -1` on the first inserts) as the Pi and arm64. A difference between the runners goes to the architect.
 
+
+## WO-12 (QA executor) after the proof-run check (RU-17, RU-19, RU-20)
+Part A's rules apply. RED first, then GREEN only where the GREEN is QA's.
+1. **F6 runner source (RU-19), RED:** in `tests/acceptance/support/firefoxGate.mts`, F6 fails when `--runner` takes its value from an env variable named `RUNNER_*` or `GITHUB_*` (resolve `"$NAME"` in the `run` against the step's `env`); inline samples: today's record step (`RUNNER_NAME`) fails, `NOTESTEAD_RUNNER: ${{ matrix.runner }}` passes, `--runner "${{ matrix.runner }}"` passes. RED reason on `e2e.yml`: `RUNNER_NAME`.
+2. **F8 job timeout (RU-20), RED:** the `test` job's `timeout-minutes` ≥ sum of its contract, gated E2E and characterisation steps' `timeout-minutes` + 20, and each of those steps has one (parse the job's own `timeout-minutes` in `jobsOf`; keep existing results unchanged). Inline samples both ways. RED reason on `e2e.yml`: 150 < 180.
+3. **Checklist (RU-17), docs:** `docs/testing/manual/safari.md`'s `Stock Firefox (U24)` section asks for the check on the Pi (Linux arm64, the distribution's Firefox) **and** on an x64 machine, each with its own results row; extend M2-AC18-05 to require both rows (RED, then the doc).
+4. Run `corepack yarn test:acceptance` in full (RU-16): expected all pass except the two new RED cases on `e2e.yml` (F6 runner source, F8), which wait for CC-4. Lint clean.
+
+Commits: `test(acceptance): M2-AC18-03 F6 runner source and F8 job timeout (RED)`; `test(acceptance): M2-AC18-05 stock Firefox on arm64 and x64 (RED)`; `docs(testing): stock Firefox check on arm64 and x64`. Append `## Results, part 5` (logs, counts). Stop and report.
+
+## CC-4 (ci-cd) after WO-12 (RU-19, RU-20)
+- **Changes in `e2e.yml` job `test`:** (1) the record step passes the runner label as `NOTESTEAD_RUNNER: ${{ matrix.runner }}` (`--runner "$NOTESTEAD_RUNNER"`), never `RUNNER_NAME`; (2) the job's `timeout-minutes` is at least the sum of the contract, gated E2E and characterisation steps' ceilings + 20 (today 180). No step ceiling is lowered.
+- **Before the commit (RU-16):** `corepack yarn test:acceptance` 100 % green on the Pi (the two WO-12 RED cases turn green), `corepack yarn lint`, `actionlint`.
+- Commit `ci(e2e): runner label in the Firefox record; job timeout covers the step ceilings` with `Agent: ci-cd-specialist`; worklog CI section. Never push. **No new proof push**: the first `main` e2e run after the merge is the evidence (RU-19).
+
 ---
 
 # Part D: QA verify (after rows 8 to 11)

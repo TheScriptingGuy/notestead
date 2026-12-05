@@ -1031,3 +1031,18 @@ The `e2e` run used the kept images `notestead-web:stack-test`, `notestead-dns-wa
 - `buildReport` classifies a stack by the probe-log name (`StackInput.probeFile`, set by the tool): `_dns-watch_1.log` or no name is `compose`, `nst-*-dnswatch-*.log` is `contract-probe`. The runner's `stacks`, `n`, `m`, `c`, verdict, `precondition` and `h2` come from compose stacks only; the probes are under `controls` as `{stack, kind, episodes}`.
 - **The tool over the Pi tree** (`green/timeline-pi-wo9.log`, `dns-timeline-pi-wo9.json`): runner `local` has `n = 0`, `m = 0`, `c = 0.091`, verdict `not-established` (`n-below-3`), 6 compose stacks, and 12 controls (`dns2-c1` 0 episodes, `dns2-c2` 8 planted episodes). The earlier misleading `n = 4, refuted` is gone.
 - RU-D5 reporting fields are already in the report (`resolvOrderMatchesWeb` and `webFirstNameserver` per Caddy line, from `3cd9f35`); WO-9 names no further field.
+
+## AC4 verdict and DNS-2 sign-off (QA planner, 2026-12-05)
+**AC4: PASS.** `dns2-gate --mode ac4` is **GO on both runners** in the merge run and the next two e2e runs on `main`, all on `ubuntu-26.04`/`-arm` with podman 5.7.0 and aardvark-dns 1.16.0-3 (qualified):
+
+| Gate | Run | x64 samples / episodes / lookup lines / failed tests | arm64 | Evidence |
+|---|---|---|---|---|
+| M1 (merge) | 46543383254 | 15 660 / 0 / 0 / 0 | 14 120 / 0 / 0 / 0 | `~/joplin-web-app-work/ci-evidence/46543383254/gate-ac4.json` |
+| M2 | 46747074555 | 15 585 / 0 / 0 / 0 | 14 215 / 0 / 0 / 0 | `…/46747074555/gate-ac4.json` |
+| M3 | 47020085200 | 12 720 / 0 / 0 / 0 | 14 915 / 0 / 0 / 0 (one flaky test listed, M2-AC15-01, not DNS) | `…/47020085200/gate-ac4.json` |
+
+The run list and its consecutiveness on `main` are the orchestrator's; the M2-S7 branch proof run 47067901271 (also GO) does not count.
+
+**The lead's minor finding ("the gate must show web logs were read"), checked by hand** on all six runner artifacts: each holds 17 or 18 web container logs of the E2E stack under `test-results/e2e/` (about 6 500 lines per runner in all web logs), with **0** `lookup server` lines and **0** `dial tcp` lines. The `lookup server` lines that do exist in each artifact are all under `test-results/contract/` and come from the tests that break name resolution on purpose (DNS-1 `proxy-dns` c1neg, c2neg, c3d; DNS-2 `silence` c5b to c5d; the M1-AC20 fails-on-purpose self-test): the NEGs, outside AC4's scope. The tool fix (the gate itself requiring a non-zero count of read web logs) stays a follow-up in STATUS.
+
+**DNS-2 sign-off: SIGNED OFF** (AC1, AC2, AC5 PASS earlier; AC3 the user-approved ADR-0012; AC4 PASS above). Any later `lookup server` line in an E2E web log on `main` reopens it, per U2.
