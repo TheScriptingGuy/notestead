@@ -2,7 +2,7 @@
 // the page and the container's access log it says `committed`, `race` (limitation L22: all four parts of the signature) or `unknown`.
 // Synthetic timelines, so the strictness of the race matcher does not depend on the browser's luck.
 import { describe, expect, test } from '@jest/globals';
-import { classifySelfReload, judgeUserReload } from '../../e2e/support/swTimeline.ts';
+import { classifyLateSelfReload, classifySelfReload, judgeUserReload, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
 import type { SwEvent } from '../../e2e/support/swTimeline.ts';
 
 const line = 10_000;
@@ -128,5 +128,56 @@ describe('self-reload classifier', () => {
 	test('swu-17 (M) without the 200 for the worker script, or with a reload request, is unknown', () => {
 		expect(classifySelfReload([wv(lt.t + 5, '0', 'activated')], [swGet(lt.t + 8, 304)], undefined, 60_000, lt).outcome).toBe('unknown');
 		expect(classifySelfReload([wv(lt.t + 5, '0', 'activated'), requested(lt.t + 100)], [swGet(lt.t + 8, 200)], undefined, 60_000, lt).outcome).toBe('unknown');
+	});
+
+	// FLAKE-1 F-b (docs/test-plans/FLAKE-1.md, FL1-U01): upstream's page script can fire `updatefound` seconds after the load, after the test's
+	// classification of the early self-reload (CI arm64 run 47067901271: load at 0, the app synced by +4.2 s, the updated-worker line at +4.7 s,
+	// then nothing: L22's stuck tab). `classifyLateSelfReload` judges the lines that come after the classification time.
+	describe('late self-reload classifier', () => {
+		const t0 = Date.parse('2026-12-03T09:16:10.000Z');
+		const classifiedAt = t0 + 1_000;
+		const consoleLine = (t: number, text = updatedWorkerLine): string => `${new Date(t).toISOString()} [log] ${text}`;
+		const lateLine = t0 + 4_700;
+		const lateRequest = (t: number): SwEvent => ({ t, kind: 'frameRequestedNavigation', reason: 'reload', path: '/' });
+		const early = [consoleLine(t0 + 300), consoleLine(t0 + 4_200, 'Synchronizer: Operations completed')];
+		const stuck = [wv(t0 - 3_000, '0', 'activated'), wv(lateLine - 30, '1', 'installing'), lateRequest(lateLine + 5), started(lateLine + 10), wv(lateLine + 60, '0', 'redundant', 'stopped'), wv(lateLine + 65, '1', 'activating'), wv(lateLine + 900, '1', 'activated')];
+
+		test('fl1-u01-1 the F-b timeline (a late line, a reload requested, nothing committed and no GET /) is late-race', () => {
+			const r = classifyLateSelfReload(stuck, [get(t0 + 5), get(t0 + 40, '/serviceWorker.bundle.js', 200)], [...early, consoleLine(lateLine)], classifiedAt, 60_000);
+			expect(r.outcome).toBe('late-race');
+			expect(r.parts.join(' ')).toMatch(/1 updated-worker line/);
+		});
+
+		test('fl1-u01-2 the same with a committed main-frame navigation and a GET / after the line is late-committed', () => {
+			const r = classifyLateSelfReload([...stuck, navigated(lateLine + 150)], [get(t0 + 5), get(lateLine + 60)], [...early, consoleLine(lateLine)], classifiedAt, 60_000);
+			expect(r.outcome).toBe('late-committed');
+		});
+
+		test('fl1-u01-3 no updated-worker line after the classification is none (an early line before it does not count)', () => {
+			expect(classifyLateSelfReload(stuck, [], early, classifiedAt, 60_000).outcome).toBe('none');
+			expect(classifyLateSelfReload([], [], [consoleLine(t0 + 500), ...early], classifiedAt, 60_000).outcome).toBe('none');
+			expect(classifyLateSelfReload([], [], [], classifiedAt, 60_000).outcome).toBe('none');
+		});
+
+		test('fl1-u01-4 two updated-worker lines after the classification are late-twice, the outcome the test fails on', () => {
+			const r = classifyLateSelfReload(stuck, [], [...early, consoleLine(lateLine), consoleLine(lateLine + 9_000)], classifiedAt, 60_000);
+			expect(r.outcome).toBe('late-twice');
+			expect(r.parts.join(' ')).toMatch(/2 updated-worker lines/);
+		});
+
+		test('fl1-u01-5 NEG: a navigation without a GET /, or a GET / without a navigation, is neither committed nor a race', () => {
+			expect(classifyLateSelfReload([...stuck, navigated(lateLine + 150)], [], [consoleLine(lateLine)], classifiedAt, 60_000).outcome).toBe('late-unknown');
+			expect(classifyLateSelfReload(stuck, [get(lateLine + 60)], [consoleLine(lateLine)], classifiedAt, 60_000).outcome).toBe('late-unknown');
+		});
+
+		test('fl1-u01-6 NEG: a navigation of about:blank, or one before the line, is no commit', () => {
+			expect(classifyLateSelfReload([...stuck, navigated(lateLine + 150, 'blank')], [], [consoleLine(lateLine)], classifiedAt, 60_000).outcome).toBe('late-race');
+			expect(classifyLateSelfReload([...stuck, navigated(t0 + 100)], [get(t0 + 90)], [consoleLine(lateLine)], classifiedAt, 60_000).outcome).toBe('late-race');
+		});
+
+		test('fl1-u01-7 only lines that end in the updated-worker text count: the not-controlling reload line and other messages do not', () => {
+			const plain = 'Reloading page to make use of COOP/COEP Service Worker.';
+			expect(classifyLateSelfReload(stuck, [], [...early, consoleLine(lateLine, plain)], classifiedAt, 60_000).outcome).toBe('none');
+		});
 	});
 });
