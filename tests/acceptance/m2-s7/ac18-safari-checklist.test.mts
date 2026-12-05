@@ -61,6 +61,12 @@ export const checklistProblems = (md: string): string[] => {
 	else {
 		if (!/\bversion\b/i.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the Firefox version');
 		if (!/sync wizard/i.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the sync-wizard outcome');
+		// RU-17: both architectures, because Playwright's Firefox passed on x64 CI and failed on arm64 (CI and the Pi); each has its own results row.
+		if (!/\bPi\b/.test(firefox) || !/\barm64\b/.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the check on the Pi (Linux arm64, the distribution\'s Firefox)');
+		if (!/\bx64\b/.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the check on an x64 machine');
+		const rows = firefox.split('\n').filter(l => /^\|/.test(l));
+		if (!rows.some(l => /\barm64\b/.test(l))) problems.push('Stock Firefox (U24) has no results row for arm64 (the Pi)');
+		if (!rows.some(l => /\bx64\b/.test(l))) problems.push('Stock Firefox (U24) has no results row for x64');
 		if (!/sqlite3_step\(\) rc=/.test(firefox)) problems.push('Stock Firefox (U24) does not ask for the console\'s first `sqlite3_step() rc=` line');
 	}
 	const results = bodyOf(md, /^Results$/i);
@@ -88,6 +94,11 @@ const good = [
 	'Safari has no credentialless: crossOriginIsolated is true after the app degrades to require-corp. Images need Cross-Origin-Resource-Policy.',
 	'## Stock Firefox (U24)',
 	'On a released Firefox, not Playwright\'s build: note the version, whether the sync wizard shows, and the first `sqlite3_step() rc=` line of the console if any.',
+	'Run it on the Pi (Linux arm64, the distribution\'s Firefox) and on an x64 machine.',
+	'| Machine | Release | Wizard | Console |',
+	'|---|---|---|---|',
+	'| arm64 (the Pi) | | | |',
+	'| x64 | | | |',
 	'## Results',
 	'| Date | Safari | OS | COEP | Result |',
 	'|---|---|---|---|---|',
@@ -120,6 +131,13 @@ describe('M2-AC18-05 the stock-Firefox section on inline samples', () => {
 		assert.ok(checklistProblems(good.replace('note the version, ', 'note ')).some(p => /Firefox version/.test(p)));
 		assert.ok(checklistProblems(good.replace('whether the sync wizard shows, ', '')).some(p => /sync-wizard/.test(p)));
 		assert.ok(checklistProblems(good.replace('the first `sqlite3_step() rc=` line', 'the console')).some(p => /sqlite3_step/.test(p)));
+	});
+
+	it('M2-AC18-05-05 NEG (RU-17): a stock-Firefox section that asks for one architecture only, or has no results row for arm64 or for x64, is flagged', () => {
+		assert.ok(checklistProblems(good.replace('Run it on the Pi (Linux arm64, the distribution\'s Firefox) and on an x64 machine.', 'Run it on an x64 machine.').replace('| arm64 (the Pi) | | | |\n', '')).some(p => /does not ask for the check on the Pi/.test(p)));
+		assert.ok(checklistProblems(good.replace(' and on an x64 machine', '').replace('| x64 | | | |', '')).some(p => /ask for the check on an x64 machine/.test(p)));
+		assert.ok(checklistProblems(good.replace('| arm64 (the Pi) | | | |', '| (the Pi) | | | |')).some(p => /no results row for arm64/.test(p)));
+		assert.ok(checklistProblems(good.replace('| x64 | | | |', '| other | | | |')).some(p => /no results row for x64/.test(p)));
 	});
 });
 
