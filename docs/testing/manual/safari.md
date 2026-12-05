@@ -55,16 +55,22 @@ expected to be missing (limitation L24, `docs/architecture/ARCHITECTURE.md` sect
 
 ## Stock Firefox (U24)
 
-Playwright's Firefox build fails to run the app (OPFS SQLite writes fail, `rc -1`; `docs/test-plans/M2-S7.md`, ADR-0007 A6). Whether a **released** Firefox does is not known, and
-the CI characterisation cannot tell (it also uses Playwright's build). Do this once on a released Firefox, not Playwright's build, on any desktop, with the HTTPS origin and a test
-account as above:
+Playwright's Firefox build (151.0) fails to run the app on arm64 (OPFS SQLite writes fail, `rc -1`: the Pi and the arm64 CI runner) and passes on the x64 CI runner
+(`docs/test-plans/M2-S7.md`, ADR-0007 A6, results part 4). Whether a **released** Firefox does is not known, and the CI characterisation cannot tell (it also uses
+Playwright's build). So do this on a released Firefox, not Playwright's build, **twice**: on the **Pi** (Linux arm64, the distribution's Firefox) and on an **x64** machine
+(any desktop), with the HTTPS origin and a test account as above:
 
 1. Note the Firefox **version** (Help, About Firefox) and the operating system.
 2. Load the app in a private window. Does the **sync wizard** show within a minute? (yes, no, or a blank or stuck page)
 3. Open the console (F12). Note the **first** line that starts with `sqlite3_step() rc=` if there is one, and any `Startup failure` line.
 4. If the wizard shows, configure the sync, unlock, and open a note as in the Steps above, and say whether each worked.
 
-Report the version, the sync-wizard outcome and the console line in the Results table's Notes column, with COEP set to the default.
+Give each machine its own row (the architecture of the machine, not of the browser build), with COEP at the default:
+
+| Machine | Release | Wizard | Console |
+|---|---|---|---|
+| arm64 (the Pi) | | | |
+| x64 | | | |
 
 ## Results
 
