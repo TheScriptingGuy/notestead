@@ -108,6 +108,31 @@ export const classifySelfReload = (events: SwEvent[], accessEntries: LogEntry[],
 	return { outcome: 'unknown', parts: [...raceParts, reloads.length === 0 ? 'no reload requested' : `${reloads.length} reload requests`, lineNote] };
 };
 
+export type LateSelfReloadOutcome = 'none' | 'late-race' | 'late-committed' | 'late-twice' | 'late-unknown';
+
+// FLAKE-1 F-b (docs/test-plans/FLAKE-1.md, FL1-U01): upstream's page script can fire `updatefound` a few seconds after the load, after
+// `classifySelfReload` has judged the early self-reload (CI arm64, run 47067901271: the app synced by +4.2 s, the updated-worker line at +4.7 s,
+// then nothing: the L22 stuck tab). `lines` are the page's console lines (each starts with an ISO time, as `ctx.console` holds them); the
+// updated-worker lines after `classifiedAt` are the late ones. Strict, like the early classifier:
+//   none            no updated-worker line after `classifiedAt`
+//   late-twice      two or more (the test fails on it: the rule is at most one updated-worker reload line over the whole test)
+//   late-committed  one, then a main-frame navigation committed and a GET / reached the container, both within the window
+//   late-race       one, then no main-frame navigation committed and no GET / within the window (L22: the documented user reload applies)
+//   late-unknown    one, and only one of the two (a navigation without a GET /, or a GET / without a navigation)
+export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntry[], lines: string[], classifiedAt: number, windowMs = 60_000): { outcome: LateSelfReloadOutcome; parts: string[] } => {
+	const late = lines.filter(l => l.endsWith(updatedWorkerLine)).map(l => Date.parse(l.split(' ')[0])).filter(t => Number.isFinite(t) && t > classifiedAt).sort((a, b) => a - b);
+	if (late.length === 0) return { outcome: 'none', parts: ['no updated-worker line after the classification'] };
+	if (late.length > 1) return { outcome: 'late-twice', parts: [`${late.length} updated-worker lines after the classification (at most one is allowed over the whole test)`] };
+	const at = late[0];
+	const end = at + windowMs;
+	const navigations = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= at - slack && e.t <= end);
+	const rootRequests = accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= at - slack && e.ts <= end);
+	const parts = [`1 updated-worker line ${at - classifiedAt} ms after the classification`, `main-frame navigations committed within ${windowMs} ms: ${navigations.length}`, `GET / within ${windowMs} ms: ${rootRequests.length}`];
+	if (navigations.length > 0 && rootRequests.length > 0) return { outcome: 'late-committed', parts };
+	if (navigations.length === 0 && rootRequests.length === 0) return { outcome: 'late-race', parts };
+	return { outcome: 'late-unknown', parts };
+};
+
 // The worker version that was active (last `activated`) at time `t`, or '' when none was seen.
 export const activeVersionBefore = (events: SwEvent[], t: number): string => [...events].filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated' && e.t <= t).pop()?.versionId ?? '';
 
