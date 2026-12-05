@@ -623,7 +623,25 @@ export interface ExtraWebOptions {
 	ownHostAsServerHost?: boolean;
 	// the part of the container name after the project (default: the role)
 	namePart?: string;
+	// the COEP variable the container starts with (docs/test-plans/M2-S7.md H-COI-03); omitted = no variable, so the image's own default runs
+	coep?: 'credentialless' | 'require-corp';
 }
+
+// The argv of `podman run` for an extra web container (pure, so a unit test can read it: tests/unit/harness/extraWebArgs.test.ts).
+// `opts.port` is the host port on 127.0.0.1 (upExtraWeb picks a free one when the caller gave none).
+export const extraWebRunArgs = (state: StackState, opts: ExtraWebOptions & { port: number }): string[] => {
+	const host = `127.0.0.1:${opts.port}`;
+	const container = `${state.project}-${opts.namePart ?? opts.role}-${opts.label}`;
+	return ['run', '-d', '--name', container, '--network', state.frontNetwork,
+		'--label', `${testLabel}=stack`, '--label', `${runLabel}=${state.run}`, '--label', `${roleLabel}=${opts.role}`,
+		'--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m',
+		'-p', `${host}:8080`,
+		...(opts.mountDist ? ['-v', `${opts.mountDist}:/srv/www:ro`] : []),
+		'-e', 'JOPLIN_SERVER_URL=http://server:22300', '-e', `JOPLIN_SERVER_PUBLIC_URL=${publicUrl}`,
+		...(opts.ownHostAsServerHost ? ['-e', `JOPLIN_SERVER_HOST=${host}`] : []),
+		...(opts.coep ? ['-e', `COEP=${opts.coep}`] : []),
+		state.images.web];
+};
 
 // A further `web` container of the image under test (docs/test-plans/M2-S6.md D3), on the stack's `front` network, published on
 // 127.0.0.1:<port>, hardened like compose.yaml's `web`, labelled with the run and its role so the sweep removes it. Ready when
@@ -633,14 +651,7 @@ export const upExtraWeb = async (state: StackState, opts: ExtraWebOptions): Prom
 	const port = opts.port ?? await freePort();
 	const host = `127.0.0.1:${port}`;
 	const container = `${state.project}-${opts.namePart ?? opts.role}-${opts.label}`;
-	podmanSync(['run', '-d', '--name', container, '--network', state.frontNetwork,
-		'--label', `${testLabel}=stack`, '--label', `${runLabel}=${state.run}`, '--label', `${roleLabel}=${opts.role}`,
-		'--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m',
-		'-p', `${host}:8080`,
-		...(opts.mountDist ? ['-v', `${opts.mountDist}:/srv/www:ro`] : []),
-		'-e', 'JOPLIN_SERVER_URL=http://server:22300', '-e', `JOPLIN_SERVER_PUBLIC_URL=${publicUrl}`,
-		...(opts.ownHostAsServerHost ? ['-e', `JOPLIN_SERVER_HOST=${host}`] : []),
-		state.images.web]);
+	podmanSync(extraWebRunArgs(state, { ...opts, port }));
 	await waitFor(`${container} to serve the bundle`, async () => {
 		const res = await request({ port, path: '/' });
 		return res.status === 200 ? true : undefined;

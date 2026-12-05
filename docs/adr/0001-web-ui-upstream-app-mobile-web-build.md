@@ -69,3 +69,44 @@ The output is byte-size-identical to the official deployment for every static fi
   - M1-AC5–7 (build, overlay, verify)
   - M1-AC21 (walking skeleton)
   - M2 (full web E2E coverage)
+
+## Amendment (2026-12-01, M2-S7 Q1): which COEP actually applies once upstream's service worker controls the page
+**Status: Accepted** by the user on 2026-12-01 (O8, ARCHITECTURE §14.3), as the architect recommended. It does not change the architecture: no patch, and no new component. The rewording of M2-AC17 and the new limitation L24 that follow from it were accepted with it.
+
+**Finding** (M2-S7 F1, `docs/test-plans/M2-S7.md`; probe logs in `~/joplin-web-app-work/spikes/M2-S7/run1.log` and `run2.log`; Chromium r1228, bundle `v3.7.21`). The code that causes it, at the pin:
+- Upstream's worker starts with `let coepCredentialless = false` (`upstream:packages/app-mobile/web/serviceWorker.ts:41`).
+- It stamps every response it serves from that flag: `false` gives `require-corp` plus `CORP: cross-origin`, `true` gives `credentialless` (`:124-131`).
+- Only a controlled page sets the flag, by `postMessage` after its own load. It sends `true` unless it is degrading (`:233-243`).
+- The `coi` options object is a local constant (`:205-212`), so no overlay can change it.
+
+So the effective policy depends on the kind of load, not on our `COEP` setting:
+
+| Load | Effective COEP |
+|---|---|
+| **U**: first visit, before the worker controls the page | our `COEP` |
+| **B**: no service worker | our `COEP` |
+| **C**: served by a worker that has just started (the first controlled load, or after Chromium stopped the idle worker) | `require-corp` + `CORP: cross-origin`, in both modes |
+| **W**: served by a running worker that already got the page's message | `credentialless`, in both modes |
+
+Cross-origin isolation, OPFS and sync hold on every load. Only what happens to external images without CORP differs.
+
+**Ruling:**
+1. **Reuse upstream's worker as it is. No `patches/` entry.**
+   - The worker is the one upstream file every controlled load depends on.
+   - Upstream's behaviour is safe in both directions: the page is cross-origin isolated on every load, and `require-corp` on load C is the stricter policy.
+   - The only cost is cosmetic and recoverable. An external image without CORP may not show until a reload, and its link stays in the note.
+   - That does not meet "unavoidable", which the golden rules require before a patch.
+2. **What our `COEP` setting governs (ADR-0001 decision 4, clarified):** loads U and B, and the worker script's own response. Once the worker controls the page, upstream decides. The default stays `credentialless`. `require-corp` stays selectable, but it is enforced only until the worker takes over. `deploy/web/README.md` says so (M2-AC17-05).
+3. **M2-AC17 asserts the measured behaviour per load** (the rewording in `docs/backlog/M2.md`). Tests that fail by design, and tests that leave out loads C or W, are both ruled out.
+4. **The user-facing statement is a new limitation, L24,** not a change to L11. L11 is about browsers, and this applies to Chromium too. L11's Safari bullet stays true: Safari has no `credentialless`, so upstream degrades to `require-corp` there.
+5. **Upstream-first: U23** (ARCHITECTURE §10, with a draft in §10.1). The worker should know the page's policy from its first response. If upstream fixes it, M2-AC17's load C row changes, and the bump gate (M6-AC3) shows that as a failing M2-AC17 test to re-read. It is not a regression.
+
+**Alternatives:**
+- (b) Patch the worker. Rejected for the reasons in 1.
+- (c) Keep the AC wording with two assertions that cannot hold. Not allowed.
+- An overlay script that sets `coi`. Impossible, because `coi` is local.
+- Re-sending the page's message, or keeping the worker alive. That would mean changing upstream's page script (a patch), and Chromium stops idle workers anyway.
+
+**Upgrade impact:** a bump that changes `serviceWorker.ts` lines 41, 124-131 or 205-243 is re-checked by M2-AC17's per-load tests, which run on every bump.
+
+**Verification:** M2-AC17-01…05 (the M2-S7 test plan), and the probe evidence above.

@@ -260,7 +260,9 @@ describe('M1-AC22 e2e.yml (static)', () => {
 	it('M1-S8-E07 Playwright\'s own Chromium is installed (only Chromium, the pinned Playwright), and no NOTESTEAD_CHROMIUM override', () => {
 		const { jobs } = requireE2e();
 		for (const { job } of playwrightSteps(jobs)) {
-			const install = job.steps.find(s => /\bplaywright\s+install\b/.test(s.run ?? ''));
+			// The Chromium install step (M2-S7 D6 adds a separate Firefox step, checked by M2-AC18-03); a step that installs Chromium and
+			// anything else still fails the "only Chromium" assertion below.
+			const install = job.steps.find(s => /\bplaywright\s+install\b[^\n]*\bchromium\b/.test(s.run ?? ''));
 			assert.ok(install, `${where(job)}: no \`corepack yarn playwright install … chromium\` step`);
 			assert.ok(/\bchromium\b/.test(install.run ?? '') && !/\b(firefox|webkit)\b/.test(install.run ?? ''), `${where(job, install)} must install Chromium only`);
 			assert.ok(!/\bnpx\b|@playwright\/test@|playwright@/.test(install.run ?? ''), `${where(job, install)} must use the repo's pinned Playwright (corepack yarn playwright install), not npx or another version`);

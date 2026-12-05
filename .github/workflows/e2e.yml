@@ -150,7 +150,7 @@ jobs:
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
@@ -293,6 +293,14 @@ jobs:
         id: browser
         run: corepack yarn playwright install --with-deps chromium
 
+      # M2-S7 D6 (M2-AC18): Firefox in its own step, so the Chromium step above stays Chromium-only (CI-EBG). It comes after
+      # the apt-source step because `--with-deps` runs apt, and after `browser`. Playwright 1.61.1 has a Firefox build for
+      # ubuntu26.04-x64 and ubuntu26.04-arm64 (firefox-ubuntu-24.04[-arm64].zip, registry in playwright-core/lib/coreBundle.js,
+      # browsers.json firefox 1532 / 151.0). No continue-on-error: the E2E step below requires this step's success.
+      - name: Playwright's Firefox (the repo's pinned Playwright)
+        id: firefox
+        run: corepack yarn playwright install --with-deps firefox
+
       # The contract layer and the E2E layer run one after the other (one heavy job per runner), and the second runs
       # even when the first failed, so one run reports both (but neither runs without the browser).
       - name: Contract layer, every tests/contract file (Jest JSON)
@@ -314,13 +322,45 @@ jobs:
         env:
           NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
           NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
+          # ADR-0007 A6 (M2-S7 D6'): the gated run is Chromium only; Firefox is the non-gating step below.
+          NOTESTEAD_FIREFOX: '0'
+          NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'
         run: corepack yarn playwright test
+
+      # ADR-0007 A6 (M2-S7 D6', D10): Firefox's two smoke tests run after the gated run, with their own results
+      # directory, and never decide the job (continue-on-error). It is a test step, so the upload gate below comes after it
+      # and inspects its output. The only test step with continue-on-error.
+      - name: Firefox characterisation (non-gating, ADR-0007 A6)
+        id: firefox-characterisation
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' && steps.firefox.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
+          NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
+          NOTESTEAD_FIREFOX: '1'
+          NOTESTEAD_E2E_OUT: test-results/e2e-firefox
+        run: corepack yarn playwright test --project firefox-smoke
 
       # C1-R2: after every test step, whatever happened (failure, timeout, cancellation). Exit 0 = safe to upload.
       - name: Upload gate (redaction finished, no throwaway passwords)
         id: gate
         if: always()
         run: node tests/harness/upload-gate.ts
+
+      # ADR-0007 A6 (D11): the characterisation record, written after the gate like L20's report (its input, the e2e-firefox
+      # JUnit, was inspected by the gate) and before the upload. Outcomes come through env, never interpolated into the script.
+      # steps.firefox-characterisation.outcome is the result before continue-on-error. Exit 0 in every outcome.
+      - name: Firefox characterisation record (report, never blocking)
+        id: firefox-record
+        if: always()
+        continue-on-error: true
+        env:
+          NOTESTEAD_RUNNER: ${{ matrix.runner }}
+          INSTALL_OUTCOME: ${{ steps.firefox.outcome }}
+          STEP_OUTCOME: ${{ steps.firefox-characterisation.outcome }}
+        run: |
+          node tests/harness/tools/firefox-characterisation.ts --runner "$NOTESTEAD_RUNNER" --install "$INSTALL_OUTCOME" --step "$STEP_OUTCOME" --junit test-results/e2e-firefox/junit.xml --browsers test-results/e2e-firefox/browsers.json --out test-results/e2e/firefox-characterisation.json >> "$GITHUB_STEP_SUMMARY"
 
       # L20 tie (2026-11-13): count and report the qualifying WEB-SQLITE-1 occurrences per runner; it never blocks.
       # continue-on-error: the tool exits 1 only when an input directory cannot be read, and a reporting step must not turn

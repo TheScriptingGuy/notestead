@@ -128,6 +128,8 @@ export interface ExtraWebStart {
 	port?: number;
 	// a directory mounted read-only over /srv/www (the un-overlaid bundle, `unoverlaidDist.unoverlaid`)
 	mountDist?: string;
+	// the COEP the container starts with; omitted = no COEP variable, so the image's own default (`credentialless`) runs (M2-S7 H-COI-03)
+	coep?: 'credentialless' | 'require-corp';
 }
 
 // A test's own `web` container that was taken down: where it was, so `up` can put a new one on the same port (RU-2).
@@ -150,9 +152,17 @@ export interface ExtraWebs {
 	accessLog: (web: ExtraWeb) => Promise<AccessEntry[]>;
 }
 
+// Options of a further context (M2-S7 H-COI-03). Defaults are Playwright's own, so every earlier caller is unchanged.
+export interface AppContextOptions {
+	// 'block': no service worker can register in this context (a browser without one; load B of docs/test-plans/M2-S7.md)
+	serviceWorkers?: 'allow' | 'block';
+	// trust the throwaway certificate of the COEP probe server (tests/e2e/support/coepProbe.ts); only the M2-S7 contexts set it
+	ignoreHTTPSErrors?: boolean;
+}
+
 export interface AppContexts {
 	// A fresh context (and page) whose origin is `baseURL`, same locale and time zone as `webApp`. `label` names its attachments.
-	open: (baseURL: string, label: string) => Promise<AppContext>;
+	open: (baseURL: string, label: string, options?: AppContextOptions) => Promise<AppContext>;
 	// Ends a context early (its OPFS worker stops, so another origin on the same port can start), keeping its evidence.
 	close: (app: AppContext) => Promise<void>;
 }
@@ -278,10 +288,16 @@ interface AppSession {
 	finish: () => Promise<void>;
 }
 
-const startAppSession = async (browser: Browser, stack: StackState, testInfo: TestInfo, opts: { baseURL: string; timezone: string; label: string }): Promise<AppSession> => {
+const startAppSession = async (browser: Browser, stack: StackState, testInfo: TestInfo, opts: { baseURL: string; timezone: string; label: string } & AppContextOptions): Promise<AppSession> => {
 	// en-GB: the app picks its UI language from the browser's locale, and the page objects use upstream's en_GB
 	// strings ("Synchronise"; en-US would give "Synchronize"). Playwright's own default is en-US.
-	const context = await browser.newContext({ baseURL: opts.baseURL, locale: browserLocale, timezoneId: opts.timezone });
+	const context = await browser.newContext({
+		baseURL: opts.baseURL,
+		locale: browserLocale,
+		timezoneId: opts.timezone,
+		...(opts.serviceWorkers ? { serviceWorkers: opts.serviceWorkers } : {}),
+		...(opts.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+	});
 	const network = recordNetwork(context);
 	const suffix = opts.label ? `-${opts.label}` : '';
 	const lines: string[] = [];
@@ -627,7 +643,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 		};
 		const start = async (opts: ExtraWebStart): Promise<ExtraWeb> => {
 			n++;
-			const web = await upExtraWeb(stack, { label: `${shortId(testInfo)}-${n}`, role: opts.role, port: opts.port, mountDist: opts.mountDist });
+			const web = await upExtraWeb(stack, { label: `${shortId(testInfo)}-${n}`, role: opts.role, port: opts.port, mountDist: opts.mountDist, coep: opts.coep });
 			running.set(web.container, web);
 			roles.set(web.container, opts.role);
 			return web;
@@ -669,9 +685,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 		let first: unknown;
 		try {
 			await use({
-				open: async (baseURL, label) => {
+				open: async (baseURL, label, options = {}) => {
 					if (!/^[a-z0-9-]+$/.test(label)) throw new Error(`appContexts.open: the label ${JSON.stringify(label)} must be lowercase letters, digits and dashes`);
-					const session = await startAppSession(browser, stack, testInfo, { baseURL, timezone: webTimezone, label });
+					const session = await startAppSession(browser, stack, testInfo, { baseURL, timezone: webTimezone, label, ...options });
 					sessions.set(session.app, session);
 					return session.app;
 				},

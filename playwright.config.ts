@@ -15,11 +15,13 @@
 //   (tests/e2e/support/notRunReporter.ts) lists every one of them by name, writes test-results/e2e/not-run.json and fails the run.
 // - Traces: recorded by the `webApp` fixture (no screenshots) and kept on failure; see `use.trace` below.
 // - Projects: `chromium` (parallel) and `chromium-serial` (*.serial.spec.ts: specs that disrupt a shared service, one
-//   worker, after `chromium`; tests/e2e/support/projects.ts, ADR-0007 A3).
+//   worker, after `chromium`; tests/e2e/support/projects.ts, ADR-0007 A3), and `firefox-smoke` (*.firefox.spec.ts) only with
+//   NOTESTEAD_FIREFOX=1 (docs/test-plans/M2-S7.md D5; globalSetup prints and records the run's browser set).
 // - Browser: tests/e2e/support/chromium.ts (the installed Chromium locally when Playwright's revision is missing),
 //   and the browser process's locale environment (en-GB, whatever the host's locale is).
 import { defineConfig, devices } from '@playwright/test';
 import { browserLocaleEnv, chooseChromium } from './tests/e2e/support/chromium.ts';
+import { e2ePaths } from './tests/e2e/support/e2eOut.ts';
 import { e2eProjects } from './tests/e2e/support/projects.ts';
 import { actionTimeoutMs, ciGlobalTimeoutMs, navigationTimeoutMs } from './tests/e2e/support/timeouts.ts';
 
@@ -31,11 +33,13 @@ const excludedTags = (env: NodeJS.ProcessEnv): RegExp | undefined => {
 	return tags.length > 0 ? new RegExp(tags.join('|')) : undefined;
 };
 const chromium = chooseChromium();
+// NOTESTEAD_E2E_OUT moves the run's results (the Firefox characterisation, M2-S7 D10); unset keeps every path.
+const paths = e2ePaths(process.env);
 
 export default defineConfig({
 	testDir: 'tests/e2e',
 	testMatch: '**/*.spec.ts',
-	outputDir: 'test-results/e2e/output',
+	outputDir: paths.outputDir,
 	forbidOnly: true,
 	grepInvert: excludedTags(process.env),
 	workers: ci ? undefined : 1,
@@ -48,10 +52,10 @@ export default defineConfig({
 	globalSetup: './tests/e2e/support/globalSetup.ts',
 	reporter: [
 		['./tests/e2e/support/redactingReporter.ts'],
-		['./tests/e2e/support/notRunReporter.ts'],
+		['./tests/e2e/support/notRunReporter.ts', { outputFile: paths.notRun }],
 		['list'],
-		['html', { outputFolder: 'playwright-report', open: 'never' }],
-		['junit', { outputFile: 'test-results/e2e/junit.xml' }],
+		['html', { outputFolder: paths.htmlReport, open: 'never' }],
+		['junit', { outputFile: paths.junit }],
 	],
 	use: {
 		// Off on purpose: the `webApp` fixture records its context's trace itself and attaches it on failure, without
@@ -63,9 +67,13 @@ export default defineConfig({
 		trace: 'off',
 		screenshot: 'off',
 		video: 'off',
-		// The browser process runs in the contexts' locale (en-GB): Chromium lays out date fields by the process locale, not by
-		// the context's (docs/test-plans/CI-M2-S2-x64-arm64.md Decisions A).
-		launchOptions: { ...(chromium.executablePath ? { executablePath: chromium.executablePath } : {}), env: browserLocaleEnv(process.env) },
 	},
-	projects: e2eProjects(devices['Desktop Chrome']),
+	// The Chromium launch options are carried by the two Chromium projects, never by the top-level `use`, so Firefox never gets them
+	// (docs/test-plans/M2-S7.md D5). The browser process runs in the contexts' locale (en-GB): Chromium lays out date fields by the process
+	// locale, not by the context's (docs/test-plans/CI-M2-S2-x64-arm64.md Decisions A).
+	projects: e2eProjects(devices['Desktop Chrome'], {
+		env: process.env,
+		desktopFirefox: devices['Desktop Firefox'],
+		chromiumLaunchOptions: { ...(chromium.executablePath ? { executablePath: chromium.executablePath } : {}), env: browserLocaleEnv(process.env) },
+	}),
 });

@@ -57,4 +57,17 @@ describe('L20 scan', () => {
 		expect(scanL20([a]).occurrences[0].runner).toBe('arm64');
 		expect(scanL20([file('x/a/web-sqlite.json', withRecords([{ rc: -1, statement: 'SELECT notes', db: 'main', startupFailed: false, qualifies: true }]))]).occurrences[0].runner).toBe('local');
 	});
+
+	test('l20scan-06 a web-sqlite.json under test-results/e2e-firefox/ is not an occurrence (D12): it is listed as excluded, and the same file under test-results/e2e/ still counts', () => {
+		const record = withRecords([{ rc: -1, statement: 'INSERT folders', db: 'main', startupFailed: false, qualifies: true }]);
+		const firefox = file('test-results/e2e-firefox/output/t1-firefox-smoke/web-sqlite.json', record);
+		const stackCopy = file('test-results/e2e-firefox/stack/nst-e2e-abc-1a2b3c4d-web-sqlite.json', record);
+		const chromium = file('test-results/e2e/output/t1-chromium/web-sqlite.json', record);
+		const r = scanL20([firefox, stackCopy, chromium]);
+		expect(r.occurrences.map(o => o.path)).toEqual([chromium.path]);
+		expect(r.qualifying).toBe(1);
+		expect(r.excluded).toEqual([firefox.path, stackCopy.path]);
+		expect(scanL20([firefox]).occurrences).toEqual([]);
+		expect(scanL20([chromium]).excluded).toEqual([]);
+	});
 });

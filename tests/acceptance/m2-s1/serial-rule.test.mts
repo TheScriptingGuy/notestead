@@ -18,15 +18,23 @@ const specsUnder = (dir: string): string[] => readdirSync(dir).flatMap(name => {
 describe('M2-S1 serial rule (ADR-0007 A3)', () => {
 	it('M2-S1-SER-01 the parallel project ignores *.serial.spec.ts and the serial project runs them alone', async () => {
 		const { e2eProjects } = await import('../../e2e/support/projects.ts');
-		assert.deepEqual(e2eProjects({}), [
-			{ name: 'chromium', use: {}, testIgnore: '**/*.serial.spec.ts' },
+		// M2-S7 D5 (RU-13): the parallel project also leaves out the Firefox specs, which only the gated `firefox-smoke` project runs.
+		const chromium = [
+			{ name: 'chromium', use: {}, testIgnore: ['**/*.serial.spec.ts', '**/*.firefox.spec.ts'] },
 			{ name: 'chromium-serial', use: {}, testMatch: '**/*.serial.spec.ts', workers: 1, fullyParallel: false, dependencies: ['chromium'] },
+		];
+		assert.deepEqual(e2eProjects({}), chromium);
+		// With Firefox on, the serial project is unchanged and the Firefox project matches Firefox specs only (never a *.serial.spec.ts).
+		assert.deepEqual(e2eProjects({}, { env: { NOTESTEAD_FIREFOX: '1' } }), [
+			...chromium,
+			{ name: 'firefox-smoke', use: {}, testMatch: '**/*.firefox.spec.ts' },
 		]);
 	});
 
 	it('M2-S1-SER-02 playwright.config.ts uses e2eProjects', () => {
 		const config = readFileSync(join(repoRoot, 'playwright.config.ts'), 'utf8');
-		assert.match(config, /projects:\s*e2eProjects\(devices\['Desktop Chrome'\]\)/);
+		// M2-S7 D5 (RU-14): a second argument (the environment, Firefox's device, the Chromium launch options) may follow.
+		assert.match(config, /projects:\s*e2eProjects\(devices\['Desktop Chrome'\]\s*[,)]/);
 	});
 
 	it('M2-S1-SER-03 the scanner flags every disruptive form and no read-only one', () => {

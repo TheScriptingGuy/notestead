@@ -15,7 +15,12 @@ import type { OccurrenceRecord, SqliteFailure } from '../e2e/support/webSqlite.t
 
 export interface L20File { path: string; text: string; consoleText?: string }
 export interface L20Occurrence extends OccurrenceRecord { runner: string; test: string; attempt: number; path: string }
-export interface L20Scan { occurrences: L20Occurrence[]; qualifying: number; nonQualifying: number; skipped: string[] }
+export interface L20Scan { occurrences: L20Occurrence[]; qualifying: number; nonQualifying: number; skipped: string[]; excluded: string[] }
+
+// The non-gating Firefox characterisation writes under test-results/e2e-firefox/ (M2-S7 D10): its SQLite failures are U24's evidence, recorded
+// by tests/harness/tools/firefox-characterisation.ts, not L20 occurrences (D12). Such files are listed as excluded.
+export const excludedFirefoxDir = 'e2e-firefox';
+const isFirefoxCharacterisation = (path: string): boolean => path.split(/[/\\]/).includes(excludedFirefoxDir);
 
 const runnerOf = (path: string): string => /test-results-e2e-([^/\\]+)/.exec(path)?.[1] ?? 'local';
 
@@ -29,8 +34,10 @@ const testOf = (path: string): string => {
 	return basename(dir) === 'attachments' ? basename(dirname(dir)) : basename(dir);
 };
 
-export const scanL20 = (files: L20File[], opts: { runner?: string } = {}): L20Scan => {
+export const scanL20 = (allFiles: L20File[], opts: { runner?: string } = {}): L20Scan => {
 	const skipped: string[] = [];
+	const excluded = allFiles.filter(f => isFirefoxCharacterisation(f.path)).map(f => f.path);
+	const files = allFiles.filter(f => !isFirefoxCharacterisation(f.path));
 	const parsed = files.flatMap(f => {
 		try {
 			const json = JSON.parse(f.text) as { failures?: SqliteFailure[]; records?: OccurrenceRecord[] };
@@ -55,5 +62,5 @@ export const scanL20 = (files: L20File[], opts: { runner?: string } = {}): L20Sc
 		for (const r of records) occurrences.push({ runner: opts.runner ?? runnerOf(f.path), test, attempt: retry ? Number(retry) + 1 : 1, rc: r.rc, statement: r.statement, db: r.db, startupFailed: r.startupFailed, qualifies: r.qualifies, path: f.path });
 	}
 	const qualifying = occurrences.filter(o => o.qualifies).length;
-	return { occurrences, qualifying, nonQualifying: occurrences.length - qualifying, skipped };
+	return { occurrences, qualifying, nonQualifying: occurrences.length - qualifying, skipped, excluded };
 };
