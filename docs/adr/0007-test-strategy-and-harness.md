@@ -169,6 +169,7 @@ The worker's `respondWith() … non-Response value 'undefined'` is a separate, s
    - The stock-Firefox check joins the Safari manual checklist (M2-AC18-06).
    - The upstream issue is **U24**, a draft the user files once stock Firefox reproduces the failure.
    - **Promotion back to gating** is a later planner decision, after the characterisation passes in 3 consecutive e2e runs on both runners.
+   - **Per runner (note, 2026-12-05, M2-S7 RU-17):** results and promotion are read per runner. After 3 consecutive `passed` records on `ubuntu-26.04` on `main`, the planner may propose gating Firefox on x64 only, with arm64 staying a characterisation (the planner's D14 amendment; the first x64 pass is e2e run 47067901271).
 4. **Alternatives:**
    - Keep Firefox gated: CI stays red until upstream fixes it, so rejected.
    - Remove Firefox from CI: an upstream fix would go unnoticed, so rejected.
