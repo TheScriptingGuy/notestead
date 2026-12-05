@@ -11,7 +11,7 @@ import { expect, test } from '../support/fixtures.ts';
 import { syncWebThenHeadless } from '../support/flows.ts';
 import { NoteScreen, appStartTimeoutMs } from '../support/pages/joplinWebApp.ts';
 import { compareSnapshots, restSnapshot, snapshotProblems } from '../support/snapshot.ts';
-import { activeVersionBefore, classifySelfReload, recordSwTimeline, updatedWorkerLine, userReload } from '../support/swTimeline.ts';
+import { activeVersionBefore, classifyLateSelfReload, classifySelfReload, recordSwTimeline, updatedWorkerLine, userReload } from '../support/swTimeline.ts';
 import { bundleMarker, swCachedDigest, swController } from '../support/swState.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { expectNetworkPolicy, expectOnlyReadiness, goOffline, goOnline, newToken, restBody, serverUnreachable, startUnlocked, typeIntoNote } from '../support/upgradeFlows.ts';
@@ -79,6 +79,8 @@ test.describe('M2-S5 bundle upgrade', () => {
 		let logMark = 0;
 		let sw: Awaited<ReturnType<typeof recordSwTimeline>> | undefined;
 		let loadT = 0;
+		// FLAKE-1 F-b: the time the early self-reload was judged; an updated-worker line after it is a late one
+		let classifiedAt = 0;
 		await test.step(`unload the tab offline, bring web back with bundle ${which} on the same port, then one online load (RU-1, I8)`, async () => {
 			await ctx.page.goto('about:blank');
 			const redeployed = await goOnline(fx, s, down!, { mountDist: target });
@@ -129,12 +131,33 @@ test.describe('M2-S5 bundle upgrade', () => {
 					expect(reload.committed, `the user's reload of the stuck tab committed: ${reload.parts.join('; ')}`).toBe(true);
 					test.info().annotations.push({ type: 'self-reload', description: `R L22 race; manual reload committed in ${reload.ms} ms` });
 				}
-				await sw!.stop();
+				classifiedAt = Date.now();
 				await expect.poll(() => bundleMarker(ctx.page), { timeout: appStartTimeoutMs, intervals: [500] }).toBe(expectedMarker);
 			});
 		}
 
 		await test.step('the local profile opens: no sync wizard, no startup error, the notes are listed, Y is there', async () => {
+			if (which === 'B2') {
+				// FLAKE-1 F-b: upstream's `updatefound` can fire seconds after the load, after the early classification; that self-reload is the same L22
+				// race, and the documented user reload applies once. The tab is watched until the Sidebar shows or a late updated-worker line appears.
+				const events = sw!.events;
+				const lateLines = (): string[] => ctx.console.slice(consoleMark).filter(l => l.endsWith(updatedWorkerLine) && Date.parse(l.split(' ')[0]) > classifiedAt);
+				await waitFor('the Sidebar, or a late updated-worker reload line', async () => ((await app.sidebarButton().isVisible()) || lateLines().length > 0 ? true : undefined), { timeoutMs: appStartTimeoutMs, intervalMs: 500 });
+				if (lateLines().length > 0) {
+					const classifyLate = async (): Promise<ReturnType<typeof classifyLateSelfReload>> => classifyLateSelfReload(events, await extraWebs.accessLog(s.web), ctx.console.slice(consoleMark), classifiedAt, 60_000);
+					await waitFor('the late self-reload to commit', async () => ((await classifyLate()).outcome === 'late-committed' ? true : undefined), { timeoutMs: 60_000, intervalMs: 500 }).catch(() => undefined);
+					const late = await classifyLate();
+					await test.info().attach('sw-timeline-late.json', { body: JSON.stringify({ outcome: late.outcome, parts: late.parts, timeline: events.filter(e => e.t >= classifiedAt).map(e => ({ ...e, t: e.t - loadT })) }, null, 2), contentType: 'application/json' });
+					expect(['late-race', 'late-committed'], `the late self-reload: ${late.outcome}, ${late.parts.join('; ')}`).toContain(late.outcome);
+					if (late.outcome === 'late-committed') {
+						test.info().annotations.push({ type: 'late-L22', description: `late self-reload committed by itself (${late.parts.join('; ')})` });
+					} else {
+						const reload = await userReload(ctx.page, events, () => extraWebs.accessLog(s.web), { timeoutMs: appStartTimeoutMs });
+						test.info().annotations.push({ type: 'late-L22', description: `late self-reload, L22 race; the user's reload committed in ${reload.ms} ms (${late.parts.join('; ')}; ${reload.parts.join('; ')})` });
+						expect(reload.committed, `the user's reload of the stuck tab (late L22 race) committed: ${reload.parts.join('; ')}`).toBe(true);
+					}
+				}
+			}
 			await expect(app.sidebarButton()).toBeVisible({ timeout: appStartTimeoutMs });
 			await expect(app.syncWizard(), 'no sync wizard: the profile was not recreated').toHaveCount(0);
 			await expect(ctx.page.getByText('Startup error.', { exact: true })).toHaveCount(0);
@@ -145,6 +168,11 @@ test.describe('M2-S5 bundle upgrade', () => {
 			await expect.poll(async () => ((await app.frameText()).includes(y) ? 'shown' : 'not shown'), { timeout: 60_000, intervals: [500], message: 'note 2 shows the local-only edit Y' }).toBe('shown');
 			await app.backToList();
 			expect(startupFailures(ctx.console.slice(consoleMark)), 'no startup failure after the reload').toEqual([]);
+			if (which === 'B2') {
+				// FLAKE-1: the rule "at most one updated-worker reload line" holds over the whole test, not only the classification window
+				expect(ctx.console.slice(consoleMark).filter(l => l.endsWith(updatedWorkerLine)).length, 'at most one updated-worker reload line over the whole test').toBeLessThanOrEqual(1);
+				await sw!.stop();
+			}
 		});
 
 		await test.step('data intact: Y syncs, and nothing else differs from S0', async () => {
