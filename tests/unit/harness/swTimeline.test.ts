@@ -2,7 +2,7 @@
 // the page and the container's access log it says `committed`, `race` (limitation L22: all four parts of the signature) or `unknown`.
 // Synthetic timelines, so the strictness of the race matcher does not depend on the browser's luck.
 import { describe, expect, test } from '@jest/globals';
-import { classifyLateSelfReload, classifySelfReload, judgeUserReload, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
+import { classifyFirstVisitCache, classifyLateSelfReload, classifySelfReload, firstVisitDocuments, judgeUserReload, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
 import type { SwEvent } from '../../e2e/support/swTimeline.ts';
 
 const line = 10_000;
@@ -180,55 +180,60 @@ describe('self-reload classifier', () => {
 			expect(classifyLateSelfReload(stuck, [], [...early, consoleLine(lateLine, plain)], classifiedAt, 60_000).outcome).toBe('none');
 		});
 	});
-});
 
-// FLAKE-1 F-d (docs/test-plans/FLAKE-1.md, FL1-U02, hypothesis H-d): M2-AC15-01 failed once on CI arm64 with the page controlled, the second
-// main-frame document fetched from the network (`N N`) and `/` never in Cache Storage `v1`; the worker version became `activated` just after the
-// last navigation started. `classifyFirstVisitCache` says whether a failed cache fill has that signature (`first-visit-claim`), is the normal
-// state (`worker-served`: the last document came from the worker and `/` is cached) or anything else (`other`: no signature, no verdict).
-describe('first-visit cache classifier', () => {
-	const t0 = 500_000;
-	const doc = (t: number, fromServiceWorker: boolean): { fromServiceWorker: boolean; t: number } => ({ fromServiceWorker, t });
+	// FLAKE-1 F-d (docs/test-plans/FLAKE-1.md, FL1-U02, hypothesis H-d): M2-AC15-01 failed once on CI arm64 with the page controlled, the second
+	// main-frame document fetched from the network (`N N`) and `/` never in Cache Storage `v1`; the worker version became `activated` just after the
+	// last navigation started. `classifyFirstVisitCache` says whether a failed cache fill has that signature (`first-visit-claim`), is the normal
+	// state (`worker-served`: the last document came from the worker and `/` is cached) or anything else (`other`: no signature, no verdict).
+	describe('first-visit cache classifier', () => {
+		const t0 = 500_000;
+		const doc = (t: number, fromServiceWorker: boolean): { fromServiceWorker: boolean; t: number } => ({ fromServiceWorker, t });
 
-	test('fl1-u02-1 the F-d timeline (N at 0, N at +123 ms, a version activated at +130 ms, controlled, `/` not cached) is first-visit-claim and names its parts', () => {
-		const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, false)], events: [wv(t0 + 40, '1', 'installing'), wv(t0 + 130, '1', 'activated')], controlled: true, rootCached: false });
-		expect(r.outcome).toBe('first-visit-claim');
-		const parts = r.parts.join(' ');
-		expect(parts).toMatch(/last document/);
-		expect(parts).toMatch(/activated/);
-		expect(parts).toMatch(/7 ms/);
-		expect(parts).toMatch(/controller/);
-	});
+		test('fl1-u02-1 the F-d timeline (N at 0, N at +123 ms, a version activated at +130 ms, controlled, `/` not cached) is first-visit-claim and names its parts', () => {
+			const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, false)], events: [wv(t0 + 40, '1', 'installing'), wv(t0 + 130, '1', 'activated')], controlled: true, rootCached: false });
+			expect(r.outcome).toBe('first-visit-claim');
+			const parts = r.parts.join(' ');
+			expect(parts).toMatch(/last document/);
+			expect(parts).toMatch(/activated/);
+			expect(parts).toMatch(/7 ms/);
+			expect(parts).toMatch(/controller/);
+		});
 
-	test('fl1-u02-2 the Pi\'s two normal patterns, N W and N N W, with `/` cached are worker-served', () => {
-		const events = [wv(t0 + 90, '1', 'activated')];
-		expect(classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 120, true)], events, controlled: true, rootCached: true }).outcome).toBe('worker-served');
-		expect(classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 100, false), doc(t0 + 300, true)], events, controlled: true, rootCached: true }).outcome).toBe('worker-served');
-	});
+		test('fl1-u02-2 the Pi\'s two normal patterns, N W and N N W, with `/` cached are worker-served', () => {
+			const events = [wv(t0 + 90, '1', 'activated')];
+			expect(classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 120, true)], events, controlled: true, rootCached: true }).outcome).toBe('worker-served');
+			expect(classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 100, false), doc(t0 + 300, true)], events, controlled: true, rootCached: true }).outcome).toBe('worker-served');
+		});
 
-	test('fl1-u02-3 NEG: N N, controlled, `/` not cached, the version activated 500 ms before the last navigation started is other (the worker was active and did not serve)', () => {
-		const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 623, false)], events: [wv(t0 + 123, '1', 'activated')], controlled: true, rootCached: false });
-		expect(r.outcome).toBe('other');
-	});
+		test('fl1-u02-3 NEG: N N, controlled, `/` not cached, the version activated 500 ms before the last navigation started is other (the worker was active and did not serve)', () => {
+			const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 623, false)], events: [wv(t0 + 123, '1', 'activated')], controlled: true, rootCached: false });
+			expect(r.outcome).toBe('other');
+		});
 
-	test('fl1-u02-4 NEG: N N, controlled, `/` not cached and no activated event at all is other (no signature, no verdict)', () => {
-		const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, false)], events: [wv(t0 + 40, '1', 'installing'), wv(t0 + 60, '1', 'installed')], controlled: true, rootCached: false });
-		expect(r.outcome).toBe('other');
-	});
+		test('fl1-u02-4 NEG: N N, controlled, `/` not cached and no activated event at all is other (no signature, no verdict)', () => {
+			const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, false)], events: [wv(t0 + 40, '1', 'installing'), wv(t0 + 60, '1', 'installed')], controlled: true, rootCached: false });
+			expect(r.outcome).toBe('other');
+		});
 
-	test('fl1-u02-5 NEG: N N with the page not controlled is other', () => {
-		const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, false)], events: [wv(t0 + 130, '1', 'activated')], controlled: false, rootCached: false });
-		expect(r.outcome).toBe('other');
-	});
+		test('fl1-u02-5 NEG: N N with the page not controlled is other', () => {
+			const r = classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, false)], events: [wv(t0 + 130, '1', 'activated')], controlled: false, rootCached: false });
+			expect(r.outcome).toBe('other');
+		});
 
-	test('fl1-u02-6 NEG: a last document the worker served with `/` not cached, or no document at all, is other', () => {
-		expect(classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, true)], events: [wv(t0 + 130, '1', 'activated')], controlled: true, rootCached: false }).outcome).toBe('other');
-		expect(classifyFirstVisitCache({ documents: [], events: [wv(t0 + 130, '1', 'activated')], controlled: true, rootCached: false }).outcome).toBe('other');
-	});
+		test('fl1-u02-6 NEG: a last document the worker served with `/` not cached, or no document at all, is other', () => {
+			expect(classifyFirstVisitCache({ documents: [doc(t0, false), doc(t0 + 123, true)], events: [wv(t0 + 130, '1', 'activated')], controlled: true, rootCached: false }).outcome).toBe('other');
+			expect(classifyFirstVisitCache({ documents: [], events: [wv(t0 + 130, '1', 'activated')], controlled: true, rootCached: false }).outcome).toBe('other');
+		});
 
-	test('fl1-u02-7 an activation within the 100 ms slack before the last navigation started still counts, one 101 ms before does not', () => {
-		const input = { documents: [doc(t0, false), doc(t0 + 1_000, false)], controlled: true, rootCached: false };
-		expect(classifyFirstVisitCache({ ...input, events: [wv(t0 + 1_000 - 100, '1', 'activated')] }).outcome).toBe('first-visit-claim');
-		expect(classifyFirstVisitCache({ ...input, events: [wv(t0 + 1_000 - 101, '1', 'activated')] }).outcome).toBe('other');
+		test('fl1-u02-7 an activation within the 100 ms slack before the last navigation started still counts, one 101 ms before does not', () => {
+			const input = { documents: [doc(t0, false), doc(t0 + 1_000, false)], controlled: true, rootCached: false };
+			expect(classifyFirstVisitCache({ ...input, events: [wv(t0 + 1_000 - 100, '1', 'activated')] }).outcome).toBe('first-visit-claim');
+			expect(classifyFirstVisitCache({ ...input, events: [wv(t0 + 1_000 - 101, '1', 'activated')] }).outcome).toBe('other');
+		});
+
+		test('fl1-u02-8 firstVisitDocuments pairs each main-frame response with the earliest start event before its commit', () => {
+			const events = [started(t0 + 2), navigated(t0 + 60), requested(t0 + 120), started(t0 + 123), navigated(t0 + 200), navigated(t0 + 210, '/', false)];
+			expect(firstVisitDocuments(events, [{ fromServiceWorker: false }, { fromServiceWorker: false }])).toEqual([{ fromServiceWorker: false, t: t0 + 2 }, { fromServiceWorker: false, t: t0 + 120 }]);
+		});
 	});
 });

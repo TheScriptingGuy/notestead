@@ -133,6 +133,55 @@ export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntr
 	return { outcome: 'late-unknown', parts };
 };
 
+export type FirstVisitOutcome = 'first-visit-claim' | 'worker-served' | 'other';
+
+export interface FirstVisitInput {
+	// the main-frame documents of the online phase in order; `t` = when the navigation started (CDP frameRequestedNavigation / frameStartedLoading)
+	documents: { fromServiceWorker: boolean; t: number }[];
+	events: SwEvent[];
+	// `navigator.serviceWorker.controller` was set
+	controlled: boolean;
+	// `/` is in Cache Storage `v1`
+	rootCached: boolean;
+}
+
+// FLAKE-1 F-d (docs/test-plans/FLAKE-1.md, FL1-U02, hypothesis H-d). Says what a first visit's cache state was, strictly:
+//   worker-served      the page is controlled, the last document came from the worker and `/` is cached (the normal state)
+//   first-visit-claim  the page is controlled, the last document did NOT come from the worker, `/` is not cached, and a worker version became
+//                      `activated` at or after the last navigation started (minus `slack`): the worker took the page without serving a navigation
+//   other              anything else (no signature, no verdict; an activation earlier than that refutes H-d)
+export const classifyFirstVisitCache = (input: FirstVisitInput): { outcome: FirstVisitOutcome; parts: string[] } => {
+	const last = input.documents[input.documents.length - 1];
+	const pattern = input.documents.map(d => (d.fromServiceWorker ? 'W' : 'N')).join(' ') || 'no documents';
+	if (!last) return { outcome: 'other', parts: ['no main-frame document recorded'] };
+	const head = `documents ${pattern}; controller ${input.controlled ? 'set' : 'not set'}; / ${input.rootCached ? 'cached' : 'not cached'}`;
+	if (input.controlled && input.rootCached && last.fromServiceWorker) return { outcome: 'worker-served', parts: [head] };
+	if (!input.controlled || input.rootCached || last.fromServiceWorker) return { outcome: 'other', parts: [head] };
+	const activations = input.events.filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated' && e.t >= last.t - slack);
+	if (activations.length === 0) {
+		const earlier = input.events.filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated').map(e => `${e.t - last.t} ms`);
+		return { outcome: 'other', parts: [head, earlier.length === 0 ? 'no version reached activated' : `activated before the last document's navigation started (${earlier.join(', ')} relative to it): H-d refuted`] };
+	}
+	const first = activations[0];
+	return { outcome: 'first-visit-claim', parts: [head, `last document (the ${input.documents.length}. main-frame document) not served by the worker, navigation started at t=${last.t}`, `version ${first.versionId} activated ${first.t - last.t} ms after the last navigation started`] };
+};
+
+// The documents of the online phase for `classifyFirstVisitCache`: the page's main-frame document responses (in order, `fromServiceWorker`) with
+// the time each navigation started: the earliest requested-navigation or started-loading event after the previous commit and up to its own commit.
+// When the counts differ the documents are matched from the end.
+export const firstVisitDocuments = (events: SwEvent[], responses: { fromServiceWorker: boolean }[]): { fromServiceWorker: boolean; t: number }[] => {
+	const commits = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank');
+	const n = Math.min(commits.length, responses.length);
+	const out: { fromServiceWorker: boolean; t: number }[] = [];
+	for (let i = 0; i < n; i++) {
+		const commit = commits[commits.length - n + i];
+		const previous = commits[commits.length - n + i - 1];
+		const starts = events.filter(e => (e.kind === 'frameRequestedNavigation' || e.kind === 'frameStartedLoading') && e.t <= commit.t && (previous === undefined || e.t > previous.t));
+		out.push({ fromServiceWorker: responses[responses.length - n + i].fromServiceWorker, t: Math.min(commit.t, ...starts.map(e => e.t)) });
+	}
+	return out;
+};
+
 // The worker version that was active (last `activated`) at time `t`, or '' when none was seen.
 export const activeVersionBefore = (events: SwEvent[], t: number): string => [...events].filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated' && e.t <= t).pop()?.versionId ?? '';
 
