@@ -55,22 +55,27 @@ expected to be missing (limitation L24, `docs/architecture/ARCHITECTURE.md` sect
 
 ## Stock Firefox (U24)
 
-Playwright's Firefox build (151.0) fails to run the app on arm64 (OPFS SQLite writes fail, `rc -1`: the Pi and the arm64 CI runner) and passes on the x64 CI runner
-(`docs/test-plans/M2-S7.md`, ADR-0007 A6, results part 4). Whether a **released** Firefox does is not known, and the CI characterisation cannot tell (it also uses
-Playwright's build). So do this on a released Firefox, not Playwright's build, **twice**: on the **Pi** (Linux arm64, the distribution's Firefox) and on an **x64** machine
-(any desktop), with the HTTPS origin and a test account as above:
+Playwright's Firefox build (151.0) fails to start the app on Linux arm64 in every run (OPFS SQLite writes fail, `rc -1`: the Pi and the arm64 CI runner), and on Linux
+x64 it is intermittent: it passed in CI runs 47067901271 and 47513283579 and failed in run 47693369621 with the same signature (`docs/test-plans/M2-S7.md`,
+ADR-0007 A6, ARCHITECTURE.md L11 and U24). Whether a **released** Firefox does the same is not known, and the CI characterisation cannot tell (it also uses Playwright's
+build). So do this on a released Firefox, not Playwright's build, on **each** architecture you can reach: on the **Pi** (Linux arm64, the distribution's Firefox) and on
+an **x64** machine (any desktop), with the HTTPS origin and a test account as above. Record a result for each architecture separately; neither row is a precondition for
+the other. **U24's filing condition (since 2026-12-06):** a stock Firefox that reproduces the failure on **either** architecture is enough for the user to file U24;
+write in the issue which architecture(s) reproduced it. An x64 pass does not block filing, and an x64 failure is a finding in its own right. Because x64 is intermittent
+in Playwright's build, a single x64 pass is weak evidence: if the x64 row passes, repeat steps 2 and 3 in three fresh private windows and record each outcome.
 
 1. Note the Firefox **version** (Help, About Firefox) and the operating system.
 2. Load the app in a private window. Does the **sync wizard** show within a minute? (yes, no, or a blank or stuck page)
 3. Open the console (F12). Note the **first** line that starts with `sqlite3_step() rc=` if there is one, and any `Startup failure` line.
 4. If the wizard shows, configure the sync, unlock, and open a note as in the Steps above, and say whether each worked.
 
-Give each machine its own row (the architecture of the machine, not of the browser build), with COEP at the default:
+Give each machine its own row (the architecture of the machine, not of the browser build), with COEP at the default. Result is **REPRODUCES** (the wizard
+does not show, or a `sqlite3_step() rc=` / `Startup failure` line appears) or **DOES NOT REPRODUCE** (wizard shown and step 4 worked), per row:
 
-| Machine | Release | Wizard | Console |
-|---|---|---|---|
-| arm64 (the Pi) | | | |
-| x64 | | | |
+| Date | Machine | Firefox release | OS | Wizard (per attempt) | Console (first `rc=` line, `Startup failure`) | Result |
+|---|---|---|---|---|---|---|
+| | arm64 (the Pi) | | | | | |
+| | x64 | | | | | |
 
 ## Results
 
