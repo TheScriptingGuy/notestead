@@ -1,7 +1,7 @@
 # ADR-0002: Same-origin reverse proxy from the web origin to the user's Joplin Server
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front (see Amendments). Proposed in Phase A (2026-10-03). Verified by spike S2 (GO-WITH-CONDITIONS, `docs/spikes/S2-same-origin-proxy.md`) and spike S6 (GO-WITH-CONDITIONS, `docs/spikes/S6-cloudflare-tunnel.md`).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, on 2026-11-13 (rule 5 limits) and on 2026-12-06 (rule 6: query dropped, path cleaning) (see Amendments). Proposed in Phase A (2026-10-03). Verified by spike S2 (GO-WITH-CONDITIONS, `docs/spikes/S2-same-origin-proxy.md`) and spike S6 (GO-WITH-CONDITIONS, `docs/spikes/S6-cloudflare-tunnel.md`).
 
 ## Context
 - **The web app syncs from the browser.** Its sync client builds every request as `${sync.9.path}/${path}` (`upstream:packages/lib/JoplinServerApi.ts:203`). Every path the client uses starts with `api/` (`api/items/…`, `api/batch_items`, `api/locks`, `api/sessions`, `api/shares`, `api/share_users`, `api/users/…`; grep of `packages/lib` at `v3.7.21`). Auth is the `X-API-AUTH` header plus `X-API-MIN-VERSION`, with no cookies (`JoplinServerApi.ts:183-184`).
@@ -43,6 +43,8 @@ The user enters `https://<web-host>/joplin-server` as the Joplin Server URL in t
    - **The web app:** it refuses to attach a file of 200 MiB or more (`upstream:packages/app-mobile/components/screens/Note/Note.tsx:1018`), and its 100 MB download limit applies only to unencrypted accounts (L19).
    *(C5: 100 MiB round trip, sha256 equal.)* The front can be stricter: Cloudflare caps request bodies per plan (Free/Pro 100 MB, Business 200 MB). Upstream treats the resulting 413 as "rejected by target", so the item shows as "cannot sync" and the rest of the sync continues (`upstream:packages/lib/file-api-driver-joplinServer.ts:188-193`, `upstream:packages/lib/Synchronizer.ts:810-812`). With E2EE the upload is ≈ 1.34× the attachment, so the web app's practical attachment limit behind Free/Pro is ≈ 74 MB (limitation L16, S6).
 6. **Published notes are never served from the app origin.** `/joplin-server/shares/<id>` redirects to the server's public URL. The server renders user content on its own origin, which holds no OPFS data or secrets. *(C6.)*
+   - **The query string is dropped** (`redir {$JOPLIN_SERVER_PUBLIC_URL}/shares/{re.share.1}`, no `{query}`). The target is built only from the fixed public URL and the alphanumeric id. *(Decided 2026-12-06, M2-S8 Q2; see Amendments.)*
+   - **Caddy cleans and decodes the path before matching.** `//shares/<id>`, `/./shares/<id>`, `/api/../shares/<id>`, `/api/%2e%2e/shares/<id>`, `/api/..%2fshares/<id>` and `/%73hares/<id>` (all under `/joplin-server`) get the same 302. Case changes, a trailing `/` and suffixes (`/SHARES/<id>`, `/shares/<id>/`, `/shares/<id>.html`) don't match and get 404. No spelling returns the note from the app origin. *(M2-S8 C02.)*
 7. **Access-log redaction** of `X-Api-Auth`, `Authorization`, `Cookie`, `Cf-Access-Jwt-Assertion`, `CF-Access-Client-Secret` and the `token` query parameter. *(C8.)*
 8. **No caching or transformation by a front** (gate 1): proxied responses carry `Cache-Control: no-store, no-transform`. *(C10.)*
 
@@ -93,3 +95,11 @@ The headless container reaches the same server **through this proxy** on an inte
 ## Amendments (2026-11-13, M2-S3 F6)
 - **Rule 5's limits corrected.** It called 200 MB "the server's hard limit (`ItemModel.itemSizeHardLimit`)". That was wrong: `itemSizeHardLimit` is 250 000 000 B and is checked on read, while the binding per-upload cap is formidable's default of 200 MiB on the (encrypted) upload. QA found this from the source at `server-v3.7.2` (`docs/test-plans/M2-S3.md` F6), and the architect checked it at the v3.7.21 tree. The practical conclusions stand: about 149 MiB of attachment with E2EE through our proxy, about 74 MB behind Cloudflare Free/Pro (L16). M2-AC7a's 100 MiB binary (≈ 134 MiB encrypted) uploads through the proxy, and headless reads it back with an equal sha256.
 - **Upgrade impact:** the bump checklist (ADR-0005) re-reads `itemSizeHardLimit`, the server's formidable version and its options, and `Note.tsx`'s attach cap at the new tags.
+
+## Amendments (2026-12-06, M2-S8 Q2)
+- **Rule 6 keeps dropping the query string.** Reasons:
+  - Nothing we serve needs it. The web app's publish links are `${sync.9.path}/shares/<id>` with no query (`ShareService.shareUrl()`). Links between published notes (`?note_id=`) are written by the server into the page it renders on its own origin, so they resolve against `JOPLIN_SERVER_PUBLIC_URL` and never pass through our prefix.
+  - A fixed target is the smallest surface: the app origin echoes no request-controlled text into `Location`, which keeps rule 6 trivially reviewable.
+  - Preserving it would be a product change with no user-visible gain today.
+- **Path cleaning stated in rule 6** (M2-S8 C02): equivalent spellings reach the same redirect, and none returns the note.
+- **Revisit if** upstream starts issuing share links from the client with a query (for example for published notebooks with a selected note). The bump checklist (ADR-0005) re-reads `ShareService.shareUrl()` and `personalizedUserContentBaseUrl`; M2-S8 C02's `?note_id=` row pins today's behaviour so a change is noticed.
