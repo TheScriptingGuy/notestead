@@ -171,6 +171,43 @@ export class JoplinWebApp {
 		return screen;
 	}
 
+	// The notebooks of this title that the side menu lists (open it first with openSidebar).
+	public async folderCount(title: string): Promise<number> {
+		return this.folderInSideMenu(title).count();
+	}
+
+	// The side menu is open when its Synchronise (or Cancel) button shows.
+	private async ensureSidebarOpen(): Promise<void> {
+		if (await this.page.getByRole('button', { name: /^(Synchronise|Cancel)$/ }).isVisible()) return;
+		await this.openSidebar();
+	}
+
+	// The guide's removal step (docs/test-plans/M2-S10.md E03): right click is upstream's long press, the menu "Notebook: <title>" has "Delete",
+	// and upstream's prompt dialog (DialogManager, test id prompt-dialog) asks to move the notebook to the trash, with "Cancel" and "OK". With
+	// several notebooks of the same title the first one in the menu is acted on. Returns once the dialog is gone.
+	public async deleteNotebook(title: string): Promise<void> {
+		await this.ensureSidebarOpen();
+		await this.folderInSideMenu(title).first().click({ button: 'right' });
+		const menu = this.page.getByTestId('menu-content-open');
+		await menu.getByRole('heading', { name: `Notebook: ${title}`, exact: true }).waitFor();
+		await menu.getByRole('button', { name: 'Delete', exact: true }).click();
+		const dialog = this.page.getByTestId('prompt-dialog');
+		await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+		await dialog.waitFor({ state: 'hidden' });
+	}
+
+	// The guide's "Empty trash" step: a right click on the side menu's "Trash" opens a menu with "Empty trash", and the prompt dialog
+	// ("This will permanently delete all items in the trash. Continue?") has "Cancel" and "Empty trash". Returns once the dialog is gone.
+	public async emptyTrash(): Promise<void> {
+		await this.ensureSidebarOpen();
+		await this.folderInSideMenu('Trash').click({ button: 'right' });
+		const menu = this.page.getByTestId('menu-content-open');
+		await menu.getByRole('button', { name: 'Empty trash', exact: true }).click();
+		const dialog = this.page.getByTestId('prompt-dialog');
+		await dialog.getByRole('button', { name: 'Empty trash', exact: true }).click();
+		await dialog.waitFor({ state: 'hidden' });
+	}
+
 	// Configuration from the side menu (side-menu-content.tsx: the button is named by _('Configuration')). The side menu closes
 	// on its own when the screen opens.
 	public async openConfiguration(): Promise<ConfigScreen> {

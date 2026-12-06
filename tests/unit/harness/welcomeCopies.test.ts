@@ -107,7 +107,7 @@ describe('M2-S10 welcome copies and server additions', () => {
 
 		test('a conflict copy inside a welcome folder makes the copy incomplete', () => {
 			const s1 = withCopies(1);
-			s1.notes = s1.notes.map((n, i) => (i === 0 ? { ...n, is_conflict: 1 } : n));
+			s1.notes = s1.notes.map(n => (n.title === '4. Tips' ? { ...n, is_conflict: 1 } : n));
 			expect(welcomeCopies(s0, s1, welcomeAtPin).copies[0].complete).toBe(false);
 		});
 

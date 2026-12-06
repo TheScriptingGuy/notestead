@@ -131,3 +131,69 @@ export const welcomeFolders = (s0: Inventory, s1: Inventory, pin: WelcomePin = w
 		return { folderId: f.id, notes: notes.map(n => ({ id: n.id, title: n.title, resources: n.resourceIds.length })), resourceIds: [...new Set(notes.flatMap(n => n.resourceIds))].sort() };
 	});
 };
+
+// ---- Welcome copies (D2, D3) ----
+export interface Copy { folderId: string; complete: boolean; problems: string[]; noteIds: string[]; resourceIds: string[] }
+
+// Groups what a first login added (items in `s1` and not in `s0`) into welcome copies and "others". A copy is an added notebook titled as the pin;
+// it is complete when it holds exactly the pinned notes (each title once, no conflict copy, no extra note), each with its pinned number of
+// resources, and every resource it references is in the account. Everything else added is named by id in `others`. Messages name ids and the
+// pin's titles, never an item's content.
+export const welcomeCopies = (s0: Inventory, s1: Inventory, pin: WelcomePin): { copies: Copy[]; others: string[] } => {
+	const hadFolders = new Set(s0.folders.map(f => f.id));
+	const hadNotes = new Set(s0.notes.map(n => n.id));
+	const hadTags = new Set(s0.tags.map(t => t.id));
+	const hadResources = new Set(s0.resources.map(r => r.id));
+	const addedNotes = s1.notes.filter(n => !hadNotes.has(n.id));
+	const addedFolders = s1.folders.filter(f => !hadFolders.has(f.id));
+	const inAccount = new Set(s1.resources.map(r => r.id));
+	const copyFolders = addedFolders.filter(f => f.title === pin.folderTitle);
+	const copyFolderIds = new Set(copyFolders.map(f => f.id));
+	const referenced = new Set<string>();
+	const copies: Copy[] = copyFolders.map(f => {
+		const notes = addedNotes.filter(n => n.parent_id === f.id);
+		const problems: string[] = [];
+		for (const title of pin.noteTitles) {
+			const same = notes.filter(n => n.title === title);
+			if (same.length === 0) problems.push(`missing note "${title}"`);
+			else if (same.length > 1) problems.push(`note "${title}" is there ${same.length} times (${same.map(n => n.id).sort().join(', ')})`);
+		}
+		for (const n of notes) {
+			if (!pin.noteTitles.includes(n.title)) problems.push(`extra note ${n.id}`);
+			if (n.is_conflict !== 0) problems.push(`note ${n.id} is a conflict copy`);
+			const expected = pin.resourcesPerNote[n.title] ?? 0;
+			if (pin.noteTitles.includes(n.title) && n.resourceIds.length !== expected) problems.push(`note ${n.id} ("${n.title}") has ${n.resourceIds.length} of ${expected} resources`);
+			for (const r of n.resourceIds) {
+				referenced.add(r);
+				if (!inAccount.has(r)) problems.push(`resource ${r} of note ${n.id} is not in the account`);
+			}
+		}
+		return { folderId: f.id, complete: problems.length === 0, problems, noteIds: notes.map(n => n.id).sort(), resourceIds: [...new Set(notes.flatMap(n => n.resourceIds))].sort() };
+	});
+	const copyNoteIds = new Set(copies.flatMap(c => c.noteIds));
+	const others = [
+		...addedFolders.filter(f => !copyFolderIds.has(f.id)).map(f => `notebook ${f.id}`),
+		...addedNotes.filter(n => !copyNoteIds.has(n.id)).map(n => `note ${n.id}`),
+		...s1.tags.filter(t => !hadTags.has(t.id)).map(t => `tag ${t.id}`),
+		...s1.resources.filter(r => !hadResources.has(r.id) && !referenced.has(r.id)).map(r => `resource ${r.id}`),
+	].sort();
+	return { copies, others };
+};
+
+// ---- The server's side (D2) ----
+// New item names that belong to a welcome copy (its notebook, notes, resource items and resource blobs) against the others; `locks/` (the
+// temporary sync locks) is ignored.
+export const serverAdditions = (n0: string[], n1: string[], copies: Copy[]): { copyNames: string[]; others: string[] } => {
+	const had = new Set(n0);
+	const ours = new Set(copies.flatMap(c => [`${c.folderId}.md`, ...c.noteIds.map(n => `${n}.md`), ...c.resourceIds.map(r => `${r}.md`), ...c.resourceIds.map(r => `.resource/${r}`)]));
+	const added = n1.filter(n => !had.has(n) && !n.startsWith('locks/'));
+	return { copyNames: added.filter(n => ours.has(n)).sort(), others: added.filter(n => !ours.has(n)).sort() };
+};
+
+// The problems of one server item's text: `encryption_applied: 1` is there, and none of the pinned titles is in clear. Names the item, never a value.
+export const encryptedItemProblems = (name: string, text: string, titles: string[]): string[] => {
+	const problems: string[] = [];
+	if (!/^encryption_applied: 1$/m.test(text)) problems.push(`${name}: encryption_applied is not 1`);
+	for (const t of titles) if (text.includes(t)) problems.push(`${name}: holds the pinned title "${t}" in clear`);
+	return problems;
+};
