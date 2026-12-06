@@ -67,3 +67,48 @@ Four first-attempt failures, each passing on the retry or a rerun:
 
 ## Disputes
 (none)
+
+## Results (QA executor, Pi arm64, 2026-12-06)
+
+Environment: `NOTESTEAD_WEB_ARTIFACT` = CI artifact 44916780204 (web-bundle-v3.7.21), `NOTESTEAD_KEEP_IMAGE=1`, 1 Playwright worker, Playwright 1.61.1 / chromium-1228. Logs are under `test-results/verify/flake-1/` (git-ignored).
+
+### WO-F1b (F-b, late self-reload)
+| Item | Command | Result | Log |
+|---|---|---|---|
+| Unit | `corepack yarn jest tests/unit/harness/swTimeline.test.ts` | 24 passed (all `classifySelfReload` cases unchanged) | console |
+| M2-AC16-01 + -03, run 1 | `playwright test tests/e2e/m2-s5/upgrade.spec.ts` | 2 passed, 1032 s; -03 annotation `self-reload`: C committed in 18303 ms (1 updated-worker line, 0 not-controlling lines); no `late-L22` | `f1/ac16.run1.log`, `f1/run1-junit.xml` |
+| M2-AC16-01 + -03, run 2 | same | 2 passed, 779 s; `self-reload`: C committed in 17593 ms; no `late-L22` | `f1/ac16.run2.log`, `f1/run2-junit.xml` |
+| Negative control S1 (temporary, reverted, never committed): `classifyLateSelfReload` forced to `late-twice` and the late line forced | `playwright test tests/e2e/m2-s5/upgrade.spec.ts -g M2-AC16-03` | FAILED as intended, 333 s: `Error: the late self-reload: late-twice, SENSITIVITY S1: forced` at `upgrade.spec.ts:151` (`expect(['late-race','late-committed']).toContain(late.outcome)`), step "the local profile opens ..." | `f1/S1b.log`, `f1/S1b-out/` |
+| Note on S1 | an earlier S1 attempt (`f1/S1.log`) hit the 90 m timeout (exit 124) with no test output and left a stack; it was cleaned up and S1 re-run per test (`S1b`), which gave the failure above | | `f1/S1.log` |
+
+No late race occurred locally in the two runs (both took the early "committed" path), as the work order expected; the unit tests are the proof of the late-race decision. After the control both files were restored with `git checkout`; `git diff` is clean and `grep SENSITIVITY` finds nothing. No SQLite failure was seen in any of these runs.
+
+### WO-F2 (F-d characterisation)
+**Trace reading** (`trace-off.zip` of the failed attempt, CI arm64 run 47020085200, unzipped under `~/joplin-web-app-work/spikes/FLAKE-1/fd-trace/`; times relative to the first main-frame request):
+- Main-frame document requests: exactly two. `GET /` at 0 ms (network, `Sec-Fetch-Dest: document`, remote address present) and `GET /` at +123 ms (`Sec-Fetch-Mode: navigate`, **remote address present, no worker-served twin**). Console: `registered` 03:06:57.993, `Reloading page to make use of updated COOP/COEP Service Worker.` .995 (the 2nd navigation, ~120 ms later), `registered` .047. There is no `Reloading page to make use of COOP/COEP Service Worker.` line and no third navigation.
+- Worker-served requests: every sub-resource of the reloaded page (`/environment.js` +138 ms, `/serviceWorker.bundle.js` +149 ms, `/index.css` +158 ms, `/app.bundle.js` +158 ms) has a worker-served twin (response without remote address) paired with the worker's own network `fetch` (+143 to +164 ms). The document `/` at +123 ms has no such twin: **it was not served by the worker**, while requests 15 to 35 ms later were. The worker took the page between the document request and the first sub-resource.
+- Controller: the first and only `swController` evaluation in the trace returned `http://127.0.0.1:42733/serviceWorker.bundle.js` (at 48.9 s, i.e. controlled by then; the trace cannot place the moment more finely than "between +123 ms and 48.9 s", the sub-resource twins place it at about +138 ms).
+- Cache Storage `v1`: 61 `swCacheKeys` evaluations (48.9 s to the 60 s timeout), each listing 22 keys, all assets; `/` is never present.
+- Worker version states: not in this trace (the trace is of the page, not of the worker's lifecycle).
+- Comparison: the retry passed, so the artifact holds no trace of it; the x64 job of this run passed and kept no trace either. F-a's console (plan lines 1 to 5) is the only normal first visit in the evidence.
+
+**H-d verdict: consistent with the trace, not proven.** The 2nd document was fetched from the network while the page's sub-resources were served by the worker 15 to 35 ms later, i.e. the worker activated and claimed the page after the navigation started, so the page was controlled without any navigation the worker served, and `/` was never put in `v1`. That is the race H-d describes. What the trace cannot show is the order inside the worker (activate vs. `clients.claim()`), so the cause stays a hypothesis.
+
+**FL1-C01** (`tests/e2e/harness/first-visit-cache.spec.ts`, `@characterisation`): `NOTESTEAD_CHARACTERISATION_TESTS=1 corepack yarn playwright test tests/e2e/harness/first-visit-cache.spec.ts`: passed, 959 s (test 13.5 m), log `f2/first-visit.log`, rows `f2/first-visit-cache.json`.
+| Count over 30 fresh first visits | n |
+|---|---|
+| both reload lines (updated + not-controlling) | 9 |
+| only the updated line | 21 |
+| neither line | 0 |
+| page controlled | 30 |
+| `/` in Cache Storage `v1` within 30 s | **30** |
+| `/` not cached | **0** |
+| not cached and controlled / not cached with only the updated line | 0 / 0 |
+| browser SQLite failure | 0 |
+| main-frame documents, `N` = network, `W` = worker | 21 x `N W`, 9 x `N N W` |
+
+On the Pi the F-d state was **not reproduced in 30 visits (0/30)**. In every visit the last main-frame document was served by the worker (`W`) and `/` was cached; "only the updated line" is the normal case (21/30), so its absence of the second line does not by itself mean a failure. The F-d visit differs in exactly the way H-d says: its second document was `N`, not `W`. The control (both lines imply `/` cached) held. The result gives an upper bound of about 10 % (rule of three, 3/30) for the rate on the Pi; it does not measure CI arm64's rate.
+
+### Questions for the planner (Q1)
+1. Does 0/30 on the Pi, with the trace pattern `N N` (2nd document not worker-served) in F-d against `N W`/`N N W` in all 30 Pi visits, settle Q1 as "H-d consistent, rate on the Pi below about 10 %, CI-specific timing", or is a larger N or a CI-run characterisation (the same spec on the `ubuntu-26.04-arm` runner, scheduled) wanted?
+2. Q2b (architect): the F-d first visit is a user-visible first-visit gap only if it can occur for users; the spec shows it did not on the Pi in 30. Whether M2-AC15-01 is reworded stays open; nothing in `offline.spec.ts` was touched.
