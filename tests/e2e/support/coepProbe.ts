@@ -1,7 +1,7 @@
 // The COEP probe (docs/test-plans/M2-S7.md D2, H-COI-01): a local HTTPS server that serves the three probe images a note body can
 // embed, so the M2-AC17 specs can see what Chromium does with an external image under each effective policy without the internet.
 //   - It runs in the Playwright worker process, on 127.0.0.1 and a free port, with a throwaway self-signed certificate made at worker
-//     start with `openssl` in a temp directory that teardown removes. Nothing here is committed.
+//     start with `openssl` (tests/e2e/support/selfSigned.ts, shared with the M2-S8 public front) that teardown removes. Nothing here is committed.
 //   - The browser reaches it as https://probe.notestead.test/ (port 443, the reserved .test TLD) through `--host-resolver-rules`,
 //     added to the launch options of the specs that use `coepTest` only. Port 443 keeps the URL on the default port, which upstream's
 //     page CSP (`img-src … https://*`) allows; `https://127.0.0.1:<port>` would be blocked by the CSP whatever the COEP.
@@ -10,13 +10,10 @@
 //     Policy, `cross-origin` and `same-origin`. The hit log keeps, per request, the token, the variant, the time, `sec-fetch-mode` and
 //     whether a cookie came: never another header and never a query string.
 //   - /plain.html is a page on the probe origin with no COOP and no COEP (the negative control of the isolation reading).
-import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import type { Server } from 'node:https';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { makeSelfSigned } from './selfSigned.ts';
 import { pngBytes } from './testFiles.ts';
 import { test as base } from './fixtures.ts';
 
@@ -55,18 +52,10 @@ const corpHeader: Record<ProbeVariant, Record<string, string>> = {
 };
 
 export const startCoepProbe = async (): Promise<{ probe: CoepProbe; stop: () => Promise<void> }> => {
-	const dir = mkdtempSync(join(tmpdir(), 'nst-coep-'));
-	const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
-		'-subj', `/CN=${probeHost}`, '-addext', `subjectAltName=DNS:${probeHost}`, '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')], { encoding: 'utf8' });
-	if (made.error || made.status !== 0) {
-		rmSync(dir, { recursive: true, force: true });
-		throw new Error(`the COEP probe needs \`openssl\` to make its throwaway certificate (H-COI-01): ${made.error ? made.error.message : `exit ${made.status}: ${made.stderr.slice(-300)}`}`);
-	}
-	const key = readFileSync(join(dir, 'key.pem'));
-	const cert = readFileSync(join(dir, 'cert.pem'));
+	const tls = makeSelfSigned(probeHost, 'the COEP probe (H-COI-01)');
 	const png = pngBytes('coep-probe', { width: 7, height: 5 });
 	const hitLog = new Map<string, ProbeHit[]>();
-	const server: Server = createServer({ key, cert }, (req, res) => {
+	const server: Server = createServer({ key: tls.key, cert: tls.cert }, (req, res) => {
 		const path = new URL(req.url ?? '/', `https://${probeHost}`).pathname;
 		const image = /^\/([0-9a-f]{16})\/(nocorp|corp-cross|corp-same)\.png$/.exec(path);
 		if (image) {
@@ -106,7 +95,7 @@ export const startCoepProbe = async (): Promise<{ probe: CoepProbe; stop: () => 
 				server.close(() => resolve());
 				server.closeAllConnections();
 			});
-			rmSync(dir, { recursive: true, force: true });
+			tls.remove();
 		},
 	};
 };
