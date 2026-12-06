@@ -213,6 +213,7 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 				await expect.poll(() => app.folderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [500], message: 'one "Welcome!" notebook fewer in the side menu' }).toBe(now);
 				remaining = now;
 			}
+			await app.closeSidebarIfOpen();
 		});
 		await test.step('web sync, headless sync: every copy item is in the trash (deleted_time > 0), and the seed is intact', async () => {
 			await syncWebOnce(app, ctx.network);
@@ -225,6 +226,7 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 		});
 		await test.step('the Trash: right-click, Empty trash, confirm', async () => {
 			await app.emptyTrash();
+			await app.closeSidebarIfOpen();
 		});
 		await test.step('web sync, headless sync: no welcome folder or note is left, in REST (with deleted) or on the server; the seed is intact', async () => {
 			await syncWebOnce(app, ctx.network);

@@ -90,6 +90,12 @@ export class JoplinWebApp {
 		await this.page.getByRole('button', { name: 'Close side menu', exact: true }).click();
 	}
 
+	// Closes the side menu when it is open and does nothing when it is not (upstream leaves it open after a notebook was deleted or the trash
+	// emptied from its menu; the web sync starts from the note list).
+	public async closeSidebarIfOpen(): Promise<void> {
+		if (await this.page.getByRole('button', { name: /^(Synchronise|Cancel)$/ }).isVisible()) await this.closeSidebar();
+	}
+
 	// The side menu's sync report (Synchronizer.reportToLines: "Completed: …", "Last error: …"); '' when none is shown.
 	// The report is one text element whose lines are joined with newlines, and "Completed:" comes after any "Created …" or
 	// "Updated …" lines, so the match is not anchored (docs/test-plans/M2-S1.md Finding F2).
