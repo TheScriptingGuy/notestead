@@ -152,3 +152,39 @@ A hang without output is a harness bug until shown otherwise (strategy §6), eve
 - **QA executor:** WO-F2b, WO-F2c, WO-F3 in `docs/test-plans/FLAKE-1-work-orders.md` (updated today).
 - **Architect:** Q2a and Q2b (R3); docs only; dispatched when the orchestrator chooses (one agent at a time); it does not block the merge.
 - **Orchestrator:** record F-e and the counts in STATUS (FLAKE-1: F-b/F-e late L22 on CI arm64 x2; F-d first-visit 1; L20 F-a, F-c); no user approval is needed for R1 or R2 as ruled.
+
+## Results part 2 (QA executor, Pi arm64, 2026-12-06): WO-F2b, WO-F2c, WO-F3
+Environment as part 1. Logs under `test-results/verify/flake-1/` (git-ignored). Commits: `a2be9be` (RED), `ff975f7` (classifier, seam, FL1-C01), `90ccfa3` (M2-AC15-01 diagnostic).
+
+### WO-F2b RED (FL1-U02)
+`corepack yarn jest tests/unit/harness/swTimeline.test.ts`: 7 new cases failed with `ReferenceError: classifyFirstVisitCache is not defined`, the 24 existing cases passed (`f2b/red.log`). Note: the RED commit did not add the import to the test file's import line (the failure is the missing export either way); the import was added in the GREEN commit, which changed no assertion.
+
+### WO-F2c GREEN
+- Unit: 32 cases pass (24 old unchanged, fl1-u02-1..8; the 8th covers the helper `firstVisitDocuments`, which pairs each main-frame response with the earliest requested-navigation or started-loading event before its commit, from the end when counts differ).
+- The seam: `startUnlocked(fx, label, { recordFirstVisit: true })` (default off; only M2-AC15-01 passes it) calls `watchDocuments` (it was NOT active on that context before) and `recordSwTimeline` between `appContexts.open` and `openUnlockedWebApp`, and returns the recorder as `Started.sw`.
+- `offline.spec.ts` change: the cache-fill poll in `waitForCacheFilled` is wrapped; on failure the same error is rethrown with ` | first-visit: <outcome> (<parts>)` appended and a `first-visit` annotation is recorded; on success the annotation is recorded after the online step. Nothing else changed; M2-AC15-02 is untouched (it has no recorder, so the catch rethrows nothing different).
+- **FL1-C01 rerun** (`f2c/first-visit.log`, `f2c/first-visit-cache.json`, 957 s, passed): 30 visits; both lines 6, only the updated line 24, neither 0; controlled 30; `/` cached 30; not cached 0; `firstVisit`: `worker-served` 30, `first-visit-claim` 0, `other` 0; SQLite failures 0. The recorder did not change the 30/30 picture. The new control (no cached visit classified `first-visit-claim`) held.
+- **M2-AC15-01/-02** (`f2c/ac15.run1.log`, `ac15.run2.log`): both runs 2 passed (557 s, 552 s). Annotation of run 2: `worker-served (documents N W; controller set; / cached)` (`f2c/run2-junit.xml`). Run 1's annotation was not captured (the next run overwrote the JUnit file; my copy step was missing). To close the gap a third run of M2-AC15-01 alone (`f2c/ac15.run3-01only.log`, 439 s) passed: `worker-served (documents N N W; controller set; / cached)` (`f2c/run3-junit.xml`).
+- **Negative control S2** (temporary, reverted, never committed; `f2c/S2.log`, `f2c/S2-out/`, `f2c/S2-junit.xml`): the poll wanted an extra `'/__flake1_s2__'`. M2-AC15-01 failed after 248 s at the cache-fill poll, `Error: Cache Storage v1 holds every cacheable path of the online load ... Timeout 60000ms exceeded while waiting on the predicate | first-visit: worker-served (documents N W; controller set; / cached)`, never `first-visit-claim`. `git checkout` restored the file; `grep -r __flake1_s2__ tests` finds nothing, tree clean.
+
+### WO-F3
+1. **F-c trace comparison** (`fc-trace/`, CI x64 47067901271, unzipped under `~/joplin-web-app-work/spikes/FLAKE-1/fc-trace/`): main-frame documents `GET /` at 0 ms (network, remote address 127.0.0.1) and `GET /` at +90 ms with **no remote address** (worker-served), with the worker's own `fetch` of `/` at +99 ms; sub-resources at +115 to +129 ms worker-served: pattern `N W`. Console: one `Reloading page to make use of updated COOP/COEP Service Worker.` line (the not-controlling line absent), `registered` before and 36 ms after; `/` is in `v1` (the test body passed its cache-fill assertions). It matches the expected normal pattern and the F-d contrast is exactly as H-d says: F-d's second document had a remote address (`N N`), F-c's did not (`N W`). No finding beyond that.
+2. **The S1 hang** (`f1/S1.log`, the stale stack `stale-stack/1796579885`): the log holds only the two globalSetup banner lines, then `# duration 5400 s; exit 124`. There is no `Running N tests` line. The stack's logs show the four image builds finished (`build-web` 12:51:21, headless :57, device :59, dns-watch 12:52:01 on 2026-12-05) and **no `compose-01-up-core.log` was ever written** (every other run writes it 20 to 60 s after the last build). So it stopped in globalSetup after the image builds and before/inside the first `podman compose up -d server web` (`upCore`), and no test body ran. Cause: not found in `tests/**` as a logic fault; every wait in that path is bounded (`composeUp` 10 min, `podmanSync` 5 min). The one unbounded shape is `spawnSync(... { timeout })` in `stack.ts` (`podmanSync`, `composeSync`): the timeout sends SIGTERM only, and `spawnSync` does not return while a child that ignores SIGTERM (podman in an uninterruptible state) is still alive, so a stuck host `podman` would hang the node process regardless of the 5-minute bound. That is a hypothesis, not shown. **Open observation for the planner**; a cheap hardening to consider is `killSignal: 'SIGKILL'` on those `spawnSync` calls. No hang of this kind occurred in any run of this record.
+3. **RU-16 at head `90ccfa3`**, one job at a time, logs in `f3/`:
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn test:acceptance` | 327 tests, 327 pass, 0 fail, 0 skipped | 829 s | `f3/acceptance.log` |
+| `corepack yarn lint` (eslint, tsc x3) | clean | 90 s | `f3/lint.log` |
+| `corepack yarn jest tests/unit/harness tests/integration/harness` | 49 suites, 436 tests pass | 30 s | `f3/jest-harness.log` |
+| `corepack yarn check:workflows` | OK | 4 s | `f3/check-workflows.log` |
+
+No SQLite failure, no hang, and no L20 occurrence in any run of this part.
+
+### Per criterion
+| Criterion | Status |
+|---|---|
+| FL1-U02 (classifier) | PASS, 32 unit cases |
+| FL1-E02 (M2-AC15-01 diagnostic) | PASS, annotation `worker-served` in runs 2 and 3; S2 failure carries the classification |
+| FL1-C01 (rerun with `firstVisit`) | PASS, 30/30 `worker-served`, 0 claims |
+| M2-AC15-01 / -02 | PASS, three runs of -01 and two of -02 |
+| RU-16 | PASS |
