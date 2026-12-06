@@ -171,9 +171,15 @@ export class JoplinWebApp {
 		return screen;
 	}
 
+	// A notebook button of the side menu whose title may be preceded by the notebook's emoji icon: the welcome notebook has one, so its
+	// accessible name is "👋 Welcome!" (upstream side-menu-content.tsx renders the icon inside the button).
+	private notebookButton(title: string): Locator {
+		return this.page.getByRole('button', { name: new RegExp(`^(?:\\p{Extended_Pictographic}\\uFE0F?\\s)?${escapeRegExp(title)}$`, 'u') });
+	}
+
 	// The notebooks of this title that the side menu lists (open it first with openSidebar).
 	public async folderCount(title: string): Promise<number> {
-		return this.folderInSideMenu(title).count();
+		return this.notebookButton(title).count();
 	}
 
 	// The side menu is open when its Synchronise (or Cancel) button shows.
@@ -187,7 +193,7 @@ export class JoplinWebApp {
 	// several notebooks of the same title the first one in the menu is acted on. Returns once the dialog is gone.
 	public async deleteNotebook(title: string): Promise<void> {
 		await this.ensureSidebarOpen();
-		await this.folderInSideMenu(title).first().click({ button: 'right' });
+		await this.notebookButton(title).first().click({ button: 'right' });
 		const menu = this.page.getByTestId('menu-content-open');
 		await menu.getByRole('heading', { name: `Notebook: ${title}`, exact: true }).waitFor();
 		await menu.getByRole('button', { name: 'Delete', exact: true }).click();
