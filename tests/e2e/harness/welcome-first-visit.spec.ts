@@ -3,6 +3,8 @@
 // resources, the app starts of the context's console with the welcome task's outcome and the reload lines, the first-visit outcome of the
 // service-worker timeline, the copies' `created_time` against each start's welcome End), and the planner's pre-registered stop rules (D1) read it.
 // Values are titles, ids, times and counts: no bodies, no secrets.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { syncHeadlessOnce, serverItemNames } from '../../stack/stack.ts';
 import { waitFor } from '../../support/poll.ts';
 import { requireUpstreamBundle } from '../support/bundle.ts';
@@ -77,7 +79,15 @@ test.describe('M2-S10 welcome notebook characterisation', () => {
 				serverNamesAdded: names.filter(n => !n0.includes(n)).length,
 				addedTags: s1.tags.length - s0.tags.length,
 			};
-			await test.info().attach('welcome-first-visit.json', { body: JSON.stringify(record, null, 2), contentType: 'application/json' });
+			const json = JSON.stringify(record, null, 2);
+			await test.info().attach('welcome-first-visit.json', { body: json, contentType: 'application/json' });
+			// A passing test keeps no attachment body on disk: with NOTESTEAD_H01_OUT the record is also written there (one file per run).
+			const out = process.env.NOTESTEAD_H01_OUT;
+			if (out) {
+				mkdirSync(out, { recursive: true });
+				writeFileSync(join(out, `welcome-first-visit-${test.info().repeatEachIndex}.json`), json);
+			}
+			test.info().annotations.push({ type: 'welcome-first-visit-json', description: JSON.stringify(record) });
 			test.info().annotations.push({ type: 'welcome-first-visit', description: `${record.copyCount} copies (complete: ${copies.map(c => c.complete ? 'y' : 'n').join('')}); ${starts.length} starts; welcome ${starts.map(s => s.welcome).join(',')}; reloads ${starts.map(s => s.reloads.map(r => r.kind).join('+') || '-').join(' | ')}` });
 			expect(record, 'the record was written').toBeDefined();
 		});
