@@ -26,7 +26,7 @@ This file is for the next Claude Code session acting as orchestrator. Read `CLAU
   - Never force-push.
 - **After each merge:** remove dangling notestead test images (label `io.github.thescriptingguy.notestead.test`). Never touch byparr images or containers.
 - **gh CLI:** `~/joplin-web-app-work/tools/gh/bin/gh` (not on PATH); see the memory `gh-cli.md`.
-  - The token was in the old session's scratchpad (`.ghtok`), which may be gone. If so, ask the user for a fresh fine-grained PAT (Actions/Contents read on TheScriptingGuy/notestead).
+  - The token is in the repo's gitignored `.env` (mode 600) as `GH_TOKEN=…`. Load it with `set -a; . /home/wessell/Joplin-Web-App/.env; set +a`. If it has been revoked, ask the user for a fresh fine-grained PAT (Actions/Contents read on TheScriptingGuy/notestead).
   - Never print it, and never write it into the repo.
 
 ## Where the work is
