@@ -11,6 +11,8 @@ import { syncWebThenHeadless } from '../support/flows.ts';
 import { restSnapshot, compareSnapshots, snapshotProblems } from '../support/snapshot.ts';
 import { NoteScreen, appStartTimeoutMs } from '../support/pages/joplinWebApp.ts';
 import { swCacheKeys, swController, cacheableLoadPaths } from '../support/swState.ts';
+import { documentPolicies } from '../support/swPhase.ts';
+import { classifyFirstVisitCache, firstVisitDocuments } from '../support/swTimeline.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { expectNetworkPolicy, goOffline, goOnline, newToken, serverUnreachable, restBody, startUnlocked, typeIntoNote } from '../support/upgradeFlows.ts';
 import type { Started } from '../support/upgradeFlows.ts';
@@ -25,13 +27,32 @@ const waitForCacheFilled = async (s: Started): Promise<string[]> => {
 	expect(await s.ctx.page.evaluate(async () => (await fetch('/manifest.json')).status), 'the probe page is available online').toBe(200);
 	await expect.poll(async () => (await swCacheKeys(s.ctx.page)).includes('/manifest.json'), { timeout: 60_000, intervals: [500], message: 'the probe page is in Cache Storage v1' }).toBe(true);
 	let missing: string[] = [];
-	await expect.poll(async () => {
-		const wanted = cacheableLoadPaths(s.ctx.network.entries(), s.origin);
-		const have = new Set(await swCacheKeys(s.ctx.page));
-		missing = wanted.filter(p => !have.has(p));
-		return missing;
-	}, { timeout: 60_000, intervals: [1_000], message: 'Cache Storage `v1` holds every cacheable path of the online load' }).toEqual([]);
+	try {
+		await expect.poll(async () => {
+			const wanted = cacheableLoadPaths(s.ctx.network.entries(), s.origin);
+			const have = new Set(await swCacheKeys(s.ctx.page));
+			missing = wanted.filter(p => !have.has(p));
+			return missing;
+		}, { timeout: 60_000, intervals: [1_000], message: 'Cache Storage `v1` holds every cacheable path of the online load' }).toEqual([]);
+	} catch (error) {
+		// FLAKE-1 F-d diagnostic only: the same error, with the first-visit classification appended; it never turns a failure into a pass
+		if (!s.sw) throw error;
+		const state = await firstVisitState(s);
+		test.info().annotations.push({ type: 'first-visit', description: state });
+		await s.sw.stop();
+		throw new Error(`${error instanceof Error ? error.message : String(error)} | first-visit: ${state}`, { cause: error });
+	}
 	return cacheableLoadPaths(s.ctx.network.entries(), s.origin);
+};
+
+// FLAKE-1 F-d diagnostic: what the first visit's cache state was (FL1-U02). It never decides pass or fail.
+const firstVisitState = async (s: Started): Promise<string> => {
+	if (!s.sw) return 'not recorded';
+	const documents = firstVisitDocuments(s.sw.events, await documentPolicies(s.ctx.page));
+	const controlled = (await swController(s.ctx.page)) !== null;
+	const rootCached = (await swCacheKeys(s.ctx.page)).includes('/');
+	const r = classifyFirstVisitCache({ documents, events: s.sw.events, controlled, rootCached });
+	return `${r.outcome} (${r.parts.join('; ')})`;
 };
 
 const mainScreenAfterOnlineLoad = async (s: Started): Promise<string[]> => {
@@ -50,7 +71,7 @@ test.describe('M2-S5 offline reload', () => {
 
 	test('M2-AC15-01 offline, a reload opens the app from the service-worker cache with the notes readable, and an offline edit syncs once online', async ({ stack, e2eeAccount, headlessService, dataApi, extraWebs, appContexts, testBundles }) => {
 		await requireUpstreamBundle(stack, 'M2-S5');
-		const s = await startUnlocked({ stack, e2eeAccount, extraWebs, appContexts, testBundles }, 'off');
+		const s = await startUnlocked({ stack, e2eeAccount, extraWebs, appContexts, testBundles }, 'off', { recordFirstVisit: true });
 		const { app, ctx } = s;
 		const note1 = s.notes[0];
 		const token = newToken();
@@ -60,6 +81,10 @@ test.describe('M2-S5 offline reload', () => {
 			await syncWebThenHeadless(app, ctx.network, stack, headlessService);
 			seedSnapshot = restSnapshot(dataApi);
 			const cached = await mainScreenAfterOnlineLoad(s);
+			if (s.sw) {
+				test.info().annotations.push({ type: 'first-visit', description: await firstVisitState(s) });
+				await s.sw.stop();
+			}
 			test.info().annotations.push({ type: 'cache', description: `${cached.length} paths cached: ${cached.slice(0, 12).join(' ')}${cached.length > 12 ? ' …' : ''}` });
 		});
 

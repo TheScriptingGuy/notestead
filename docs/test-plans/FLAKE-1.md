@@ -1,0 +1,190 @@
+# Test plan: FLAKE-1 Repeat first-attempt failures of M2-AC16-03 and M2-AC15-01
+
+- **Origin:** M2-S7 RU-18 (`docs/test-plans/M2-S7.md`, planner check of the proof run). Strategy §6: a test that is flaky twice in a week is a bug with a root cause and an owner.
+- **Owner:** QA (planner: analysis and rulings; executor: the work orders). The senior engineer only if a product cause is found (none so far: see the findings).
+- **Branch:** `feat/FLAKE-1-sqlite-attempt1`, cut from `main` at `1c02ae4` (M2-S7 merged as `ece1134`).
+- **Planner:** QA specialist (Opus), 2026-12-05.
+
+## Scope
+Four first-attempt failures, each passing on the retry or a rerun:
+
+| ID | Test | Where | Run, attempt | Evidence |
+|---|---|---|---|---|
+| **F-a** | M2-AC16-03 (M2-S5 bundle upgrade, the worker changes) | Pi arm64, M2-S7 Part D full run | local, 2026-12-03, attempt 1 (rerun passed) | `test-results/verify/m2-s7/partd/e2e-full.log`; `test-results/verify/m2-s7/prev-output/firefox-1796298802/m2-s5-upgrade-M2-S5-bundle-1313e--changes-the-service-worker-chromium/` (`web-sqlite-up.json`, `browser-console-up.log`, `trace-up.zip`) |
+| **F-b** | M2-AC16-03 | CI `ubuntu-26.04-arm` | e2e 47067901271 (M2-S7 proof run, `a52189e`), attempt 1 (retry passed) | `~/joplin-web-app-work/ci-evidence/47067901271/test-results-e2e-ubuntu-26.04-arm/test-results/e2e/output/m2-s5-upgrade-…-chromium/` (`error-context.md`, `browser-console-up.log`, `trace-up.zip`); job log `ubuntu-26.04-arm-job-144119590118.log:1336-1404` |
+| **F-c** | M2-AC15-01 (M2-S5 offline reload) | CI `ubuntu-26.04` x64 | e2e 47067901271, attempt 1 (retry passed) | `…/47067901271/test-results-e2e-ubuntu-26.04/test-results/e2e/output/m2-s5-offline-…-chromium/` (`web-sqlite-off.json`, `browser-console-off.log`, `trace-off.zip`) |
+| **F-d** | M2-AC15-01 | CI `ubuntu-26.04-arm` | e2e 47020085200 (DNS-2 M3, `main`), attempt 1 (retry passed) | `~/joplin-web-app-work/ci-evidence/47020085200/test-results-e2e-ubuntu-26.04-arm/test-results/e2e/output/m2-s5-offline-…-chromium/`; job log `ubuntu-26.04-arm-job-143959430831.log:1039-1110` |
+
+**The premise "each failed on attempt 1 with a browser SQLite failure" holds for two of the four only.** Each test failed twice in a week, but each of its two failures has a different cause.
+
+## Findings (planner, from the existing evidence)
+### F-a: an L20 occurrence (qualifying), the test itself passed
+- The test body passed; the test failed only at teardown, on WS-1: `SQLite step: rc 10, SELECT notes (console line 319)` (`fixtures.ts:402`).
+- `web-sqlite-up.json`: `rc 10` (`SQLITE_IOERR`) on a **read**, the shared-notes `SELECT … JOIN folders … is_shared = 1`, **main** database, `startupFailed: false`, `qualifies: true`. The console line is at 11:25:58, in the bundle-A phase, about 1.5 minutes before the upgrade's reload (11:27:36). No `OPFS syncer … async error` line.
+- That is ARCHITECTURE L20's "unproven trigger" in the form of occurrence 4 (M2-S3: `rc -1` on a `SELECT` of the shared folders): a failed read, no data changed. It meets every qualifying condition of the L20 tie (an `rc 10` line, a WS-1-only failure, `web-sqlite.json` attached, nothing else failing).
+- **No harness cause is indicated.** The failing statement is upstream's own read during sync, in the phase before any harness action on the worker. The measured rate without the harness (worklog §11: 2.6 % of app starts on the Pi) covers it: the full local run starts the app about 25 times.
+- **Verdict: L20 occurrence.** Under the L20 tie it is recorded, not re-run to green (the Part D record already shows it as a failure). One occurrence in that run, so no HARD STOP.
+
+### F-b: not SQLite; upstream's late worker self-reload left the tab loading (L22), after the test's L22 handling had finished
+- The failure is the step "the local profile opens" (`upgrade.spec.ts:138`): the Sidebar button never appeared in 180 s; the page snapshot is the `Loading…` progress bar. No SQLite failure line in that attempt (only the spellfix1 line, which never qualifies), and no `web-sqlite-up.json`.
+- The console (`browser-console-up.log`, CI arm64): the bundle-B2 page **started the app and synced** (`Synchronizer: Operations completed` at 09:16:14.318, the revision service started at .426), and then **at 09:16:14.853 logged `Reloading page to make use of updated COOP/COEP Service Worker.`**, registered at .908, and logged nothing more until the 180 s timeout. That is L22's stuck tab exactly ("the page that started the reload has opened the profile and keeps syncing; one manual reload completes it").
+- **Why the test did not handle it.** The B2 path's step "the worker was updated" (`upgrade.spec.ts:106-135`) classifies the update right after the load (`classifySelfReload`). Its outcomes `committed` and `updated-at-navigation` end the wait at once; only the `race` outcome does L22's user reload. Here the update had already been taken at the navigation (the step passed, so the outcome was `committed` or `updated-at-navigation`, and the updated-worker line count was then 0). Upstream's page script then fired `updatefound` **about 4.7 s after the load**, after the classification, and reloaded. That reload is the L22 race, but it happened outside the window the test watches.
+- **Verdict: a harness (test design) cause, on upstream's known L22 behaviour.** Not an L20 occurrence, not a product defect of ours. The user-facing behaviour is already documented (L22, upstream draft U21). The test must treat a late self-reload as the same L22 race: wait for it through the whole "local profile opens" step and apply the one documented user reload. The fix is WO-F1. It is not a weakening: L22's handling is already accepted for the early race (M2-S5 RU-13, RU-17, RU-24), the "at most one updated-worker reload line" rule extends to the whole test, and the data assertions stay unchanged.
+
+### F-c: an L20 occurrence on x64 (qualifying), the test itself passed
+- The test failed only at teardown on WS-1: `SQLite step: rc 10, INSERT logs (console line 433)` (`web-sqlite-off.json`: **log** database, `startupFailed: false`, `qualifies: true`).
+- L20's mildest form ("a log line is lost; nothing else happens"). The L20 scan of that run counted it (1 qualifying occurrence on x64; M2-S7 Results part 4, row 6).
+- **Verdict: L20 occurrence, on x64.** ARCHITECTURE L20 says "x64 is not measured yet, and nothing so far shows the defect is specific to arm64"; this is an x64 occurrence in CI (counted, never blocking, per the tie). It is evidence for the architect (Q2 below), not a test change.
+
+### F-d: not SQLite; the document `/` was never put in the worker's cache on that first visit
+- The failure is `waitForCacheFilled` (`offline.spec.ts:33`): after 60 s, Cache Storage `v1` still lacked `/`, while the page **was controlled** (the `swController` poll on line 40 passed before it). No SQLite line qualifies.
+- The console shows **one** self-reload (`Reloading page to make use of updated COOP/COEP Service Worker.` at 03:06:57.995, registered at .047 s later) and **no** `Reloading page to make use of COOP/COEP Service Worker.` (the "not controlling" reload). On a normal first visit both appear (F-a's console, lines 1 to 5, shows the two). Upstream's worker caches `/` only from a navigation it serves (`serviceWorker.ts:145-164`).
+- **Hypothesis H-d (upstream race, not proven):** on the reloaded page the new worker was not yet `active` when the page script ran, so the "not controlling" reload did not happen (`serviceWorker.ts:281-286` checks `registration.active && !controller`). The worker then activated and took the page by `clients.claim()` (`:44`). The page became controlled without a navigation through the worker, so `/` was never fetched by it and never cached. An offline reload in that state would find no cached `/`. On arm64 the install is slower, which would make the race likelier there.
+- **If H-d holds, the test is right to fail:** M2-AC15-01 is "after an online load, an offline reload opens the app", and on such a first visit a user's offline reload would fail too. It would then be an upstream first-visit gap (a limitation for the architect and an upstream candidate), not a harness bug. An extra online reload in the test before going offline would hide it, so it is **not** an acceptable fix without the architect's ruling.
+- **Verdict: open, characterise first (WO-F2).** Not L20.
+
+## Planner decisions
+- **D1.** F-a and F-c are recorded as L20 occurrences under the tie (ARCHITECTURE L20, test-run policy). No test change; they stay visible as failures (F-a) and flaky (F-c). The orchestrator adds them to the L20 count in STATUS (story M2-S7: 2, one per architecture).
+- **D2.** F-b is fixed in the test (WO-F1): a late `updatefound` self-reload after the classification is the same L22 race.
+- **D3.** F-d is characterised before any change (WO-F2): confirm or refute H-d from the trace, and measure the rate on the Pi with a gated characterisation spec. Then the planner rules, and the architect if H-d holds.
+- **D4.** No product change is indicated by any of the four. The senior engineer is not involved unless WO-F2 shows one.
+
+## Tests and work items
+| ID | What | Layer | Negative control | Owner |
+|---|---|---|---|---|
+| **FL1-U01** | `classifySelfReload` (or a new pure function next to it in `swTimeline.ts`) reports a **late** self-reload: an updated-worker line after the classification time, then no main-frame navigation committed and no `GET /` within the window → `late-race`; with a committed navigation and `GET /` after the line → `late-committed` | unit (`tests/unit/harness/swTimeline.test.ts`) | the F-b timeline (synthetic, modelled on its console times: load at 0, sync done at +4.2 s, line at +4.7 s, nothing after) must give `late-race`; a timeline without a late line keeps today's outcome (every existing case unchanged) | QA executor, WO-F1 |
+| **FL1-E01** | M2-AC16-03's step "the local profile opens" watches for a late updated-worker line from `consoleMark` until the Sidebar shows; on `late-race` it applies `userReload` once and asserts it commits, annotates `late-L22`; "at most one updated-worker reload line" is checked over the whole test, not only the classification window | E2E (`tests/e2e/m2-s5/upgrade.spec.ts`) | a second updated-worker line still fails; a user reload that does not commit still fails; the data step is unchanged | QA executor, WO-F1 |
+| **FL1-U02** | `classifyFirstVisitCache` (pure, `swTimeline.ts`): from the main-frame documents of the online phase (`fromServiceWorker` per document, in order), the CDP timeline (`frameStartedLoading`, `workerVersionUpdated`), whether the page is controlled and whether `/` is in `v1`, it returns `first-visit-claim` (H-d's full signature), `worker-served`, or `other` (strict) | unit | the F-d timeline gives `first-visit-claim`; `N W` and `N N W` give `worker-served`; `N N` with the activation **before** the last navigation started, or with no activation event, gives `other` (H-d refuted or unproven) | QA executor, WO-F2b/c (ruling R1) |
+| **FL1-E02** | M2-AC15-01 records the `off` context's CDP timeline from before its first navigation; when the cache-fill poll fails, the failure message and an annotation `first-visit` carry `classifyFirstVisitCache`'s outcome and parts; on a pass the annotation records `worker-served` | E2E (`tests/e2e/m2-s5/offline.spec.ts`, diagnostic only) | sensitivity S2: the poll forced to wait for a path never cached → the test fails, and the message carries `worker-served` or `other`, never `first-visit-claim` | QA executor, WO-F2c (ruling R1) |
+| **FL1-C01** | first-visit characterisation: N fresh contexts on a test `web`, each records the reload lines, the controller, whether `/` is in Cache Storage `v1` once the app is up, and whether the `/` document request was served by the worker | E2E `@characterisation` (`tests/e2e/harness/first-visit-cache.spec.ts`, run only with `NOTESTEAD_CHARACTERISATION_TESTS=1`) | a visit with both reload lines must have `/` cached (the control); the spec asserts nothing about the rate, it records it | QA executor, WO-F2 |
+
+## Questions
+- **Q1 (planner, after WO-F2):** does H-d hold, and at what rate on the Pi? **Answered: ruling R1 (2026-12-06).**
+- **Q2 (architect, not blocking; framed in ruling R3):** (a) L20's "x64 is not measured yet" is now out of date: CI x64 counted an occurrence (F-c, run 47067901271, `INSERT logs` rc 10). (b) If WO-F2 confirms H-d: a limitation ("right after the first visit, going offline may not work until the app was loaded once more online") and an upstream candidate (the worker should cache the document it takes by `clients.claim()`, or the page should reload when the worker activates) — and whether M2-AC15-01 is reworded or the test keeps failing on the race.
+
+## Out of scope
+- The L20 root cause in sqlite-wasm's VFS (U14, upstream).
+- L22 itself (U21, upstream).
+- Firefox (M2-S7, ADR-0007 A6).
+
+## Disputes
+(none)
+
+## Results (QA executor, Pi arm64, 2026-12-06)
+
+Environment: `NOTESTEAD_WEB_ARTIFACT` = CI artifact 44916780204 (web-bundle-v3.7.21), `NOTESTEAD_KEEP_IMAGE=1`, 1 Playwright worker, Playwright 1.61.1 / chromium-1228. Logs are under `test-results/verify/flake-1/` (git-ignored).
+
+### WO-F1b (F-b, late self-reload)
+| Item | Command | Result | Log |
+|---|---|---|---|
+| Unit | `corepack yarn jest tests/unit/harness/swTimeline.test.ts` | 24 passed (all `classifySelfReload` cases unchanged) | console |
+| M2-AC16-01 + -03, run 1 | `playwright test tests/e2e/m2-s5/upgrade.spec.ts` | 2 passed, 1032 s; -03 annotation `self-reload`: C committed in 18303 ms (1 updated-worker line, 0 not-controlling lines); no `late-L22` | `f1/ac16.run1.log`, `f1/run1-junit.xml` |
+| M2-AC16-01 + -03, run 2 | same | 2 passed, 779 s; `self-reload`: C committed in 17593 ms; no `late-L22` | `f1/ac16.run2.log`, `f1/run2-junit.xml` |
+| Negative control S1 (temporary, reverted, never committed): `classifyLateSelfReload` forced to `late-twice` and the late line forced | `playwright test tests/e2e/m2-s5/upgrade.spec.ts -g M2-AC16-03` | FAILED as intended, 333 s: `Error: the late self-reload: late-twice, SENSITIVITY S1: forced` at `upgrade.spec.ts:151` (`expect(['late-race','late-committed']).toContain(late.outcome)`), step "the local profile opens ..." | `f1/S1b.log`, `f1/S1b-out/` |
+| Note on S1 | an earlier S1 attempt (`f1/S1.log`) hit the 90 m timeout (exit 124) with no test output and left a stack; it was cleaned up and S1 re-run per test (`S1b`), which gave the failure above | | `f1/S1.log` |
+
+No late race occurred locally in the two runs (both took the early "committed" path), as the work order expected; the unit tests are the proof of the late-race decision. After the control both files were restored with `git checkout`; `git diff` is clean and `grep SENSITIVITY` finds nothing. No SQLite failure was seen in any of these runs.
+
+### WO-F2 (F-d characterisation)
+**Trace reading** (`trace-off.zip` of the failed attempt, CI arm64 run 47020085200, unzipped under `~/joplin-web-app-work/spikes/FLAKE-1/fd-trace/`; times relative to the first main-frame request):
+- Main-frame document requests: exactly two. `GET /` at 0 ms (network, `Sec-Fetch-Dest: document`, remote address present) and `GET /` at +123 ms (`Sec-Fetch-Mode: navigate`, **remote address present, no worker-served twin**). Console: `registered` 03:06:57.993, `Reloading page to make use of updated COOP/COEP Service Worker.` .995 (the 2nd navigation, ~120 ms later), `registered` .047. There is no `Reloading page to make use of COOP/COEP Service Worker.` line and no third navigation.
+- Worker-served requests: every sub-resource of the reloaded page (`/environment.js` +138 ms, `/serviceWorker.bundle.js` +149 ms, `/index.css` +158 ms, `/app.bundle.js` +158 ms) has a worker-served twin (response without remote address) paired with the worker's own network `fetch` (+143 to +164 ms). The document `/` at +123 ms has no such twin: **it was not served by the worker**, while requests 15 to 35 ms later were. The worker took the page between the document request and the first sub-resource.
+- Controller: the first and only `swController` evaluation in the trace returned `http://127.0.0.1:42733/serviceWorker.bundle.js` (at 48.9 s, i.e. controlled by then; the trace cannot place the moment more finely than "between +123 ms and 48.9 s", the sub-resource twins place it at about +138 ms).
+- Cache Storage `v1`: 61 `swCacheKeys` evaluations (48.9 s to the 60 s timeout), each listing 22 keys, all assets; `/` is never present.
+- Worker version states: not in this trace (the trace is of the page, not of the worker's lifecycle).
+- Comparison: the retry passed, so the artifact holds no trace of it; the x64 job of this run passed and kept no trace either. F-a's console (plan lines 1 to 5) is the only normal first visit in the evidence.
+
+**H-d verdict: consistent with the trace, not proven.** The 2nd document was fetched from the network while the page's sub-resources were served by the worker 15 to 35 ms later, i.e. the worker activated and claimed the page after the navigation started, so the page was controlled without any navigation the worker served, and `/` was never put in `v1`. That is the race H-d describes. What the trace cannot show is the order inside the worker (activate vs. `clients.claim()`), so the cause stays a hypothesis.
+
+**FL1-C01** (`tests/e2e/harness/first-visit-cache.spec.ts`, `@characterisation`): `NOTESTEAD_CHARACTERISATION_TESTS=1 corepack yarn playwright test tests/e2e/harness/first-visit-cache.spec.ts`: passed, 959 s (test 13.5 m), log `f2/first-visit.log`, rows `f2/first-visit-cache.json`.
+| Count over 30 fresh first visits | n |
+|---|---|
+| both reload lines (updated + not-controlling) | 9 |
+| only the updated line | 21 |
+| neither line | 0 |
+| page controlled | 30 |
+| `/` in Cache Storage `v1` within 30 s | **30** |
+| `/` not cached | **0** |
+| not cached and controlled / not cached with only the updated line | 0 / 0 |
+| browser SQLite failure | 0 |
+| main-frame documents, `N` = network, `W` = worker | 21 x `N W`, 9 x `N N W` |
+
+On the Pi the F-d state was **not reproduced in 30 visits (0/30)**. In every visit the last main-frame document was served by the worker (`W`) and `/` was cached; "only the updated line" is the normal case (21/30), so its absence of the second line does not by itself mean a failure. The F-d visit differs in exactly the way H-d says: its second document was `N`, not `W`. The control (both lines imply `/` cached) held. The result gives an upper bound of about 10 % (rule of three, 3/30) for the rate on the Pi; it does not measure CI arm64's rate.
+
+### Questions for the planner (Q1)
+1. Does 0/30 on the Pi, with the trace pattern `N N` (2nd document not worker-served) in F-d against `N W`/`N N W` in all 30 Pi visits, settle Q1 as "H-d consistent, rate on the Pi below about 10 %, CI-specific timing", or is a larger N or a CI-run characterisation (the same spec on the `ubuntu-26.04-arm` runner, scheduled) wanted?
+2. Q2b (architect): the F-d first visit is a user-visible first-visit gap only if it can occur for users; the spec shows it did not on the Pi in 30. Whether M2-AC15-01 is reworded stays open; nothing in `offline.spec.ts` was touched.
+
+## Planner rulings on WO-F1b and WO-F2 (2026-12-06)
+Checked against the work orders and the evidence in place: WO-F1b (`61848a6`, `a89b86d`, the two Pi runs, sensitivity S1b), WO-F2 (`f22b8f0`, the F-d trace reading, FL1-C01's 30 rows), and the first `main` e2e run after the M2-S7 merge (47513283579, read in place under `~/joplin-web-app-work/ci-evidence/47513283579/`).
+
+### New evidence: F-e, a third F-b occurrence (CI arm64, on `main`, without the fix)
+- **Where:** e2e 47513283579 on `main` after the M2-S7 merge (so **without** `a89b86d`), `ubuntu-26.04-arm`, M2-AC16-03 attempt 1; the retry passed (JUnit: 60 tests, 0 failures, M2-AC16-03 367.9 s). Output: `…/47513283579/test-results-e2e-ubuntu-26.04-arm/test-results/e2e/output/m2-s5-upgrade-M2-S5-bundle-1313e--changes-the-service-worker-chromium/` (`error-context.md`, `browser-console-up.log`, `trace-up.zip`).
+- **Signature, identical to F-b:** the Sidebar button never showed in 180 s (`upgrade.spec.ts:165`, the page is `Loading…`). The B2 page registered the worker at 11:53:49.869, synced (`Synchronizer: Operations completed` 11:53:54.668), started the revision service (.830), then logged `Reloading page to make use of updated COOP/COEP Service Worker.` at **11:53:55.203 (+5.3 s)**, registered at .282, and logged nothing more. No SQLite line.
+- **Reading:** the late L22 self-reload happened on CI arm64 in 47067901271 (F-b) and in 47513283579 (F-e), and on neither of the two Pi runs. It confirms D2 and WO-F1b's design; it is not an L20 occurrence. The CI proof of the fix is the first `main` run that contains `a89b86d` (R2).
+- In the same run: Chromium 60 of 60 on both runners at the end, no other first-attempt failure visible in the artifacts; the M2-AC15-01 output directory is absent on both runners (passed at the first attempt).
+
+### R1. Q1: H-d is the working explanation; the Pi rate is below about 10 %; no larger N and no CI characterisation run now; M2-AC15-01 gets a diagnostic, not a fix
+- **WO-F1b accepted.** 24 unit cases green (every `classifySelfReload` case unchanged), M2-AC16-01/-03 green twice on the Pi, S1b failed at the new assertion (`upgrade.spec.ts:151`) and was reverted. The two Pi runs took the early `committed` path; the unit tests carry the late branches, as the order said.
+- **WO-F2 accepted.** The trace reading is careful and stops where the evidence stops: two network-served documents, sub-resources worker-served 15 to 35 ms after the second, a controlled page, `/` absent in all 61 polls, one reload line. FL1-C01: 30 of 30 controlled, `/` cached and the last document worker-served (`N W` 21, `N N W` 9), the control held, no SQLite failure.
+- **Ruling on Q1.** H-d is **consistent with the only failing trace and with every Pi visit, not proven**: the trace shows the page was taken by the worker without a navigation it served (that is the observation), but not the worker's own order of `activate` and `clients.claim()` (that is the hypothesis's mechanism). On the Pi the F-d state occurred in **0 of 30** first visits, an upper bound of about **10 %** (rule of three, 95 %). The record states it that way: "H-d consistent, Pi rate < ~10 %, CI arm64 rate unknown (1 known occurrence: 47020085200)".
+- **No larger N on the Pi.** It cannot measure what matters: the failure is a timing race seen on CI arm64, and the Pi's timing did not produce it. 100 visits would cost about 50 minutes of the Pi for an upper bound of 3 % on the wrong machine.
+- **No CI characterisation run is requested now.** Running FL1-C01 on `ubuntu-26.04-arm` would need a push of this feature branch and a `workflow_dispatch`, both of which need the user's explicit approval; the architect's decision (R3) does not need the rate, only whether a user can hit the state, and the F-d trace already shows a real Chromium reaching it. If the architect wants a CI rate before wording a limitation, that is a **separate request to the orchestrator** (push `feat/FLAKE-1-sqlite-attempt1`, dispatch `e2e.yml` with the characterisation tests on, user approval for each), not part of this story's gate.
+- **Instead, make every future CI occurrence prove or refute H-d** (FL1-U02, FL1-E02; WO-F2b, WO-F2c). M2-AC15-01 runs twice per CI run (both runners); the CDP timeline it will record has what the F-d trace lacked: the worker version's `activated` time against the last document's navigation. A failure classified `first-visit-claim` is H-d proven; one classified `other` refutes it and reopens F-d.
+- **M2-AC15-01 keeps failing on the race until the architect rules.** That is correct under the criterion as worded ("after an online load, an offline reload opens the app"): a user's offline reload in that state would fail too. An extra online reload, a longer poll, a retry loop or dropping `/` from the wanted paths would hide the case and **is not allowed**. A failure classified `first-visit-claim` is recorded in STATUS under FLAKE-1 (count, run, runner), visible, never re-run to get green. A **second** `first-visit-claim` occurrence before the architect has ruled on R3 makes the ruling blocking for the next milestone review.
+
+### R2. F-b and F-e: fixed in the test; CI proof after the merge
+- The fix is `a89b86d`; the evidence it needs on CI is the late race itself, which so far happened only on CI arm64. **No feature-branch push is requested.** The proof is the first `main` e2e run that contains this branch (as RU-19 was proven): M2-AC16-03 on `ubuntu-26.04-arm` passes at the **first attempt**; if its annotations carry `late-L22`, the user's reload committed. QA records it in this plan. If that run shows M2-AC16-03 failing at the first attempt with the F-b signature (Sidebar timeout after a late updated-worker line), FLAKE-1 reopens.
+- **Optional, needs the user's approval (not requested by the planner):** a pre-merge proof push of this branch and a `workflow_dispatch` of `e2e.yml`. Only if the orchestrator or the lead wants the CI evidence before the merge.
+
+### R3. Q2 for the architect (docs only, not blocking FLAKE-1's merge)
+- **Q2a (L20, unchanged from the plan):** "x64 is not measured yet" is out of date: F-c is a qualifying L20 occurrence on CI x64 (47067901271, `INSERT logs` rc 10).
+- **Q2b (F-d):** the observation is proven by the trace, the mechanism (H-d) is not yet; the Pi does not reproduce it (0/30), CI arm64 did once. The architect decides, now or when FL1-E02 classifies an occurrence:
+  1. **(planner's recommendation) A limitation and an upstream candidate, the criterion unchanged.** A new L entry: "on a first visit, the page can be taken by the service worker without a navigation it served; `/` is then not cached, and an offline reload fails until the app has been loaded once more online"; an upstream candidate (the worker caches `/` when it claims a client, or the page reloads on `controllerchange` when its document was not worker-served); a tie like L20's: a failure FL1-E02 classifies `first-visit-claim` is counted and visible, never blocking, never re-run to green.
+  2. **Reword M2-AC15-01** to "after the app was loaded online **in a page the worker served**", with the test doing one extra online reload only when FL1-E02 classifies `first-visit-claim` (and annotating it). The planner advises against it unless option 1's limitation is also written: it moves a user-visible gap out of the test's sight.
+  3. **A product mitigation** (our own overlay that caches `/` on activation) is a `patches/` or senior-engineer story with its own ADR question; out of FLAKE-1.
+- When the architect has ruled, the planner updates FL1-E02's handling (any change to `offline.spec.ts` beyond the diagnostic waits for that ruling).
+
+### R4. The S1 hang (90 minutes, no output)
+A hang without output is a harness bug until shown otherwise (strategy §6), even in a temporary sensitivity run. WO-F3 item 2: the executor reads `f1/S1.log` (and any `stack/` or podman leftovers it noted when cleaning up) and records where it stopped (globalSetup, the stack start, the image build, the browser launch, the test body). If the cause is found and is in `tests/**`, it is a FLAKE-1 finding with a fix work order; if not, it is recorded as an open observation, and any hang of the same kind in the RU-16 run or later is a HARD STOP.
+
+### What the next agents do
+- **QA executor:** WO-F2b, WO-F2c, WO-F3 in `docs/test-plans/FLAKE-1-work-orders.md` (updated today).
+- **Architect:** Q2a and Q2b (R3); docs only; dispatched when the orchestrator chooses (one agent at a time); it does not block the merge.
+- **Orchestrator:** record F-e and the counts in STATUS (FLAKE-1: F-b/F-e late L22 on CI arm64 x2; F-d first-visit 1; L20 F-a, F-c); no user approval is needed for R1 or R2 as ruled.
+
+## Results part 2 (QA executor, Pi arm64, 2026-12-06): WO-F2b, WO-F2c, WO-F3
+Environment as part 1. Logs under `test-results/verify/flake-1/` (git-ignored). Commits: `a2be9be` (RED), `ff975f7` (classifier, seam, FL1-C01), `90ccfa3` (M2-AC15-01 diagnostic).
+
+### WO-F2b RED (FL1-U02)
+`corepack yarn jest tests/unit/harness/swTimeline.test.ts`: 7 new cases failed with `ReferenceError: classifyFirstVisitCache is not defined`, the 24 existing cases passed (`f2b/red.log`). Note: the RED commit did not add the import to the test file's import line (the failure is the missing export either way); the import was added in the GREEN commit, which changed no assertion.
+
+### WO-F2c GREEN
+- Unit: 32 cases pass (24 old unchanged, fl1-u02-1..8; the 8th covers the helper `firstVisitDocuments`, which pairs each main-frame response with the earliest requested-navigation or started-loading event before its commit, from the end when counts differ).
+- The seam: `startUnlocked(fx, label, { recordFirstVisit: true })` (default off; only M2-AC15-01 passes it) calls `watchDocuments` (it was NOT active on that context before) and `recordSwTimeline` between `appContexts.open` and `openUnlockedWebApp`, and returns the recorder as `Started.sw`.
+- `offline.spec.ts` change: the cache-fill poll in `waitForCacheFilled` is wrapped; on failure the same error is rethrown with ` | first-visit: <outcome> (<parts>)` appended and a `first-visit` annotation is recorded; on success the annotation is recorded after the online step. Nothing else changed; M2-AC15-02 is untouched (it has no recorder, so the catch rethrows nothing different).
+- **FL1-C01 rerun** (`f2c/first-visit.log`, `f2c/first-visit-cache.json`, 957 s, passed): 30 visits; both lines 6, only the updated line 24, neither 0; controlled 30; `/` cached 30; not cached 0; `firstVisit`: `worker-served` 30, `first-visit-claim` 0, `other` 0; SQLite failures 0. The recorder did not change the 30/30 picture. The new control (no cached visit classified `first-visit-claim`) held.
+- **M2-AC15-01/-02** (`f2c/ac15.run1.log`, `ac15.run2.log`): both runs 2 passed (557 s, 552 s). Annotation of run 2: `worker-served (documents N W; controller set; / cached)` (`f2c/run2-junit.xml`). Run 1's annotation was not captured (the next run overwrote the JUnit file; my copy step was missing). To close the gap a third run of M2-AC15-01 alone (`f2c/ac15.run3-01only.log`, 439 s) passed: `worker-served (documents N N W; controller set; / cached)` (`f2c/run3-junit.xml`).
+- **Negative control S2** (temporary, reverted, never committed; `f2c/S2.log`, `f2c/S2-out/`, `f2c/S2-junit.xml`): the poll wanted an extra `'/__flake1_s2__'`. M2-AC15-01 failed after 248 s at the cache-fill poll, `Error: Cache Storage v1 holds every cacheable path of the online load ... Timeout 60000ms exceeded while waiting on the predicate | first-visit: worker-served (documents N W; controller set; / cached)`, never `first-visit-claim`. `git checkout` restored the file; `grep -r __flake1_s2__ tests` finds nothing, tree clean.
+
+### WO-F3
+1. **F-c trace comparison** (`fc-trace/`, CI x64 47067901271, unzipped under `~/joplin-web-app-work/spikes/FLAKE-1/fc-trace/`): main-frame documents `GET /` at 0 ms (network, remote address 127.0.0.1) and `GET /` at +90 ms with **no remote address** (worker-served), with the worker's own `fetch` of `/` at +99 ms; sub-resources at +115 to +129 ms worker-served: pattern `N W`. Console: one `Reloading page to make use of updated COOP/COEP Service Worker.` line (the not-controlling line absent), `registered` before and 36 ms after; `/` is in `v1` (the test body passed its cache-fill assertions). It matches the expected normal pattern and the F-d contrast is exactly as H-d says: F-d's second document had a remote address (`N N`), F-c's did not (`N W`). No finding beyond that.
+2. **The S1 hang** (`f1/S1.log`, the stale stack `stale-stack/1796579885`): the log holds only the two globalSetup banner lines, then `# duration 5400 s; exit 124`. There is no `Running N tests` line. The stack's logs show the four image builds finished (`build-web` 12:51:21, headless :57, device :59, dns-watch 12:52:01 on 2026-12-05) and **no `compose-01-up-core.log` was ever written** (every other run writes it 20 to 60 s after the last build). So it stopped in globalSetup after the image builds and before/inside the first `podman compose up -d server web` (`upCore`), and no test body ran. Cause: not found in `tests/**` as a logic fault; every wait in that path is bounded (`composeUp` 10 min, `podmanSync` 5 min). The one unbounded shape is `spawnSync(... { timeout })` in `stack.ts` (`podmanSync`, `composeSync`): the timeout sends SIGTERM only, and `spawnSync` does not return while a child that ignores SIGTERM (podman in an uninterruptible state) is still alive, so a stuck host `podman` would hang the node process regardless of the 5-minute bound. That is a hypothesis, not shown. **Open observation for the planner**; a cheap hardening to consider is `killSignal: 'SIGKILL'` on those `spawnSync` calls. No hang of this kind occurred in any run of this record.
+3. **RU-16 at head `90ccfa3`**, one job at a time, logs in `f3/`:
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn test:acceptance` | 327 tests, 327 pass, 0 fail, 0 skipped | 829 s | `f3/acceptance.log` |
+| `corepack yarn lint` (eslint, tsc x3) | clean | 90 s | `f3/lint.log` |
+| `corepack yarn jest tests/unit/harness tests/integration/harness` | 49 suites, 436 tests pass | 30 s | `f3/jest-harness.log` |
+| `corepack yarn check:workflows` | OK | 4 s | `f3/check-workflows.log` |
+
+No SQLite failure, no hang, and no L20 occurrence in any run of this part.
+
+### Per criterion
+| Criterion | Status |
+|---|---|
+| FL1-U02 (classifier) | PASS, 32 unit cases |
+| FL1-E02 (M2-AC15-01 diagnostic) | PASS, annotation `worker-served` in runs 2 and 3; S2 failure carries the classification |
+| FL1-C01 (rerun with `firstVisit`) | PASS, 30/30 `worker-served`, 0 claims |
+| M2-AC15-01 / -02 | PASS, three runs of -01 and two of -02 |
+| RU-16 | PASS |

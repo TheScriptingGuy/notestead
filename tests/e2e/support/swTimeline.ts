@@ -108,6 +108,80 @@ export const classifySelfReload = (events: SwEvent[], accessEntries: LogEntry[],
 	return { outcome: 'unknown', parts: [...raceParts, reloads.length === 0 ? 'no reload requested' : `${reloads.length} reload requests`, lineNote] };
 };
 
+export type LateSelfReloadOutcome = 'none' | 'late-race' | 'late-committed' | 'late-twice' | 'late-unknown';
+
+// FLAKE-1 F-b (docs/test-plans/FLAKE-1.md, FL1-U01): upstream's page script can fire `updatefound` a few seconds after the load, after
+// `classifySelfReload` has judged the early self-reload (CI arm64, run 47067901271: the app synced by +4.2 s, the updated-worker line at +4.7 s,
+// then nothing: the L22 stuck tab). `lines` are the page's console lines (each starts with an ISO time, as `ctx.console` holds them); the
+// updated-worker lines after `classifiedAt` are the late ones. Strict, like the early classifier:
+//   none            no updated-worker line after `classifiedAt`
+//   late-twice      two or more (the test fails on it: the rule is at most one updated-worker reload line over the whole test)
+//   late-committed  one, then a main-frame navigation committed and a GET / reached the container, both within the window
+//   late-race       one, then no main-frame navigation committed and no GET / within the window (L22: the documented user reload applies)
+//   late-unknown    one, and only one of the two (a navigation without a GET /, or a GET / without a navigation)
+export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntry[], lines: string[], classifiedAt: number, windowMs = 60_000): { outcome: LateSelfReloadOutcome; parts: string[] } => {
+	const late = lines.filter(l => l.endsWith(updatedWorkerLine)).map(l => Date.parse(l.split(' ')[0])).filter(t => Number.isFinite(t) && t > classifiedAt).sort((a, b) => a - b);
+	if (late.length === 0) return { outcome: 'none', parts: ['no updated-worker line after the classification'] };
+	if (late.length > 1) return { outcome: 'late-twice', parts: [`${late.length} updated-worker lines after the classification (at most one is allowed over the whole test)`] };
+	const at = late[0];
+	const end = at + windowMs;
+	const navigations = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= at - slack && e.t <= end);
+	const rootRequests = accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= at - slack && e.ts <= end);
+	const parts = [`1 updated-worker line ${at - classifiedAt} ms after the classification`, `main-frame navigations committed within ${windowMs} ms: ${navigations.length}`, `GET / within ${windowMs} ms: ${rootRequests.length}`];
+	if (navigations.length > 0 && rootRequests.length > 0) return { outcome: 'late-committed', parts };
+	if (navigations.length === 0 && rootRequests.length === 0) return { outcome: 'late-race', parts };
+	return { outcome: 'late-unknown', parts };
+};
+
+export type FirstVisitOutcome = 'first-visit-claim' | 'worker-served' | 'other';
+
+export interface FirstVisitInput {
+	// the main-frame documents of the online phase in order; `t` = when the navigation started (CDP frameRequestedNavigation / frameStartedLoading)
+	documents: { fromServiceWorker: boolean; t: number }[];
+	events: SwEvent[];
+	// `navigator.serviceWorker.controller` was set
+	controlled: boolean;
+	// `/` is in Cache Storage `v1`
+	rootCached: boolean;
+}
+
+// FLAKE-1 F-d (docs/test-plans/FLAKE-1.md, FL1-U02, hypothesis H-d). Says what a first visit's cache state was, strictly:
+//   worker-served      the page is controlled, the last document came from the worker and `/` is cached (the normal state)
+//   first-visit-claim  the page is controlled, the last document did NOT come from the worker, `/` is not cached, and a worker version became
+//                      `activated` at or after the last navigation started (minus `slack`): the worker took the page without serving a navigation
+//   other              anything else (no signature, no verdict; an activation earlier than that refutes H-d)
+export const classifyFirstVisitCache = (input: FirstVisitInput): { outcome: FirstVisitOutcome; parts: string[] } => {
+	const last = input.documents[input.documents.length - 1];
+	const pattern = input.documents.map(d => (d.fromServiceWorker ? 'W' : 'N')).join(' ') || 'no documents';
+	if (!last) return { outcome: 'other', parts: ['no main-frame document recorded'] };
+	const head = `documents ${pattern}; controller ${input.controlled ? 'set' : 'not set'}; / ${input.rootCached ? 'cached' : 'not cached'}`;
+	if (input.controlled && input.rootCached && last.fromServiceWorker) return { outcome: 'worker-served', parts: [head] };
+	if (!input.controlled || input.rootCached || last.fromServiceWorker) return { outcome: 'other', parts: [head] };
+	const activations = input.events.filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated' && e.t >= last.t - slack);
+	if (activations.length === 0) {
+		const earlier = input.events.filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated').map(e => `${e.t - last.t} ms`);
+		return { outcome: 'other', parts: [head, earlier.length === 0 ? 'no version reached activated' : `activated before the last document's navigation started (${earlier.join(', ')} relative to it): H-d refuted`] };
+	}
+	const first = activations[0];
+	return { outcome: 'first-visit-claim', parts: [head, `last document (the ${input.documents.length}. main-frame document) not served by the worker, navigation started at t=${last.t}`, `version ${first.versionId} activated ${first.t - last.t} ms after the last navigation started`] };
+};
+
+// The documents of the online phase for `classifyFirstVisitCache`: the page's main-frame document responses (in order, `fromServiceWorker`) with
+// the time each navigation started: the earliest requested-navigation or started-loading event after the previous commit and up to its own commit.
+// When the counts differ the documents are matched from the end.
+export const firstVisitDocuments = (events: SwEvent[], responses: { fromServiceWorker: boolean }[]): { fromServiceWorker: boolean; t: number }[] => {
+	const commits = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank');
+	const n = Math.min(commits.length, responses.length);
+	const out: { fromServiceWorker: boolean; t: number }[] = [];
+	for (let i = 0; i < n; i++) {
+		const commit = commits[commits.length - n + i];
+		const previous = commits[commits.length - n + i - 1];
+		const starts = events.filter(e => (e.kind === 'frameRequestedNavigation' || e.kind === 'frameStartedLoading') && e.t <= commit.t && (previous === undefined || e.t > previous.t));
+		out.push({ fromServiceWorker: responses[responses.length - n + i].fromServiceWorker, t: Math.min(commit.t, ...starts.map(e => e.t)) });
+	}
+	return out;
+};
+
 // The worker version that was active (last `activated`) at time `t`, or '' when none was seen.
 export const activeVersionBefore = (events: SwEvent[], t: number): string => [...events].filter(e => e.kind === 'workerVersionUpdated' && e.status === 'activated' && e.t <= t).pop()?.versionId ?? '';
 

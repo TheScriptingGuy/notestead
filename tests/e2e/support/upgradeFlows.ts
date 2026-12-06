@@ -14,7 +14,9 @@ import { expectStoredLocally } from './localProfile.ts';
 import { connectionCheckUrl, endOfTestViolations } from './network.ts';
 import { JoplinWebApp, NoteScreen } from './pages/joplinWebApp.ts';
 import type { AppContext, AppContexts, DataApi, DownWeb, ExtraWebs } from './fixtures.ts';
+import { watchDocuments } from './swPhase.ts';
 import { swCacheKeys } from './swState.ts';
+import { recordSwTimeline } from './swTimeline.ts';
 import type { TestBundles } from './testBundles.ts';
 
 export interface Fixtures {
@@ -25,10 +27,12 @@ export interface Fixtures {
 	testBundles: TestBundles;
 }
 
-export interface Started { web: ExtraWeb; ctx: AppContext; app: JoplinWebApp; origin: string; seedFolder: string; notes: { id: string; title: string; body: string }[] }
+export interface Started { web: ExtraWeb; ctx: AppContext; app: JoplinWebApp; origin: string; seedFolder: string; notes: { id: string; title: string; body: string }[]; sw?: Awaited<ReturnType<typeof recordSwTimeline>> }
 
-// A fresh `web` serving bundle A on a free port, a fresh context on its origin, the web app configured and unlocked.
-export const startUnlocked = async (fx: Fixtures, label: string): Promise<Started> => {
+// A fresh `web` serving bundle A on a free port, a fresh context on its origin, the web app configured and unlocked. With
+// `opts.recordFirstVisit` (default off; FLAKE-1 F-d, M2-AC15-01 only) the context's main-frame documents and the page's CDP timeline are recorded
+// from before its first navigation, and the recorder is returned as `sw` (the caller stops it).
+export const startUnlocked = async (fx: Fixtures, label: string, opts: { recordFirstVisit?: boolean } = {}): Promise<Started> => {
 	const seedFolder = fx.e2eeAccount.folder;
 	const notes = fx.e2eeAccount.notes ?? [];
 	if (!seedFolder || notes.length === 0) throw new Error('the account has no seeded folder and notes');
@@ -36,8 +40,10 @@ export const startUnlocked = async (fx: Fixtures, label: string): Promise<Starte
 	const web = await fx.extraWebs.start({ role: 'web-extra', port, mountDist: fx.testBundles.a });
 	const ctx = await fx.appContexts.open(web.url, label);
 	const app = new JoplinWebApp(ctx.page);
+	if (opts.recordFirstVisit) watchDocuments(ctx.context);
+	const sw = opts.recordFirstVisit ? await recordSwTimeline(ctx.page) : undefined;
 	await openUnlockedWebApp(app, web.url, `${web.url}/joplin-server`, fx.e2eeAccount);
-	return { web, ctx, app, origin: new URL(web.url).origin, seedFolder, notes };
+	return { web, ctx, app, origin: new URL(web.url).origin, seedFolder, notes, ...(sw ? { sw } : {}) };
 };
 
 // A token typed into a note like a user: `nst` and 12 hex digits, never a secret.
