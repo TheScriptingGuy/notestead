@@ -110,3 +110,23 @@ Cross-origin isolation, OPFS and sync hold on every load. Only what happens to e
 **Upgrade impact:** a bump that changes `serviceWorker.ts` lines 41, 124-131 or 205-243 is re-checked by M2-AC17's per-load tests, which run on every bump.
 
 **Verification:** M2-AC17-01…05 (the M2-S7 test plan), and the probe evidence above.
+
+## Amendment (2026-12-06, FLAKE-1 R3): offline use after a first visit depends on upstream's worker caching `/`
+**Status:** proposed by the architect; the user decides it as O10 (ARCHITECTURE §14.2). The test-run tie applies from 2026-12-06 until then.
+
+**Context:** M2-AC15-01 ("after an online load, an offline reload opens the app") failed once on CI arm64 (e2e 47020085200, FLAKE-1 F-d). The page was controlled by upstream's service worker, but `/` was never put in Cache Storage `v1`. The trace shows both main-frame documents network-served and the sub-resources worker-served 15 to 35 ms later. The worker caches only what it serves (`upstream:packages/app-mobile/web/serviceWorker.ts:145-178`) and took the page by `clients.claim()` (`:44`) without serving its navigation. The page script's second reload (`:281-286`) needs `registration.active`, which the worker may not have reached yet (hypothesis H-d, consistent with the trace, F-c's `N W` on x64 and 60 of 60 Pi visits, but not proven). The worker and the page script are unchanged on upstream `dev` as of 2026-12-06.
+
+**Decision:**
+1. **Reuse upstream's worker as it is. No `patches/` entry and no worker or overlay of our own.** The cost to a user is one online reload on a fresh browser profile, and no data is at risk. That doesn't meet "unavoidable".
+2. **State it as known limitation L25** (ARCHITECTURE §9), with a test-run tie modelled on L20's. A failure that M2-AC15-01's `first-visit` diagnostic classifies `first-visit-claim` is counted and visible, never re-run to green, and blocks only at the HARD STOP conditions in L25.
+3. **M2-AC15's wording is unchanged.** The criterion describes what a user expects, and the test keeps failing visibly when upstream doesn't deliver it.
+4. **Upstream-first: U25** (ARCHITECTURE §10, draft in §10.1): precache the main page in the worker, or reload once on `controllerchange` when the worker takes over a page it didn't serve.
+
+**Alternatives:**
+- **Reword M2-AC15** to "after a load the worker served", with one extra online reload when the diagnostic says `first-visit-claim`. Rejected: it takes a user-visible gap out of the test's sight, and it reads as a pass for a state a user can actually reach.
+- **A product mitigation:** our own script that fetches `/` once the worker controls the page, or a patched worker that precaches it. Rejected for now. The script would be a component of ours with no upstream interface behind it (it writes into upstream's private cache name `v1`), and the patch fails the "unavoidable" test. The decision is reopened if L25's review threshold or HARD STOP is reached.
+- **Wait for a CI rate before deciding.** Not needed. The decision depends on whether a user can reach the state, which the trace shows, not on the rate. Measuring the CI rate would need a feature-branch push and a dispatch, each needing the user's approval.
+
+**Upgrade impact:** a bump that changes `serviceWorker.ts` lines 44, 145-193 or 272-286 is re-read against L25. If upstream fixes U25, `first-visit-claim` stops occurring, and the tie is retired at that bump's review after FL1-C01 on the new pin.
+
+**Verification:** FL1-U02 (the classifier), FL1-E02 (M2-AC15-01's `first-visit` diagnostic, which classifies any future failure), FL1-C01 (the gated first-visit characterisation), all in [`docs/test-plans/FLAKE-1.md`](../test-plans/FLAKE-1.md).
