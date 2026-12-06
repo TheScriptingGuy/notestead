@@ -728,10 +728,20 @@ export class NoteScreen {
 		return dialog;
 	}
 
-	// "Publish/unpublish" (Note.tsx, shown when a Joplin Server sync target is configured and the note is not in the trash) opens upstream's
-	// "Publish Note" dialog (ShareNoteDialog.tsx; docs/test-plans/M2-S8.md).
+	// The note's properties side menu stays open after a dialog opened from it is closed ("Close side menu"); closes it.
+	public async closePropertiesMenu(): Promise<void> {
+		const close = this.page.getByRole('button', { name: 'Close side menu', exact: true });
+		await close.click();
+		await close.waitFor({ state: 'hidden' });
+	}
+
+	// "Publish/unpublish" (Note.tsx sideMenuOptions, shown when a Joplin Server sync target is configured and the note is not in the trash)
+	// opens upstream's "Publish Note" dialog (ShareNoteDialog.tsx; docs/test-plans/M2-S8.md). It is an item of the note's properties side
+	// menu (SideMenuContentNote.tsx, buttons named by their title), which the Actions menu's "Properties" opens, not an item of the
+	// Actions menu itself (first E01 run: docs/test-plans/M2-S8.md Findings).
 	public async openPublishDialog(): Promise<PublishDialog> {
-		await this.menuAction('Publish/unpublish');
+		await this.menuAction('Properties');
+		await this.page.getByRole('button', { name: 'Publish/unpublish', exact: true }).click();
 		const dialog = new PublishDialog(this.page);
 		await dialog.heading().waitFor();
 		return dialog;

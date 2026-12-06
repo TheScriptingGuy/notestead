@@ -168,6 +168,9 @@ test.describe('M2-S8 published-note links', () => {
 			await expect(dialog.heading()).toBeVisible();
 			await expect(dialog.encryptionWarning()).toHaveText(encryptionWarning);
 			await dialog.close();
+			// the properties side menu behind the dialog stays open; the web sync starts from the note list (syncWebOnce)
+			await note.closePropertiesMenu();
+			await app.backToList();
 		});
 
 		await test.step('2. one web sync and one headless sync', async () => {
