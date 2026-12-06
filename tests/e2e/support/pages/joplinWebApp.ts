@@ -728,6 +728,15 @@ export class NoteScreen {
 		return dialog;
 	}
 
+	// "Publish/unpublish" (Note.tsx, shown when a Joplin Server sync target is configured and the note is not in the trash) opens upstream's
+	// "Publish Note" dialog (ShareNoteDialog.tsx; docs/test-plans/M2-S8.md).
+	public async openPublishDialog(): Promise<PublishDialog> {
+		await this.menuAction('Publish/unpublish');
+		const dialog = new PublishDialog(this.page);
+		await dialog.heading().waitFor();
+		return dialog;
+	}
+
 	public async openAlarm(): Promise<AlarmDialog> {
 		await this.menuAction('Set alarm');
 		const dialog = new AlarmDialog(this.page);
@@ -735,6 +744,68 @@ export class NoteScreen {
 		return dialog;
 	}
 
+}
+
+// Upstream's "Publish Note" dialog (ShareNoteDialog.tsx, DismissibleDialog.tsx). The heading is a role=heading text; "Copy Shareable Link" is
+// a react-native-paper button; the links appear under a "Links" heading as link buttons (role button, named by the URL); "Close" is the
+// dialog's icon button. On web the status line reads "Link created!" once the share exists and the sync after it finished (the clipboard
+// copy itself is not asserted: docs/test-plans/M2-S8.md D6).
+export class PublishDialog {
+	public readonly page: Page;
+
+	public constructor(page: Page) {
+		this.page = page;
+	}
+
+	public heading(): Locator {
+		return this.page.getByRole('heading', { name: 'Publish Note', exact: true });
+	}
+
+	// Shown when E2EE is on (useEncryptionWarningMessage).
+	public encryptionWarning(): Locator {
+		return this.page.getByText('Note: When a note is shared, it will no longer be encrypted on the server.', { exact: true });
+	}
+
+	public copyButton(): Locator {
+		return this.page.getByRole('button', { name: 'Copy Shareable Link', exact: true });
+	}
+
+	public linksHeading(): Locator {
+		return this.page.getByRole('heading', { name: 'Links', exact: true });
+	}
+
+	// The link buttons under "Links": role button, named by the URL.
+	public linkButtons(): Locator {
+		return this.page.getByRole('button', { name: /^https?:\/\// });
+	}
+
+	// Presses "Copy Shareable Link", then waits until the share is created and synced (the "Links" heading, at least one link and the
+	// button enabled again), within `timeoutMs`.
+	public async copyShareableLink(timeoutMs = 3 * 60_000): Promise<void> {
+		await this.copyButton().click();
+		await expect(this.linksHeading(), 'the dialog shows the Links section').toBeVisible({ timeout: timeoutMs });
+		await expect(this.linkButtons().first(), 'at least one link is shown').toBeVisible({ timeout: timeoutMs });
+		await expect(this.page.getByText('Link created!', { exact: true }), 'the dialog reports the link as created').toBeVisible({ timeout: timeoutMs });
+		await expect(this.copyButton(), 'the button is enabled again').toBeEnabled({ timeout: timeoutMs });
+	}
+
+	// The texts of the link buttons.
+	public async links(): Promise<string[]> {
+		return (await this.linkButtons().allInnerTexts()).map(t => t.trim());
+	}
+
+	// Clicks the link button; upstream opens it with `window.open(url, undefined, 'noopener')`, a new page of the same context.
+	public async followLink(link: string): Promise<Page> {
+		const opened = this.page.context().waitForEvent('page', { timeout: 30_000 });
+		await this.page.getByRole('button', { name: link, exact: true }).click();
+		return await opened;
+	}
+
+	// The dialog's own "Close" icon button.
+	public async close(): Promise<void> {
+		await this.page.getByRole('button', { name: 'Close', exact: true }).click();
+		await this.heading().waitFor({ state: 'hidden' });
+	}
 }
 
 // Upstream's "Set alarm" dialog (SelectDateTimeDialog.tsx, web branch): a native datetime-local input.
