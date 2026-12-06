@@ -75,6 +75,8 @@ test.describe('M2-S10 welcome notebook characterisation', () => {
 				createdTimeGapsMs: copies.slice(1).map((c, i) => c.created_time - copies[i].created_time),
 				starts: starts.map((s, i) => ({ ...s, welcomeEnd: ends[i] ?? null, reloadsAfterWelcomeEndSeconds: s.reloads.map(r => (ends[i] === undefined ? null : Number(((r.t - ends[i]!) / 1000).toFixed(2)))) })),
 				reloadsBeforeFirstStart: reloadsBeforeFirstStart(ctx.console),
+				// the lines the parser reads, as logged (no values), so a start without welcome lines can be told from lines the parser missed
+				consoleMarkers: ctx.console.filter(l => /Starting application \S+ v|set up welcome utils|Reloading page to make use of/.test(l)),
 				firstVisit,
 				serverNamesAdded: names.filter(n => !n0.includes(n)).length,
 				addedTags: s1.tags.length - s0.tags.length,
