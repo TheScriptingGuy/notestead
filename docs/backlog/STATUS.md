@@ -178,3 +178,4 @@ Open, grouped by when they are due, following the classification in `docs/review
   - (c) **arm64 M2-AC16-03 attempt 1:** "no delta request since the press" (Expected `completed`). This is not the F-b signature, so it is unclassified; the retry passed.
   - (d) **x64 M2-AC7b attempt 1:** browser SQLite failures, a candidate L20 occurrence on x64 Chromium (it would be x64 count 3).
   - (e) **Firefox:** x64 passed 2/2, which makes it **x64 pass 1 of 3** again. arm64 failed again (AC18-01 flaky, AC18-02 failed).
+- **User decision 2026-12-07: O10 ACCEPTED.** L25 stands as a documented limitation, the L25 test-run tie applies (no longer "proposed"), and the U25 draft (ARCHITECTURE §10.1) is the user's to file. Architect to-do: mark O10 decided in §14.2 and drop "proposed" from L25, together with the "Why" rewrite after the first classified occurrence (x64, run 47813167089).
