@@ -16,7 +16,7 @@ import { JoplinWebApp, NoteScreen, appStartTimeoutMs } from '../support/pages/jo
 import { ClosedPage, WaitingPage } from '../support/pages/staticPages.ts';
 import { compareSnapshots, restSnapshot, snapshotProblems } from '../support/snapshot.ts';
 import type { Snapshot } from '../support/snapshot.ts';
-import { dialogProblems, recordTab, redirectEvidence } from '../support/singleTab.ts';
+import { dialogProblems, recordTab, redirectEvidence, withoutHealthchecks } from '../support/singleTab.ts';
 import type { TabRecord } from '../support/singleTab.ts';
 import { swController } from '../support/swState.ts';
 import { knownSecretsNow } from '../support/typeLikeUser.ts';
@@ -146,7 +146,7 @@ export const openSecondTab = async (fx: Fx): Promise<Second> => {
 
 export const accessEntries = (stack: StackState, from: number): AccessEntry[] => {
 	if (!stack.containers.web) throw new Error('the stack has no web container');
-	return parseAccessLog(containerLog(stack, stack.containers.web, new Date(from - 5_000).toISOString()));
+	return parseAccessLog(withoutHealthchecks(containerLog(stack, stack.containers.web, new Date(from - 5_000).toISOString())));
 };
 
 // Positive entry first, then the absence (plan D2): the waiting page was requested, and no main page was.

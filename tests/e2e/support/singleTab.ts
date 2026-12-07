@@ -26,6 +26,21 @@ export const redirectEvidence = (entries: AccessEntry[], fromTs: number, toTs: n
 	return found;
 };
 
+// The stack's `web` container is probed by its own healthcheck, `wget -q -O /dev/null http://127.0.0.1:8080/` every ~2.5 s (tests/stack/compose.yaml),
+// which is a GET / in the same access log as the browser's. It comes from 127.0.0.1 with busybox's "Wget" user agent; the browser's requests
+// arrive from the podman network's gateway. A window of about a second caught one in the second WO-5 run of E01. This drops exactly those
+// lines (both conditions); every other line, JSON or not, is kept in order. It filters the text, so `parseAccessLog` is untouched.
+export const withoutHealthchecks = (text: string): string => text.split('\n').filter(line => {
+	if (!line.startsWith('{')) return true;
+	try {
+		const request = (JSON.parse(line) as { request?: { remote_ip?: unknown; headers?: { 'User-Agent'?: unknown } } }).request;
+		const agent = request?.headers?.['User-Agent'];
+		return !(request?.remote_ip === '127.0.0.1' && Array.isArray(agent) && typeof agent[0] === 'string' && agent[0].startsWith('Wget'));
+	} catch {
+		return true;
+	}
+}).join('\n');
+
 export type EditRoute = 'uploaded-before-switch' | 'attempted-not-uploaded' | 'local-only';
 
 const decoded = (url: string): string => {
