@@ -9,6 +9,7 @@ import type { NetEntry } from './network.ts';
 import type { JoplinWebApp, NoteScreen, PluginsScreen } from './pages/joplinWebApp.ts';
 import { knownSecretsNow } from './typeLikeUser.ts';
 import { pluginNoteToolbarLabel } from './repeatingTodos.ts';
+import { actionTimeoutMs } from './timeouts.ts';
 
 // What upstream's repository client requests from the browser (RepositoryApi.ts at v3.7.21; plan P7, P7a). They go straight
 // from the browser to the hosts, not through our proxy, so every M2-S4 spec names them with `webNetwork.allow`.
@@ -28,9 +29,16 @@ export const openPluginsSection = async (app: JoplinWebApp): Promise<PluginsScre
 	return await config.openSection('Plugins');
 };
 
-export const enablePluginSupportOn = async (plugins: PluginsScreen): Promise<PluginsScreen> => {
+// Returns only when upstream has finished saving the setting, not on the first re-render (FLAKE-2): "No plugins are installed." is
+// rendered from the pending state, but autoSave only schedules the save 100 ms later, and "Back" in that window opens "There are
+// unsaved changes." The order "text, then Save changes disabled" is sound because one `setState` sets `settings` and
+// `changedSettingKeys` together, and the header's save button is disabled while `changedSettingKeys` is empty.
+// upstream: config-shared.ts `updateSettingValue` and `scheduleSaveSettings` (:218-231), ConfigScreen.tsx `saveButtonDisabled` (:865),
+// `hasUnsavedChanges` (:286) and the Back prompt (:285-297), all at v3.7.21.
+export const enablePluginSupportOn = async (plugins: PluginsScreen, opts: { saveTimeoutMs?: number } = {}): Promise<PluginsScreen> => {
 	await plugins.enableButton().click();
 	await plugins.noneInstalled().waitFor();
+	await plugins.page.getByRole('button', { name: 'Save changes', exact: true, disabled: true }).waitFor({ timeout: opts.saveTimeoutMs ?? actionTimeoutMs });
 	return plugins;
 };
 
