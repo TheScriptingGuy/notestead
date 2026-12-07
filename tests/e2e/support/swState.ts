@@ -30,6 +30,15 @@ export const swController = (page: Page): Promise<string | null> => inPage(page,
 	return g.navigator.serviceWorker?.controller?.scriptURL ?? null;
 }));
 
+// FLAKE-1 F-f (D5): the page's own view of the registration, values only. The page cannot tell A's worker from B2's (the same script URL), so this
+// is a cross-check of the CDP timeline: controlled, an activated active worker, and nothing installing or waiting.
+export const swRegistrationState = (page: Page): Promise<{ controlled: boolean; active: string | null; installing: boolean; waiting: boolean }> => inPage(page, 'the service-worker registration state', () => page.evaluate(async () => {
+	const g = globalThis as unknown as { navigator: { serviceWorker?: { controller: unknown; getRegistration: () => Promise<{ active: { state: string } | null; installing: unknown; waiting: unknown } | undefined> } } };
+	const sw = g.navigator.serviceWorker;
+	const registration = await sw?.getRegistration();
+	return { controlled: (sw?.controller ?? null) !== null, active: registration?.active?.state ?? null, installing: (registration?.installing ?? null) !== null, waiting: (registration?.waiting ?? null) !== null };
+}));
+
 // The scopes of the origin's service-worker registrations.
 export const swRegistrations = (page: Page): Promise<string[]> => inPage(page, 'the service-worker registrations', () => page.evaluate(async () => {
 	const g = globalThis as unknown as { navigator: { serviceWorker?: { getRegistrations: () => Promise<{ scope: string }[]> } } };

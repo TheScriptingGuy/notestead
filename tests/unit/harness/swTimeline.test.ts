@@ -333,7 +333,7 @@ describe('self-reload settled (FLAKE-1 F-f, FL1-U03)', () => {
 		const pending = settledAt([...n, wv(load + 900, '2', 'installed')], lines, load + 1_000);
 		expect(pending.settled).toBe(false);
 		expect(pending.text).toMatch(/\(iv\)[^;]*missing/);
-		const never = settledAt(n.filter(e => e.status !== 'redundant'), lines, load + 1_000);
+		const never = settledAt(n.map(e => (e.status === 'redundant' ? wv(e.t, '0', 'activated') : e)), lines, load + 1_000);
 		expect(never.settled).toBe(false);
 		expect(never.text).toMatch(/\(iv\)[^;]*missing/);
 	});

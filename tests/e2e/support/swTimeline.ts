@@ -18,7 +18,7 @@ export interface SwEvent {
 	main?: boolean;
 }
 
-export interface LogEntry { method: string; path: string; status: number; ts: number }
+export interface LogEntry { method: string; path: string; status: number; ts: number; updateCheck?: boolean }
 
 export const updatedWorkerLine = 'Reloading page to make use of updated COOP/COEP Service Worker.';
 
@@ -131,6 +131,47 @@ export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntr
 	if (navigations.length > 0 && rootRequests.length > 0) return { outcome: 'late-committed', parts };
 	if (navigations.length === 0 && rootRequests.length === 0) return { outcome: 'late-race', parts };
 	return { outcome: 'late-unknown', parts };
+};
+
+// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5, FL1-U03): when can the page no longer self-reload? Upstream's page script reloads on `updatefound`,
+// which the browser fires when its own update check (seconds after the load) finds a new worker; F-f's reload line came 1.8 s after the app start,
+// after the Sidebar showed. The page is safe once upstream's worker update is over. All four, from the CDP timeline and the page's console lines
+// (each starts with an ISO time, `[level]`, then the text):
+//   (i)   the current document registered: a "COOP/COEP Service Worker registered" line at or after the last main-frame commit
+//   (ii)  no self-reload pending: no line starting "Reloading page to" at or after the last main-frame commit
+//   (iii) a version new since the load (first reported `new`, `installing` or `installed`, at or after the load) has reached `activated`;
+//         a version first reported `activated` (the old worker, reported by `ServiceWorker.enable` possibly after the load) never counts
+//   (iv)  nothing else pending: every other version's latest status is `redundant`
+export const selfReloadSettled = (input: { events: SwEvent[]; lines: string[]; loadT: number }): { settled: boolean; parts: string[] } => {
+	const { events, loadT } = input;
+	const commits = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= loadT - slack);
+	const lastCommit = commits.length > 0 ? commits[commits.length - 1].t : loadT;
+	const lines = input.lines.map(l => ({ t: Date.parse(l.split(' ')[0]), text: l.replace(/^\S+ \[[^\]]*\] /, '') })).filter(l => Number.isFinite(l.t) && l.t >= lastCommit - slack);
+	const registered = lines.some(l => l.text.includes('COOP/COEP Service Worker registered'));
+	const pending = lines.filter(l => l.text.startsWith('Reloading page to'));
+
+	const versions = new Map<string, { first: string; latest: string; activated: boolean; firstT: number }>();
+	for (const e of events) {
+		if (e.kind !== 'workerVersionUpdated' || e.versionId === undefined || e.status === undefined) continue;
+		const v = versions.get(e.versionId);
+		if (v) {
+			v.latest = e.status;
+			if (e.status === 'activated') v.activated = true;
+		} else versions.set(e.versionId, { first: e.status, latest: e.status, activated: e.status === 'activated', firstT: e.t });
+	}
+	const isNew = (v: { first: string; firstT: number }): boolean => v.firstT >= loadT - slack && ['new', 'installing', 'installed'].includes(v.first);
+	const newOnes = [...versions.entries()].filter(([, v]) => isNew(v));
+	const active = newOnes.filter(([, v]) => v.activated);
+	const others = [...versions.entries()].filter(([id]) => !active.some(([a]) => a === id));
+	const notRedundant = others.filter(([, v]) => v.latest !== 'redundant');
+
+	const parts = [
+		`(i) the current document registered (a "registered" line after the last commit): ${registered ? 'seen' : 'missing'}`,
+		`(ii) no self-reload pending (no "Reloading page to" line after the last commit): ${pending.length === 0 ? 'seen' : `missing (${pending.length})`}`,
+		`(iii) a version new since the load is active: ${active.length > 0 ? `seen (${active.map(([id]) => id).join(', ')})` : `missing (${newOnes.length === 0 ? 'no version new since the load' : `${newOnes.map(([id, v]) => `${id} ${v.latest}`).join(', ')}`})`}`,
+		`(iv) every other version is redundant: ${notRedundant.length === 0 ? 'seen' : `missing (${notRedundant.map(([id, v]) => `${id} ${v.latest}`).join(', ')})`}`,
+	];
+	return { settled: registered && pending.length === 0 && active.length > 0 && notRedundant.length === 0, parts };
 };
 
 export type FirstVisitOutcome = 'first-visit-claim' | 'worker-served' | 'other';
