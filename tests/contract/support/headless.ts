@@ -63,7 +63,7 @@ export interface Logged {
 export const runLogged = (label: string, cmd: string, args: string[], opts: { input?: string; cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; secrets?: Secret[] } = {}): Logged => {
 	mkdirSync(resultsDir, { recursive: true });
 	const started = Date.now();
-	const r = spawnSync(cmd, args, { cwd: opts.cwd ?? repoRoot, input: opts.input, encoding: 'utf8', timeout: opts.timeoutMs ?? 10 * 60_000, maxBuffer: 256 * 1024 * 1024, env: opts.env ?? process.env });
+	const r = spawnSync(cmd, args, { cwd: opts.cwd ?? repoRoot, input: opts.input, encoding: 'utf8', timeout: opts.timeoutMs ?? 10 * 60_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 * 1024, env: opts.env ?? process.env });
 	const log = join(resultsDir, `${label}.log`);
 	const text = `$ ${cmd} ${args.join(' ')}\n# exit ${r.status} signal ${r.signal} after ${Date.now() - started} ms${r.error ? ` error ${r.error.message}` : ''}\n${r.stdout ?? ''}\n--- stderr ---\n${r.stderr ?? ''}`;
 	writeFileSync(log, scrub(text, opts.secrets ?? []));

@@ -74,7 +74,7 @@ export const runSelftest = (label: string, spec: string, env: Record<string, str
 	}
 	const started = Date.now();
 	const r = spawnSync('corepack', ['yarn', 'playwright', 'test', '-c', 'tests/harness/playwright.selftest.config.ts', spec], {
-		cwd: repoRoot, env: childEnv, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024,
+		cwd: repoRoot, env: childEnv, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 * 1024,
 	});
 	const durationMs = Date.now() - started;
 	const output = `${r.stdout ?? ''}\n--- stderr ---\n${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}`;

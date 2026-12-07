@@ -38,7 +38,7 @@ describe('C-N3 built-in page and context fixtures', () => {
 		const env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: '0', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', NST_CN3_OUT: out, NOTESTEAD_E2E_STACK: JSON.stringify(stack) };
 		for (const key of ['CI', 'JEST_WORKER_ID', 'NODE_OPTIONS', 'JOPLIN_SERVER_URL']) delete env[key];
 		for (const key of Object.keys(env)) if (key.startsWith('NST_SELFTEST_')) delete env[key];
-		const r = spawnSync('corepack', ['yarn', 'playwright', 'test', '-c', 'tests/harness/playwright.cn3.config.ts'], { cwd: repoRoot, env, encoding: 'utf8', timeout: 3 * minute });
+		const r = spawnSync('corepack', ['yarn', 'playwright', 'test', '-c', 'tests/harness/playwright.cn3.config.ts'], { cwd: repoRoot, env, encoding: 'utf8', timeout: 3 * minute, killSignal: 'SIGKILL' });
 		code = r.status;
 		output = `${r.stdout}${r.stderr}`;
 		try {

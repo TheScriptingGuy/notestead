@@ -20,7 +20,7 @@ const globalSetup = (): void => {
 	const work = mkdtempSync(join(tmpdir(), 'm1s4-contract-'));
 	process.env.NOTESTEAD_CONTRACT_WORK = work;
 	const r = spawnSync(process.execPath, [join(repoRoot, 'tests', 'acceptance', 'support', 'webImage.mts'), work, webImageTag], {
-		cwd: repoRoot, encoding: 'utf8', timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024,
+		cwd: repoRoot, encoding: 'utf8', timeout: 30 * 60_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
 	});
 	const line = (r.stdout ?? '').trim().split('\n').pop() ?? '';
 	let info: string;

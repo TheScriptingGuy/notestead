@@ -36,7 +36,7 @@ export const builtTags = {
 const logged = (logsDir: string, label: string, cmd: string, args: string[], timeoutMs: number): { code: number | null; output: string; log: string } => {
 	mkdirSync(logsDir, { recursive: true });
 	const started = Date.now();
-	const r = spawnSync(cmd, args, { cwd: findRepoRoot(), encoding: 'utf8', timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024 });
+	const r = spawnSync(cmd, args, { cwd: findRepoRoot(), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 * 1024 });
 	const output = `${r.stdout ?? ''}\n--- stderr ---\n${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}`;
 	const log = join(logsDir, `${label}.log`);
 	writeFileSync(log, redactText(`$ ${cmd} ${args.join(' ')}\n# exit ${r.status} signal ${r.signal} after ${Date.now() - started} ms\n${output}`));

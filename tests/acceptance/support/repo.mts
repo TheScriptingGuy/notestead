@@ -64,6 +64,7 @@ export const run = (story: string, label: string, cmd: string, args: string[], o
 		env: childEnv(opts.env),
 		encoding: 'utf8',
 		timeout: opts.timeoutMs ?? 10 * minute,
+		killSignal: 'SIGKILL',
 		maxBuffer: 256 * 1024 * 1024,
 	});
 	const durationMs = Date.now() - started;

@@ -11,7 +11,7 @@ import { repoRoot } from '../support/repo.mts';
 
 const listTests = (networkTests: string, characterisation = ''): { status: number | null; stdout: string; stderr: string } => {
 	const r = spawnSync('corepack', ['yarn', 'playwright', 'test', '--list'], {
-		cwd: repoRoot, encoding: 'utf8', timeout: 5 * 60_000, env: { ...process.env, NOTESTEAD_NETWORK_TESTS: networkTests, NOTESTEAD_CHARACTERISATION_TESTS: characterisation },
+		cwd: repoRoot, encoding: 'utf8', timeout: 5 * 60_000, killSignal: 'SIGKILL', env: { ...process.env, NOTESTEAD_NETWORK_TESTS: networkTests, NOTESTEAD_CHARACTERISATION_TESTS: characterisation },
 	});
 	return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 };

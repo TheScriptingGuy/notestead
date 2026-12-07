@@ -110,7 +110,7 @@ export class StackHealthError extends Error {
 // ---- podman and compose ----
 
 export const podmanSync = (args: string[], { allowFail = false, timeoutMs = 5 * 60_000 } = {}): { code: number | null; stdout: string; stderr: string } => {
-	const r = spawnSync('podman', args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+	const r = spawnSync('podman', args, { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
 	const out = { code: r.status, stdout: r.stdout ?? '', stderr: `${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}` };
 	if (!allowFail && out.code !== 0) throw new Error(`podman ${args.join(' ')} exited ${out.code}: ${redactText(out.stderr.trim()).slice(-2000)}`);
 	return out;
@@ -163,7 +163,7 @@ const writeComposeLog = (state: StackState, label: string, argv: string[], code:
 
 const composeSync = (state: StackState, label: string, project: string, files: string[], args: string[], extra: Record<string, string> = {}, timeoutMs = 10 * 60_000): { code: number | null; output: string; log: string } => {
 	const argv = composeArgs(project, files, args);
-	const r = spawnSync(argv[0], argv.slice(1), { cwd: stackDir(), env: composeEnv(state, extra), encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+	const r = spawnSync(argv[0], argv.slice(1), { cwd: stackDir(), env: composeEnv(state, extra), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
 	const output = `${r.stdout ?? ''}\n--- stderr ---\n${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}`;
 	return { code: r.status, output, log: writeComposeLog(state, label, argv, r.status, output) };
 };
@@ -453,7 +453,7 @@ export const enableE2ee = async (state: StackState, account: Account, label: str
 	const r = spawnSync('podman', ['run', '--rm', '-i', '--name', name, '--network', state.frontNetwork,
 		'--label', `${testLabel}=stack`, '--label', `${runLabel}=${state.run}`, state.images.device], {
 		input: JSON.stringify({ syncUrl: 'http://web:8080/joplin-server', email: account.email, password: account.password, masterPassword: account.masterPassword, folder, notes, ...(extras ? { extras } : {}) }),
-		encoding: 'utf8', timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024,
+		encoding: 'utf8', timeout: 10 * 60_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
 	});
 	mkdirSync(state.logsDir, { recursive: true });
 	writeFileSync(join(state.logsDir, `device-${label}.log`), redactText(`# exit ${r.status}\n${r.stdout ?? ''}\n--- stderr ---\n${r.stderr ?? ''}`, knownSecrets(state)));
