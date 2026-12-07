@@ -242,3 +242,34 @@ The planner checks the record. Then:
 - `git log --format='%h %s%n%b' -- tests/` shows no non-QA commit;
 - the Disputes are resolved;
 - M2-AC20's line in `docs/backlog/M2.md` matches what E01 asserts (D1).
+
+---
+
+# Correction work order (planner check, 2026-12-07)
+
+## CO-1 (QA executor): E03's post-Empty-trash wait becomes an assertion; E01/E02 record the console markers
+The ruling is in `docs/test-plans/M2-S10.md`, "Planner check of WO-0 to WO-7". The rules of Part A apply: the run environment, the L20 tie, one heavy job at a time, no sleeps, staging by path, and no push.
+1. **E03, the step "the Trash: right-click, Empty trash, confirm"** (`tests/e2e/m2-s10/welcome.spec.ts`):
+   - Replace
+     ```ts
+     await expect.poll(() => app.trashedFolderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [250] }).toBe(0).catch(() => undefined);
+     ```
+     with an assertion that has a message and no `.catch`:
+     ```ts
+     await expect.poll(() => app.trashedFolderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [250], message: 'after Empty trash the Trash lists no "Welcome!" notebook (upstream finishes the deletion after the dialog closes, Finding 1)' }).toBe(0);
+     ```
+   - Keep the comment, but reword "Readiness, not an assertion" to "The guide's step finishes in the UI before the sync (Finding 1)".
+   - No other line of E03 changes.
+2. **E01 and E02: the marker lines.** Add a `welcome-console-markers` annotation built with H01's filter (`/Starting application \S+ v|set up welcome utils|Reloading page to make use of/`, timestamped lines only, no other content). Put it next to `welcome-copies` in E01 and `welcome-second-start` in E02. It is record-only, and no assertion changes. If the filter would be duplicated, export it from `welcome.ts` and use it in H01 too, with H01's record field unchanged.
+3. **Commit:** `test(e2e): E03 asserts the Trash is empty after Empty trash; E01/E02 record the console markers`, with the trailer of Part A. `corepack yarn eslint --max-warnings 0` on the touched files and `corepack yarn tsc -p tsconfig.json` must be clean first.
+4. **Runs (Pi, one at a time):**
+   - `e2e_pre; T=30m run test-results/verify/m2-s10/co1/e03.log corepack yarn playwright test tests/e2e/m2-s10/ -g 'M2-AC20-E03'`, which must pass.
+   - `e2e_pre; T=30m run test-results/verify/m2-s10/co1/e01.log corepack yarn playwright test tests/e2e/m2-s10/ -g 'M2-AC20-E01'`, which must pass, with the new annotation present.
+   - **S5' (sensitivity, a temporary edit):** remove **both** `await app.emptyTrash();` and the new poll. Run E03 alone into `co1/S5b.log`. It must fail at "web sync, headless sync: no welcome folder or note is left" (REST with `include_deleted=1`), without the 60 s silent wait (compare its duration with `wo6/S5.log`).
+   - **S7 (new, a temporary edit):** keep the poll and remove only `await app.emptyTrash();`. Run E03 alone into `co1/S7.log`. It must fail at the new poll's message.
+   - Revert each edit with `git checkout tests/`, and check that `git status --short` is empty after each.
+5. **Record:** append `### CO-1 (QA executor, <date>)` under `## Results` in `docs/test-plans/M2-S10.md`, with per run the command, duration, outcome, log path and annotations, including the marker lines and whether any welcome-task line is missing. Apply the L20 tie as before. Commit `docs(test-plans): M2-S10 CO-1 record`.
+6. **Stop and report** if:
+   - E03 fails at the new poll in an unedited run: that is a finding about upstream's Trash UI, so don't lengthen the timeout;
+   - S5' or S7 fails anywhere other than the step named;
+   - there is a third L20 occurrence in one run.
