@@ -98,7 +98,12 @@ These orders implement "Reopened plan: F-f" in `docs/test-plans/FLAKE-1.md`. Rea
 | 0 | WO-FF0 pre-flight | none | clean state, versions recorded |
 | 1 | WO-FF1 RED: FL1-U01 (F-f), FL1-U03, FL1-U07 | `test(harness)` | fails for the stated reasons only |
 | 2 | WO-FF2 GREEN harness: `selfReloadSettled`, `swRegistrationState`, `updateCheck` | `test(harness)` | unit green, S-f1 failed as stated and reverted |
-| 3 | WO-FF3 E2E: M2-AC16-03 watches until the page can no longer self-reload | `test(e2e)` | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
+| 3 | WO-FF3 E2E (stopped at R2, 2026-12-07; resumed at 3a): M2-AC16-03 watches until the page can no longer self-reload | `test(e2e)` | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
+| 3a | WO-FF3a RED: FL1-U03′, (ii) by console order (ruling R5, after the WO-FF3 stop) | `test(harness)` | only fl1-u03-11 and -14 fail, as stated |
+| 3b | WO-FF3b GREEN: D5′ (ii) | `test(harness)` | unit green, S-f1b failed as stated and reverted |
+| 3c | WO-FF3c RED: FL1-U08, `watchSelfReload` (ruling R7) | `test(harness)` | all 7 wo-* cases fail on the stub, as stated |
+| 3d | WO-FF3d GREEN: the extraction, wired into M2-AC16-03 | `test(harness)`, `test(e2e)` | unit and lint green, S-f6 failed as stated and reverted |
+| 3e | WO-FF3e: WO-FF3 items 7 to 10 re-run | none (record only) | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
 | 4 | WO-FF4 RED / WO-FF5 GREEN: FU-S9-1 (FL1-U04) | `test(harness)` ×2 | RED as stated, then green |
 | 5 | WO-FF6 RED / WO-FF7 GREEN: `redactToken` (FL1-U05) | `test(harness)` ×2 | RED as stated, then green |
 | 6 | WO-FF8 RED / WO-FF9 GREEN: `spawnSync` SIGKILL (FL1-U06) | `test(harness)` ×2 | RED lists the call sites, then green; S-f5 failed as stated and reverted |
@@ -265,6 +270,198 @@ Commit `test(e2e): M2-AC16-03 watches until the page can no longer self-reload (
 - S-f2 fails anywhere but the new step, or hangs;
 - any SQLite failure other than one L20 occurrence (tie).
 
+### Resume after the WO-FF3 stop (planner, 2026-12-07)
+Rulings R5 to R8 in `docs/test-plans/FLAKE-1.md` ("Planner rulings on the WO-FF3 stop"). Read R5 (D5′) and R7 first. `28e7026` stays. Nothing is reverted.
+
+**Rule changes for every order from here on (R6):**
+- A test-input correction found while going GREEN is its own `test(harness)` commit **before** the GREEN commit, and it names the defect.
+- A sensitivity run (S-…) happens **after** its GREEN commit. It is reverted with `git checkout -- <file>`, and `git diff --quiet` plus an empty `git status --porcelain` are recorded in its log.
+
+**Logs** for the resumed orders: `test-results/verify/flake-1/f-f/ff3a/`, `ff3b/`, `ff3c/`, `ff3d/`, and `ff3e/` for the E2E re-run. The first round's `ff3/` stays untouched.
+
+#### WO-FF3a RED (FL1-U03′), `tests/unit/harness/swTimeline.test.ts`
+Add four cases to `describe('self-reload settled (FLAKE-1 F-f, FL1-U03)')`. They use its helpers (`load`, `wv`, `requested`, `started`, `navigated`, `consoleLine`, `registered`, `settledAt`). **No existing case changes.**
+
+**repeat4's timeline** (from `ff3/r2-out/…-repeat4/`, times relative to `load`). Name it `r4Events` / `r4Lines`:
+- **Events:**
+  - `wv(load - 50, '0', 'activated')`, `navigated(load + 530)`
+  - `wv(load + 15_223, '1', 'new')`, `wv(load + 15_238, '1', 'installing')`
+  - `requested(load + 15_249)`, `started(load + 15_249)`, `wv(load + 15_253, '1', 'installed')`
+  - `navigated(load + 15_301)`
+  - `wv(load + 15_400, '0', 'redundant', 'stopped')`, `wv(load + 15_420, '1', 'activating')`, `wv(load + 15_900, '1', 'activated')`
+
+  The three after the commit are synthetic: the recorded JSON ends at the classification. The run's end state (version 1 activated, version 0 redundant) is from the executor's record.
+- **Lines:** `registered(load + 617)`, `consoleLine(load + 2_000, 'Starting application ...')`, `consoleLine(load + 15_248)` (the updated-worker line), `registered(load + 17_198)`.
+
+**The cases:**
+- **fl1-u03-11:** `settledAt(r4Events, r4Lines, load + 17_300)` → `settled: true`. **RED today:** (ii) `missing (1)`.
+- **fl1-u03-12 NEG, a commit alone does not resolve a line:** the same cut at `load + 16_000` → `false`. The text matches both `/\(i\)[^;]*missing/` and `/\(ii\)[^;]*missing/`. **Green at RED.**
+- **fl1-u03-13 NEG, the degrade order** (upstream logs it **before** the document's own `registered`):
+  - Base: the N path events of fl1-u03-6, and lines `consoleLine(load + 110, 'Reloading page to degrade COEP.')`, `registered(load + 120)`.
+  - Cut at `load + 300` → `false`, matching `/\(ii\)[^;]*missing/`.
+  - Then add `navigated(load + 400)` and `registered(load + 500)`, and cut at `load + 600` → `true`.
+  - **Green at RED.**
+- **fl1-u03-14, the delivery-lag inversion:** `r4Lines` with the updated-worker line at `load + 15_321` (20 ms **after** the commit) instead of `+15_248`. Cut at `load + 17_300` → `true`. **RED today.**
+
+**RED run:** `T=10m run test-results/verify/flake-1/f-f/ff3a/red.log corepack yarn jest tests/unit/harness/swTimeline.test.ts`.
+- **Expected:** exactly fl1-u03-11 and fl1-u03-14 fail, each on `settled` being `false`.
+- Every other case passes, including -12 and -13.
+- Anything else is a STOP.
+
+Commit `test(harness): a self-reload line is resolved by a later document's registered line (FLAKE-1 F-f, RED)`.
+
+#### WO-FF3b GREEN (D5′ (ii)), `tests/e2e/support/swTimeline.ts`
+1. In `selfReloadSettled`, (ii) uses `input.lines` in array order, **with no time filter**:
+   - parse each line's text as today (strip the stamp and the `[level] ` prefix);
+   - for each line whose text starts with `Reloading page to`, count the lines **after it** whose text includes `COOP/COEP Service Worker registered`;
+   - the line is unresolved when that count is below `need`: 2 when the text starts with `Reloading page to degrade COEP`, 1 otherwise;
+   - the part reads `(ii) no self-reload pending (every "Reloading page to" line is followed by a later document's "registered" line): seen`, or `…: missing (<n unresolved>)`. No `;` in the part.
+2. (i), (iii), (iv), the last-commit computation and the other parts stay as they are.
+3. Update the function's header comment: D5′, why console order, the degrade `need` of 2, and the known loud edge (FLAKE-1.md R5).
+4. **Run:** `T=10m run …/ff3b/unit.log corepack yarn jest tests/unit/harness/swTimeline.test.ts tests/unit/harness/accessLog.test.ts`. All green.
+5. Commit `test(harness): judge a pending self-reload by console order, not by time (FLAKE-1 F-f)`.
+6. **Sensitivity S-f1b** (after the commit, never committed): put back today's time filter for (ii) only (lines at or after `lastCommit - slack`).
+   - Expected: **fl1-u03-11 and fl1-u03-14 fail**, and nothing else does.
+   - Log: `ff3b/S-f1b.log`. Revert per R6.
+
+**Stop:** any existing case changes outcome; S-f1b fails other cases, or not these two.
+
+#### WO-FF3c RED (FL1-U08), `tests/unit/harness/selfReloadWatch.test.ts` (new)
+**The interface.** Create `tests/e2e/support/selfReloadWatch.ts` holding the interface and a stub. It is pure harness code: no Playwright import, and no clock or timer of its own.
+
+```ts
+import type { WaitOptions } from '../../support/poll.ts';
+import type { LateSelfReloadOutcome, LogEntry, SwEvent } from './swTimeline.ts';
+
+export interface RegistrationState { controlled: boolean; active: string | null; installing: boolean; waiting: boolean }
+export interface WatchDeps {
+	loadT: number;
+	classifiedAt: number;   // when the early step ended
+	windowMs: number;       // 60_000
+	timeoutMs: number;      // appStartTimeoutMs
+	intervalMs: number;     // 500
+	now: () => number;
+	waitFor: <T>(what: string, probe: () => Promise<T | undefined>, opts: WaitOptions) => Promise<T>;
+	events: () => SwEvent[];
+	lines: () => string[];  // ctx.console.slice(consoleMark)
+	access: () => Promise<LogEntry[]>;
+	registration: () => Promise<RegistrationState>;
+	userReload: () => Promise<{ committed: boolean; parts: string[]; ms: number }>;
+	note: (type: string, description: string) => void;
+	attach: (name: string, json: string) => Promise<void>;
+}
+export interface WatchResult {
+	settledAfterMs: number;
+	parts: string[];
+	registration: RegistrationState | null;
+	late: { outcome: LateSelfReloadOutcome; parts: string[]; userReload: { committed: boolean; parts: string[]; ms: number } | null } | null;
+}
+export const watchSelfReload = async (_deps: WatchDeps): Promise<WatchResult> => { throw new Error('watchSelfReload: not implemented (FL1-U08 RED)'); };
+```
+
+**The test file's helpers:**
+- The `swTimeline.test.ts` style helpers, copied locally.
+- A **virtual clock** `clock = { t }`.
+- A **virtual `waitFor`.** It mirrors `tests/support/poll.ts` on `clock.t`:
+  - it probes; it returns a defined value;
+  - then it calls `failFast` and throws `while waiting for <what>: <msg>`;
+  - otherwise it advances `clock.t += intervalMs`, until `timeoutMs` has passed, then throws `timed out after <timeoutMs> ms waiting for <what>`.
+  - It never uses real timers.
+- A **script** of timed items `{ at, event? , line?, entry? }`:
+  - `events()`, `lines()` and `access()` return the items with `at <= clock.t`, in script order;
+  - lines are ISO-stamped with `consoleLine(at, text)`.
+- **Fakes:**
+  - `registration()` returns `{ controlled: true, active: 'activated', installing: false, waiting: false }` unless the case overrides it.
+  - `userReload()` records `clock.t` in `calls.userReload`. It pushes `navigated(clock.t + 300)` and `registered(clock.t + 400)` into the script, advances `clock.t += 500`, and returns `{ committed: true, parts: ['fake'], ms: 500 }`, unless the case overrides it.
+  - `note` and `attach` push into arrays.
+- **Defaults:** `windowMs 60_000`, `timeoutMs 180_000`, `intervalMs 500`, `now = () => clock.t`.
+- **F-f's timeline:** `ffEvents`/`ffLines` and access as in WO-FF1. **repeat4's:** `r4Events`/`r4Lines` as in WO-FF3a.
+
+**The cases.** Each NEG uses `rejects.toThrow(<regex>)`, so the stub fails it too.
+- **wo-01 early path, no late branch:**
+  - Script: repeat4; `classifiedAt = load + 15_400`; the clock starts there.
+  - The result has `late: null`, and `calls.userReload` is empty.
+  - `settledAfterMs` is in `[17_198, 17_698]`: the watch waited for the new document's `registered` line.
+  - Notes: exactly one `sw-settled`, and no `late-L22`. Attachments: `sw-settled.json` only.
+- **wo-02 F-f stuck tab:**
+  - Script: F-f; `classifiedAt = load + 2_200`; the clock starts there.
+  - `late.outcome` is `late-race`.
+  - `calls.userReload` has exactly one entry, **at or after `load + 3_820 + 60_000`**: the late wait decided at the window, not earlier.
+  - Then settled. One `late-L22` note, starting `late self-reload, L22 race`. Attachments include `sw-timeline-late.json` and `sw-settled.json`.
+- **wo-03 late-committed:**
+  - Script: F-f plus `navigated(load + 3_950)`, `get(load + 3_960)` and `registered(load + 5_000)`.
+  - `late.outcome` is `late-committed`, and `calls.userReload` is empty.
+  - `settledAfterMs < 10_000`: the late wait returned on the commit, not at the window.
+  - One `late-L22` note, starting `late self-reload committed by itself`.
+- **wo-04 NEG, a second line:**
+  - wo-02, with a `userReload` fake that also pushes, after the new `registered`, `wv(clock.t + 450, '2', 'installing')` and a second updated-worker line at `clock.t + 600`.
+  - Rejects with `/while waiting for the page can no longer self-reload after the late reload: a second updated-worker reload line/`.
+- **wo-05 NEG, never settled:**
+  - F-f without the updated-worker line and without version 1's `activated`.
+  - Rejects with `/^timed out after 180000 ms waiting for the page can no longer self-reload, or a late updated-worker reload line \| settled: .*\(iii\)[^;]*missing/`.
+- **wo-06 NEG, the user reload does not commit:**
+  - wo-02 with `userReload` returning `committed: false`.
+  - Rejects with `/the user's reload of the stuck tab \(late L22 race\) did not commit/`.
+  - The `late-L22` note **and** `sw-timeline-late.json` were recorded before the rejection (diagnostics kept).
+- **wo-07 NEG, the page cross-check:**
+  - wo-01 with `registration()` always `waiting: true`.
+  - Rejects with a message that contains `| settled: ` and `"waiting":true`.
+
+**RED run:** `T=10m run test-results/verify/flake-1/f-f/ff3c/red.log corepack yarn jest tests/unit/harness/selfReloadWatch.test.ts`.
+- **Expected:** all 7 fail. wo-01 to wo-03 fail on `watchSelfReload: not implemented (FL1-U08 RED)`. wo-04 to wo-07 fail on the rejection message not matching.
+- The suite itself loads (no `Cannot find module`).
+- Anything else is a STOP.
+
+Commit `test(harness): the self-reload watch as a function, driven on a virtual clock (FLAKE-1 F-f, RED)`.
+
+#### WO-FF3d GREEN, `selfReloadWatch.ts` and `upgrade.spec.ts`
+1. **Implement `watchSelfReload`** by moving the body of the step "the page can no longer self-reload…" (`upgrade.spec.ts:149-200` at `28e7026`) into it:
+   - `Date.now()` → `deps.now()`; `waitFor` → `deps.waitFor`;
+   - `sw!.events` → `deps.events()`, read on every probe;
+   - the console → `deps.lines()`; the access log → `deps.access()`;
+   - `swRegistrationState` → `deps.registration()`; `userReload(…)` → `deps.userReload()`;
+   - annotations → `deps.note`; `attachText` → `deps.attach`.
+2. **The same waits, timeouts, `failFast`, rethrow format, annotation types and texts, and JSON shapes.** Only these change:
+   - the two `expect`s become thrown errors:
+     - `the late self-reload is not late-race or late-committed: <outcome>, <parts>`;
+     - `the user's reload of the stuck tab (late L22 race) did not commit: <parts>`;
+   - the `late-L22` note and `sw-timeline-late.json` are recorded **before** either throw.
+3. **In `upgrade.spec.ts`,** the step body becomes one call to `watchSelfReload` with the real deps:
+   - `now: Date.now`, `waitFor` from `../support/poll.ts`;
+   - `events: () => sw!.events`, `lines: () => ctx.console.slice(consoleMark)`, `access: () => extraWebs.accessLog(s.web)`;
+   - `registration: () => swRegistrationState(ctx.page)`;
+   - `userReload: () => userReload(ctx.page, sw!.events, () => extraWebs.accessLog(s.web), { timeoutMs: appStartTimeoutMs })`;
+   - `note: (type, description) => { test.info().annotations.push({ type, description }); }`;
+   - `attach: (name, json) => attachText(test.info(), name, json)`.
+
+   Remove the imports that become unused. Nothing else in the spec changes.
+4. **Run:** `T=10m run …/ff3d/unit.log corepack yarn jest tests/unit/harness/selfReloadWatch.test.ts tests/unit/harness/swTimeline.test.ts tests/unit/harness/accessLog.test.ts`. All green. Then `T=10m run …/ff3d/lint.log corepack yarn lint`, which must be clean.
+5. **Commits:**
+   - `test(harness): the self-reload watch as a function (FLAKE-1 F-f)` (the support file);
+   - `test(e2e): M2-AC16-03 calls the self-reload watch (FLAKE-1 F-f)` (the spec).
+6. **Sensitivity S-f6** (after the commits, never committed): in the `late-race` branch, skip the `deps.userReload()` call and treat the reload as committed.
+   - Expected: **wo-02 fails**. Record which cases fail (`ff3d/S-f6.log`; wo-06 may fail too).
+   - Revert per R6.
+
+**Stop:** an existing case changes outcome; S-f6 leaves wo-02 green; lint is not clean.
+
+#### WO-FF3e, WO-FF3 items 7 to 10 re-run (logs in `ff3e/`)
+- Run, in this order and with the same commands and limits as WO-FF3:
+  - **R1** (`T=35m`);
+  - **R2** (`T=70m`, `--repeat-each 5`);
+  - **S-f2** (`T=30m`). S-f2's revert follows R6. Its expected message is unchanged.
+- **After each run,** copy its JUnit file and output directory as in WO-FF3 (`ff3e/r1-junit.xml`, `ff3e/r1-out/`, …).
+- **Record item 9's data** for each of the 6 B2 runs, plus one more column: **request → commit**, from `sw-timeline.json`, the self-reload's `frameRequestedNavigation` to its commit.
+- **Stop rules are as WO-FF3.** A timeout at the new step is a STOP: keep the output directory and report.
+- No commit: the data goes into `## Results part 3` (WO-FF10).
+
+Then continue with **WO-FF4** as written. The drafted RED tests in the executor's scratch (`ff4-9/`) may be reused only after checking each one against its order. The order wins.
+
+**WO-FF10 additions:**
+- `## Results part 3` also covers FF3a to FF3e, S-f1b and S-f6.
+- The per-criterion table gains FL1-U03′ and FL1-U08.
+- The ruling-R7 status line goes in verbatim: **"F-f: fixed; late branch proven by unit (FL1-U08) only, not yet end to end"**.
+
 ### WO-FF4 RED (FL1-U04), `tests/unit/harness/syncPress.test.ts`
 - Extend the `deps` helper with a `calls.report` counter. **No existing assertion changes.**
 - **press-09:** state `{ presses: maxPresses, pressedAt: 0, report: '' }`, no delta, idle, `now = 10 * pressSettleMs`, report `'Completed: 07/12/2026 12:00 (1s)\nLast error: TypeError: Failed to fetch'`:
@@ -355,4 +552,4 @@ Commit `test(harness): spawnSync timeouts send SIGKILL (FLAKE-1 S1 hardening)`.
 ### After the merge (QA planner, not the executor's order)
 - The first `main` e2e run that contains this branch must show M2-AC16-03 passing at attempt 1 on both runners, with `sw-settled` (and `late-L22` if any) and `sw-*.json` files in every attempt's output directory.
 - Record it in FLAKE-1.md.
-- The reopen trigger is in FLAKE-1.md, "CI proof and reopen trigger".
+- The reopen trigger is ruling R7's in FLAKE-1.md (it replaces the second bullet of "CI proof and reopen trigger"). A `late-L22` annotation with M2-AC16-03 passing at attempt 1 is the late branch's end-to-end proof; record it, and count the `main` runs without one for FU-F1-4's trigger (15).
