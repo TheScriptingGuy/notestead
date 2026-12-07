@@ -17,7 +17,7 @@ import { swCacheKeys, swController } from '../support/swState.ts';
 import { documentPolicies, watchDocuments } from '../support/swPhase.ts';
 import { classifyFirstVisitCache, firstVisitDocuments, recordSwTimeline } from '../support/swTimeline.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
-import { reloadsBeforeFirstStart, restInventory, startsIn, welcomeAtPin, welcomeEndTimes, welcomeFolders } from '../support/welcome.ts';
+import { consoleMarkerLines, reloadsBeforeFirstStart, restInventory, startsIn, welcomeAtPin, welcomeEndTimes, welcomeFolders } from '../support/welcome.ts';
 
 test.describe('M2-S10 welcome notebook characterisation', () => {
 	test.describe.configure({ timeout: longSpecTimeoutMs });
@@ -76,7 +76,7 @@ test.describe('M2-S10 welcome notebook characterisation', () => {
 				starts: starts.map((s, i) => ({ ...s, welcomeEnd: ends[i] ?? null, reloadsAfterWelcomeEndSeconds: s.reloads.map(r => (ends[i] === undefined ? null : Number(((r.t - ends[i]!) / 1000).toFixed(2)))) })),
 				reloadsBeforeFirstStart: reloadsBeforeFirstStart(ctx.console),
 				// the lines the parser reads, as logged (no values), so a start without welcome lines can be told from lines the parser missed
-				consoleMarkers: ctx.console.filter(l => /Starting application \S+ v|set up welcome utils|Reloading page to make use of/.test(l)),
+				consoleMarkers: consoleMarkerLines(ctx.console),
 				firstVisit,
 				serverNamesAdded: names.filter(n => !n0.includes(n)).length,
 				addedTags: s1.tags.length - s0.tags.length,

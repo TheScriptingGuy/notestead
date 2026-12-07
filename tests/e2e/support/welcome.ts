@@ -70,6 +70,9 @@ const parse = (lines: string[]): { before: Reload[]; starts: Parsed[] } => {
 	return { before, starts };
 };
 
+// The timestamped console lines the parser reads, as logged (no other content), so a start without welcome lines can be told from lines the parser missed.
+export const consoleMarkerLines = (lines: string[]): string[] => lines.filter(l => /Starting application \S+ v|set up welcome utils|Reloading page to make use of/.test(l));
+
 // One entry per `Starting application <appId> v... (<env>)` line (the `Performance: Starting application at` line is not a start).
 export const startsIn = (lines: string[]): Start[] => parse(lines).starts.map(s => s.start);
 

@@ -17,7 +17,7 @@ import { JoplinWebApp, appStartTimeoutMs } from '../support/pages/joplinWebApp.t
 import { compareSnapshots, restSnapshot, snapshotProblems } from '../support/snapshot.ts';
 import type { Snapshot } from '../support/snapshot.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
-import { encryptedItemProblems, restInventory, serverAdditions, startsIn, welcomeAtPin, welcomeCopies } from '../support/welcome.ts';
+import { consoleMarkerLines, encryptedItemProblems, restInventory, serverAdditions, startsIn, welcomeAtPin, welcomeCopies } from '../support/welcome.ts';
 import type { Copy, Inventory } from '../support/welcome.ts';
 
 interface Fx { stack: Parameters<typeof serverItemNames>[0]; e2eeAccount: Account; headlessService: Parameters<typeof syncHeadlessOnce>[1]; dataApi: DataApi; appContexts: { open: (url: string, label: string) => Promise<AppContext> } }
@@ -157,6 +157,7 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 			expect(inv.folders.filter(f => f.title === welcomeAtPin.folderTitle && f.deleted_time === 0).length, 'REST and the side menu agree').toBe(copies.length);
 		});
 		test.info().annotations.push({ type: 'welcome-copies', description: `${copies.length} copies; ${describeStarts(ctx)}` });
+		test.info().annotations.push({ type: 'welcome-console-markers', description: consoleMarkerLines(ctx.console).join('\n') });
 		await test.step('9. the network policy over the whole test', () => networkClean(ctx, stack.webUrl as string));
 	});
 
@@ -191,6 +192,7 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 		});
 		const last = startsIn(ctx.console)[k];
 		test.info().annotations.push({ type: 'welcome-second-start', description: `the new start's welcome outcome: ${last?.welcome ?? 'none'}; ${describeStarts(ctx)}` });
+		test.info().annotations.push({ type: 'welcome-console-markers', description: consoleMarkerLines(ctx.console).join('\n') });
 		await test.step('the network policy over the whole test', () => networkClean(ctx, stack.webUrl as string));
 	});
 
@@ -229,10 +231,10 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 			await app.openSidebar();
 			await expect.poll(() => app.trashedFolderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [500], message: 'the Trash lists the deleted "Welcome!" notebooks' }).toBe(copies.length);
 			await app.emptyTrash();
-			// Readiness, not an assertion (the data assertions follow the syncs): upstream's Empty trash returns before it has deleted the notebook
+			// The guide's step finishes in the UI before the sync (Finding 1): upstream's Empty trash returns before it has deleted the notebook
 			// (the notes first, then the notebook); a sync pressed about a second after left the notebook on the server until the next sync
 			// (diagnostic runs of 2026-12-07). Wait until the Trash, still open in the side menu, lists no notebook.
-			await expect.poll(() => app.trashedFolderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [250] }).toBe(0).catch(() => undefined);
+			await expect.poll(() => app.trashedFolderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [250], message: 'after Empty trash the Trash lists no "Welcome!" notebook (upstream finishes the deletion after the dialog closes, Finding 1)' }).toBe(0);
 			await app.closeSidebarIfOpen();
 		});
 		await test.step('web sync, headless sync: no welcome folder or note is left, in REST (with deleted) or on the server; the seed is intact', async () => {
