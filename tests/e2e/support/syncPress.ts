@@ -33,12 +33,19 @@ export interface SyncProbeDeps {
 // restarts the clock before it clicks, so the next probe cannot press again at once.
 export const syncProbe = async (s: SyncProbeState, d: SyncProbeDeps): Promise<string> => {
 	if (!d.deltaSinceMark()) {
-		if (pressAgain({ deltaSeen: false, idle: await d.idle(), msSincePress: d.now() - s.pressedAt, presses: s.presses })) {
+		const idle = await d.idle();
+		const msSincePress = d.now() - s.pressedAt;
+		if (pressAgain({ deltaSeen: false, idle, msSincePress, presses: s.presses })) {
 			s.presses++;
 			d.setMark();
 			s.pressedAt = d.now();
 			await d.press();
 			return `pressed again (press ${s.presses}): the last press started no sync`;
+		}
+		// FU-S9-1: no re-press is made and the button is idle once the press had its time: the app's own report may say why no sync ran
+		if (idle && msSincePress >= pressSettleMs) {
+			const report = await d.report();
+			if (/Last error:/.test(report)) return `no delta request since the press; the app's sync report: ${report}`;
 		}
 		return 'no delta request since the press';
 	}
