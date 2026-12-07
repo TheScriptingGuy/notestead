@@ -23,12 +23,19 @@ export const pluginRepositoryPrefixes = [
 
 // ---- Flows over the page objects (docs/test-plans/M2-S4.md, D1, D9, D11) ----
 // Configuration, Plugins, "Enable plugin support" (the setting is off by default), ending on the plugin list.
-export const enablePluginSupport = async (app: JoplinWebApp): Promise<PluginsScreen> => {
+export const openPluginsSection = async (app: JoplinWebApp): Promise<PluginsScreen> => {
 	const config = await app.openConfiguration();
-	const plugins = await config.openSection('Plugins');
+	return await config.openSection('Plugins');
+};
+
+export const enablePluginSupportOn = async (plugins: PluginsScreen): Promise<PluginsScreen> => {
 	await plugins.enableButton().click();
 	await plugins.noneInstalled().waitFor();
 	return plugins;
+};
+
+export const enablePluginSupport = async (app: JoplinWebApp): Promise<PluginsScreen> => {
+	return await enablePluginSupportOn(await openPluginsSection(app));
 };
 
 // "Install from file" (under "Advanced settings"): the button opens upstream's hidden file input, which Playwright's file
