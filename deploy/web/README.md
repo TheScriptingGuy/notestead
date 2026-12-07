@@ -48,6 +48,27 @@ stdout with `X-API-AUTH`, `Authorization`, `Cookie`, the Cloudflare Access crede
 
 For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works inside the image.
 
+## First login
+The first time the web app runs in a browser, it adds upstream's welcome notebook, **Welcome!**, to your account.
+Upstream offers no way to skip it. It happens again in every new or fresh browser, after you clear the site data, and
+after a rollback (see below). Sometimes it adds it more than once, so you may find more than one **Welcome!** notebook.
+They sync to your server like any other notebook ([L14](../../docs/architecture/ARCHITECTURE.md)).
+
+**Master password.** On an account with end-to-end encryption, enter the master password right after the first login.
+Until you do, the web app syncs nothing in either direction, because it cannot encrypt the welcome notes without the
+master key ([L18](../../docs/architecture/ARCHITECTURE.md)).
+
+**Removing the welcome notebooks**
+1. Open the side menu. Right-click (or long-press) a **Welcome!** notebook and choose **Delete**, then **OK**.
+   Repeat for each copy. They move to the trash, and the app deletes trashed items after 90 days by default.
+2. To remove them now, right-click **Trash** in the side menu and choose **Empty trash**, then confirm.
+3. Sync. After Empty trash, the removal reaches the server and your other devices with the next sync.
+
+Warning: **Empty trash** removes everything in the trash, not only the welcome notebooks. Check the trash first, and
+restore anything you want to keep.
+
+The pictures inside the welcome notes stay in your account for now. The app should remove unused attachments later, but this has not been confirmed.
+
 ## Cross-origin isolation (COEP) and the service worker
 The app needs a cross-origin isolated page (OPFS and the SQLite database depend on it). `COEP` sets the
 `Cross-Origin-Embedder-Policy` header, `credentialless` by default. It governs the first load and browsers or contexts
@@ -85,5 +106,5 @@ What is lost: unsynced local edits, the saved master password entry (you enter i
 plugins (install them again). Online edits upload within about 2 seconds, so a rollback loses only edits made offline
 or in the last few seconds before it.
 
-A recovered browser profile is a fresh one, so the app adds an extra copy of the welcome notebook to your account.
-Delete the extra welcome notebooks after step 5.
+A recovered browser profile is a fresh one, so the app adds one or more extra copies of the welcome notebook to your
+account. Delete the extra welcome notebooks after step 5 (see [First login](#first-login)).
