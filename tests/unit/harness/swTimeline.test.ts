@@ -183,7 +183,7 @@ describe('self-reload classifier', () => {
 		// FLAKE-1 F-f (CI arm64, main e2e 47813167089): the load at 0, the Sidebar at +2.4 s, the early classification just before it (+2.2 s), the browser's
 		// update check at +3.8 s and the updated-worker line at +3.82 s. The classifier was never the gap (the test stopped watching at the Sidebar);
 		// these two cases pin that it judges this timeline correctly, so the watch only has to keep looking.
-		describe('F-f timeline', () => {
+		describe('f-f timeline', () => {
 			const load = Date.parse('2026-12-07T12:21:35.200Z');
 			const ffLine = load + 3_820;
 			const ffEvents = [wv(load - 50, '0', 'activated'), navigated(load + 50), wv(load + 3_810, '1', 'installing'), requested(load + 3_830), started(load + 3_835),
@@ -260,137 +260,137 @@ describe('self-reload classifier', () => {
 			expect(firstVisitDocuments(events, [{ fromServiceWorker: false }, { fromServiceWorker: false }])).toEqual([{ fromServiceWorker: false, t: t0 + 2 }, { fromServiceWorker: false, t: t0 + 120 }]);
 		});
 	});
-});
 
-// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5, FL1-U03): `selfReloadSettled` says when the page can no longer self-reload because upstream's worker update is over:
-// (i) the current document registered, (ii) no self-reload pending, (iii) a version new since the load is active, (iv) nothing else pending.
-describe('self-reload settled (FLAKE-1 F-f, FL1-U03)', () => {
-	const load = Date.parse('2026-12-07T12:21:35.200Z');
-	const consoleLine = (t: number, text = updatedWorkerLine): string => `${new Date(t).toISOString()} [log] ${text}`;
-	const registered = (t: number): string => consoleLine(t, 'COOP/COEP Service Worker registered http://127.0.0.1:1/');
-	const ffLine = load + 3_820;
-	const ffEvents = [wv(load - 50, '0', 'activated'), navigated(load + 50), wv(load + 3_810, '1', 'installing'), requested(load + 3_830), started(load + 3_835),
-		wv(load + 3_900, '0', 'redundant', 'stopped'), wv(load + 3_905, '1', 'activating'), wv(load + 4_700, '1', 'activated')];
-	const ffLines = [registered(load + 120), consoleLine(load + 2_000, 'Starting application ...'), consoleLine(load + 3_700, 'Synchronizer: Operations completed:'), consoleLine(ffLine)];
-	const cut = <T extends SwEvent | string>(items: T[], t: number): T[] => items.filter(i => (typeof i === 'string' ? Date.parse(i.split(' ')[0]) : i.t) <= t);
-	const settledAt = (events: SwEvent[], lines: string[], t: number): { settled: boolean; parts: string[]; text: string } => {
-		const r = selfReloadSettled({ events: cut(events, t), lines: cut(lines, t), loadT: load });
-		return { ...r, text: r.parts.join('; ') };
-	};
+	// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5, FL1-U03): `selfReloadSettled` says when the page can no longer self-reload because upstream's worker update is over:
+	// (i) the current document registered, (ii) no self-reload pending, (iii) a version new since the load is active, (iv) nothing else pending.
+	describe('self-reload settled (FLAKE-1 F-f, FL1-U03)', () => {
+		const load = Date.parse('2026-12-07T12:21:35.200Z');
+		const consoleLine = (t: number, text = updatedWorkerLine): string => `${new Date(t).toISOString()} [log] ${text}`;
+		const registered = (t: number): string => consoleLine(t, 'COOP/COEP Service Worker registered http://127.0.0.1:1/');
+		const ffLine = load + 3_820;
+		const ffEvents = [wv(load - 50, '0', 'activated'), navigated(load + 50), wv(load + 3_810, '1', 'installing'), requested(load + 3_830), started(load + 3_835),
+			wv(load + 3_900, '0', 'redundant', 'stopped'), wv(load + 3_905, '1', 'activating'), wv(load + 4_700, '1', 'activated')];
+		const ffLines = [registered(load + 120), consoleLine(load + 2_000, 'Starting application ...'), consoleLine(load + 3_700, 'Synchronizer: Operations completed:'), consoleLine(ffLine)];
+		const cut = <T extends SwEvent | string>(items: T[], t: number): T[] => items.filter(i => (typeof i === 'string' ? Date.parse(i.split(' ')[0]) : i.t) <= t);
+		const settledAt = (events: SwEvent[], lines: string[], t: number): { settled: boolean; parts: string[]; text: string } => {
+			const r = selfReloadSettled({ events: cut(events, t), lines: cut(lines, t), loadT: load });
+			return { ...r, text: r.parts.join('; ') };
+		};
 
-	test('fl1-u03-1 F-f at the Sidebar (+2.4 s) is not settled: no new version is active yet (the old watch ended here)', () => {
-		const r = settledAt(ffEvents, ffLines, load + 2_400);
-		expect(r.settled).toBe(false);
-		expect(r.text).toMatch(/\(iii\)[^;]*missing/);
-	});
+		test('fl1-u03-1 F-f at the Sidebar (+2.4 s) is not settled: no new version is active yet (the old watch ended here)', () => {
+			const r = settledAt(ffEvents, ffLines, load + 2_400);
+			expect(r.settled).toBe(false);
+			expect(r.text).toMatch(/\(iii\)[^;]*missing/);
+		});
 
-	test('fl1-u03-2 F-f at the line (+3.84 s) is not settled: a self-reload is pending', () => {
-		const r = settledAt(ffEvents, ffLines, load + 3_840);
-		expect(r.settled).toBe(false);
-		expect(r.text).toMatch(/\(ii\)[^;]*missing/);
-	});
-
-	test('fl1-u03-3 F-f after the user reload committed and the new document registered is settled', () => {
-		const events = [...ffEvents, navigated(load + 64_000)];
-		const lines = [...ffLines, registered(load + 64_100)];
-		const r = settledAt(events, lines, load + 64_200);
-		expect(r.text).not.toMatch(/missing/);
-		expect(r.settled).toBe(true);
-	});
-
-	test('fl1-u03-4 the same without a registered line after the last commit is not settled', () => {
-		const r = settledAt([...ffEvents, navigated(load + 64_000)], ffLines, load + 64_200);
-		expect(r.settled).toBe(false);
-		expect(r.text).toMatch(/\(i\)[^;]*missing/);
-	});
-
-	test('fl1-u03-5 the Pi path (C): the reload commits, the old version goes redundant, the new one activates', () => {
-		const events = [wv(load - 50, '0', 'activated'), navigated(load + 40), wv(load + 280, '1', 'installing'), requested(load + 305), navigated(load + 500),
-			wv(load + 520, '0', 'redundant', 'stopped'), wv(load + 700, '1', 'activated')];
-		const lines = [registered(load + 100), consoleLine(load + 300), registered(load + 600)];
-		expect(settledAt(events, lines, load + 800).settled).toBe(true);
-		const early = settledAt(events, lines, load + 650);
-		expect(early.settled).toBe(false);
-		expect(early.text).toMatch(/\(iii\)[^;]*missing/);
-	});
-
-	test('fl1-u03-6 the N path (updated at navigation, no reload line) is settled', () => {
-		const events = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
-		const r = settledAt(events, [registered(load + 120)], load + 300);
-		expect(r.text).not.toMatch(/missing/);
-		expect(r.settled).toBe(true);
-	});
-
-	test('fl1-u03-7 NEG, the enable-time hazard: the old version reported activated after the load is not a new version', () => {
-		const r = settledAt([wv(load + 20, '0', 'activated'), navigated(load + 50)], [registered(load + 120)], load + 300);
-		expect(r.settled).toBe(false);
-		expect(r.text).toMatch(/\(iii\)[^;]*missing/);
-	});
-
-	test('fl1-u03-8 NEG, something else pending: another version installed, or the old version never redundant', () => {
-		const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
-		const lines = [registered(load + 120)];
-		const pending = settledAt([...n, wv(load + 900, '2', 'installed')], lines, load + 1_000);
-		expect(pending.settled).toBe(false);
-		expect(pending.text).toMatch(/\(iv\)[^;]*missing/);
-		const never = settledAt(n.map(e => (e.status === 'redundant' ? wv(e.t, '0', 'activated') : e)), lines, load + 1_000);
-		expect(never.settled).toBe(false);
-		expect(never.text).toMatch(/\(iv\)[^;]*missing/);
-	});
-
-	test('fl1-u03-9 NEG, a self-reload line after the last commit (not-controlling or degrade COEP) is not settled', () => {
-		const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
-		for (const text of ['Reloading page to make use of COOP/COEP Service Worker.', 'Reloading page to degrade COEP.']) {
-			const r = settledAt(n, [registered(load + 120), consoleLine(load + 130, text)], load + 300);
+		test('fl1-u03-2 F-f at the line (+3.84 s) is not settled: a self-reload is pending', () => {
+			const r = settledAt(ffEvents, ffLines, load + 3_840);
 			expect(r.settled).toBe(false);
 			expect(r.text).toMatch(/\(ii\)[^;]*missing/);
-		}
-	});
+		});
 
-	test('fl1-u03-10 NEG: the not-registered line (no secure context) does not satisfy (i)', () => {
-		const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
-		const r = settledAt(n, [consoleLine(load + 120, 'COOP/COEP Service Worker not registered, a secure context is required.')], load + 300);
-		expect(r.settled).toBe(false);
-		expect(r.text).toMatch(/\(i\)[^;]*missing/);
-	});
-
-	// FLAKE-1 F-f, ruling R5 (D5'): (ii) is judged by console order. repeat4 (Pi, WO-FF3 R2) logged the updated-worker line 53 ms before the commit it
-	// caused, and a time window around the commit kept (ii) missing for ever. The three events after the commit are synthetic (the recorded JSON ended at
-	// the classification); the rest is repeat4's own timeline.
-	describe('self-reload settled by console order (FLAKE-1 F-f, FL1-U03\u2032)', () => {
-		const r4Events = [wv(load - 50, '0', 'activated'), navigated(load + 530), wv(load + 15_223, '1', 'new'), wv(load + 15_238, '1', 'installing'),
-			requested(load + 15_249), started(load + 15_249), wv(load + 15_253, '1', 'installed'), navigated(load + 15_301),
-			wv(load + 15_400, '0', 'redundant', 'stopped'), wv(load + 15_420, '1', 'activating'), wv(load + 15_900, '1', 'activated')];
-		const r4Lines = (lineAt: number): string[] => [registered(load + 617), consoleLine(load + 2_000, 'Starting application ...'), consoleLine(lineAt), registered(load + 17_198)];
-
-		test('fl1-u03-11 repeat4: the line 53 ms before the commit it caused, then the new document registered, is settled', () => {
-			const r = settledAt(r4Events, r4Lines(load + 15_248), load + 17_300);
+		test('fl1-u03-3 F-f after the user reload committed and the new document registered is settled', () => {
+			const events = [...ffEvents, navigated(load + 64_000)];
+			const lines = [...ffLines, registered(load + 64_100)];
+			const r = settledAt(events, lines, load + 64_200);
 			expect(r.text).not.toMatch(/missing/);
 			expect(r.settled).toBe(true);
 		});
 
-		test('fl1-u03-12 NEG: the same cut after the commit and before the new registered line is not settled (a commit alone does not resolve a line)', () => {
-			const r = settledAt(r4Events, r4Lines(load + 15_248), load + 16_000);
+		test('fl1-u03-4 the same without a registered line after the last commit is not settled', () => {
+			const r = settledAt([...ffEvents, navigated(load + 64_000)], ffLines, load + 64_200);
 			expect(r.settled).toBe(false);
 			expect(r.text).toMatch(/\(i\)[^;]*missing/);
-			expect(r.text).toMatch(/\(ii\)[^;]*missing/);
 		});
 
-		test('fl1-u03-13 NEG: the degrade line comes before its own document\'s registered line, so one later registered line does not resolve it', () => {
-			const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
-			const lines = [consoleLine(load + 110, 'Reloading page to degrade COEP.'), registered(load + 120)];
-			const before = settledAt(n, lines, load + 300);
-			expect(before.settled).toBe(false);
-			expect(before.text).toMatch(/\(ii\)[^;]*missing/);
-			const after = settledAt([...n, navigated(load + 400)], [...lines, registered(load + 500)], load + 600);
-			expect(after.text).not.toMatch(/missing/);
-			expect(after.settled).toBe(true);
+		test('fl1-u03-5 the Pi path (C): the reload commits, the old version goes redundant, the new one activates', () => {
+			const events = [wv(load - 50, '0', 'activated'), navigated(load + 40), wv(load + 280, '1', 'installing'), requested(load + 305), navigated(load + 500),
+				wv(load + 520, '0', 'redundant', 'stopped'), wv(load + 700, '1', 'activated')];
+			const lines = [registered(load + 100), consoleLine(load + 300), registered(load + 600)];
+			expect(settledAt(events, lines, load + 800).settled).toBe(true);
+			const early = settledAt(events, lines, load + 650);
+			expect(early.settled).toBe(false);
+			expect(early.text).toMatch(/\(iii\)[^;]*missing/);
 		});
 
-		test('fl1-u03-14 the delivery-lag inversion: the line stamped 20 ms after the commit it caused, then the new registered line, is settled', () => {
-			const r = settledAt(r4Events, r4Lines(load + 15_321), load + 17_300);
+		test('fl1-u03-6 the N path (updated at navigation, no reload line) is settled', () => {
+			const events = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+			const r = settledAt(events, [registered(load + 120)], load + 300);
 			expect(r.text).not.toMatch(/missing/);
 			expect(r.settled).toBe(true);
+		});
+
+		test('fl1-u03-7 NEG, the enable-time hazard: the old version reported activated after the load is not a new version', () => {
+			const r = settledAt([wv(load + 20, '0', 'activated'), navigated(load + 50)], [registered(load + 120)], load + 300);
+			expect(r.settled).toBe(false);
+			expect(r.text).toMatch(/\(iii\)[^;]*missing/);
+		});
+
+		test('fl1-u03-8 NEG, something else pending: another version installed, or the old version never redundant', () => {
+			const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+			const lines = [registered(load + 120)];
+			const pending = settledAt([...n, wv(load + 900, '2', 'installed')], lines, load + 1_000);
+			expect(pending.settled).toBe(false);
+			expect(pending.text).toMatch(/\(iv\)[^;]*missing/);
+			const never = settledAt(n.map(e => (e.status === 'redundant' ? wv(e.t, '0', 'activated') : e)), lines, load + 1_000);
+			expect(never.settled).toBe(false);
+			expect(never.text).toMatch(/\(iv\)[^;]*missing/);
+		});
+
+		test('fl1-u03-9 NEG, a self-reload line after the last commit (not-controlling or degrade COEP) is not settled', () => {
+			const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+			for (const text of ['Reloading page to make use of COOP/COEP Service Worker.', 'Reloading page to degrade COEP.']) {
+				const r = settledAt(n, [registered(load + 120), consoleLine(load + 130, text)], load + 300);
+				expect(r.settled).toBe(false);
+				expect(r.text).toMatch(/\(ii\)[^;]*missing/);
+			}
+		});
+
+		test('fl1-u03-10 NEG: the not-registered line (no secure context) does not satisfy (i)', () => {
+			const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+			const r = settledAt(n, [consoleLine(load + 120, 'COOP/COEP Service Worker not registered, a secure context is required.')], load + 300);
+			expect(r.settled).toBe(false);
+			expect(r.text).toMatch(/\(i\)[^;]*missing/);
+		});
+
+		// FLAKE-1 F-f, ruling R5 (D5'): (ii) is judged by console order. repeat4 (Pi, WO-FF3 R2) logged the updated-worker line 53 ms before the commit it
+		// caused, and a time window around the commit kept (ii) missing for ever. The three events after the commit are synthetic (the recorded JSON ended at
+		// the classification); the rest is repeat4's own timeline.
+		describe('self-reload settled by console order (FLAKE-1 F-f, FL1-U03\u2032)', () => {
+			const r4Events = [wv(load - 50, '0', 'activated'), navigated(load + 530), wv(load + 15_223, '1', 'new'), wv(load + 15_238, '1', 'installing'),
+				requested(load + 15_249), started(load + 15_249), wv(load + 15_253, '1', 'installed'), navigated(load + 15_301),
+				wv(load + 15_400, '0', 'redundant', 'stopped'), wv(load + 15_420, '1', 'activating'), wv(load + 15_900, '1', 'activated')];
+			const r4Lines = (lineAt: number): string[] => [registered(load + 617), consoleLine(load + 2_000, 'Starting application ...'), consoleLine(lineAt), registered(load + 17_198)];
+
+			test('fl1-u03-11 repeat4: the line 53 ms before the commit it caused, then the new document registered, is settled', () => {
+				const r = settledAt(r4Events, r4Lines(load + 15_248), load + 17_300);
+				expect(r.text).not.toMatch(/missing/);
+				expect(r.settled).toBe(true);
+			});
+
+			test('fl1-u03-12 NEG: the same cut after the commit and before the new registered line is not settled (a commit alone does not resolve a line)', () => {
+				const r = settledAt(r4Events, r4Lines(load + 15_248), load + 16_000);
+				expect(r.settled).toBe(false);
+				expect(r.text).toMatch(/\(i\)[^;]*missing/);
+				expect(r.text).toMatch(/\(ii\)[^;]*missing/);
+			});
+
+			test('fl1-u03-13 NEG: the degrade line comes before its own document\'s registered line, so one later registered line does not resolve it', () => {
+				const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+				const lines = [consoleLine(load + 110, 'Reloading page to degrade COEP.'), registered(load + 120)];
+				const before = settledAt(n, lines, load + 300);
+				expect(before.settled).toBe(false);
+				expect(before.text).toMatch(/\(ii\)[^;]*missing/);
+				const after = settledAt([...n, navigated(load + 400)], [...lines, registered(load + 500)], load + 600);
+				expect(after.text).not.toMatch(/missing/);
+				expect(after.settled).toBe(true);
+			});
+
+			test('fl1-u03-14 the delivery-lag inversion: the line stamped 20 ms after the commit it caused, then the new registered line, is settled', () => {
+				const r = settledAt(r4Events, r4Lines(load + 15_321), load + 17_300);
+				expect(r.text).not.toMatch(/missing/);
+				expect(r.settled).toBe(true);
+			});
 		});
 	});
 });
