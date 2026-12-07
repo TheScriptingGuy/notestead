@@ -106,6 +106,8 @@ These orders implement "Reopened plan: F-f" in `docs/test-plans/FLAKE-1.md`. Rea
 | 3e | WO-FF3e: WO-FF3 items 7 to 10 re-run (stopped at R1, 2026-12-07: rulings R9, R10) | none (record only) | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
 | 3f | WO-FF3f RED: C′, a same-stream anchor for the reload's `GET /` (FL1-U01″, FL1-U07′; ruling R9) | `test(harness)` | only the cases named RED fail, as stated |
 | 3g | WO-FF3g GREEN: C′ in `parseAccessLog`, `classifySelfReload`, `classifyLateSelfReload` | `test(harness)` | unit and lint green, S-f7 failed as stated and reverted |
+| 3h | WO-FF3h RED: FL1-U09, the self-reloaded document must start the app (C-stall; ruling R11) | `test(harness)` | only the cases named RED fail, as stated |
+| 3i | WO-FF3i GREEN: `newDocumentStart`, the stall handling in `watchSelfReload`, `stallMs` in the spec | `test(harness)`, `test(e2e)` | unit and lint green, S-f8 failed as stated and reverted |
 | 3j | WO-FF3j: WO-FF3e re-run (R1, R2, S-f2), logs in `ff3j/` | none (record only) | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
 | 4 | WO-FF4 RED / WO-FF5 GREEN: FU-S9-1 (FL1-U04) | `test(harness)` ×2 | RED as stated, then green |
 | 5 | WO-FF6 RED / WO-FF7 GREEN: `redactToken` (FL1-U05) | `test(harness)` ×2 | RED as stated, then green |
@@ -521,6 +523,116 @@ Commit `test(harness): judge the reload's GET / against the update check on the 
 
 **Stop:** an existing case changes outcome; S-f7 fails other cases, or not swu-18.
 
+#### WO-FF3h RED (FL1-U09, ruling R11)
+Read R11 and "main e2e 47911660958" in `FLAKE-1.md` first. Logs in `ff3h/`.
+
+**1. Types and stubs (the only non-test changes allowed in this commit):**
+- `tests/e2e/support/swTimeline.ts`: `export const newDocumentStart = (_lines: string[]): { pending: boolean; registered: string | null; parts: string[] } => { throw new Error('newDocumentStart: not implemented (FL1-U09 RED)'); };`
+- `tests/e2e/support/selfReloadWatch.ts`:
+  - `WatchDeps` gains `stallMs: number; // 60_000`;
+  - `WatchResult` gains `stall: { parts: string[]; userReload: { committed: boolean; parts: string[]; ms: number } } | null`;
+  - the current implementation returns `stall: null`. No other change.
+- `upgrade.spec.ts` passes `stallMs: 60_000` (it must typecheck).
+
+**2. `swTimeline.test.ts`, a new nested `describe('new document start (FLAKE-1 F-g, FL1-U09)')`** inside the top-level describe. It uses a local `consoleLine(t, text)` and `registered(t)` as in the F-f describe, with `s = 'Starting application net.cozic.joplin-mobile'`.
+- **fl1-u09-1:** `[registered(1), consoleLine(2, s), consoleLine(3), registered(4)]` → `pending: true`, and `registered` equals the line at index 3.
+- **fl1-u09-2:** the same plus `consoleLine(5, s)` → `pending: false`.
+- **fl1-u09-3:** `[registered(1), consoleLine(2, s), consoleLine(3)]` (no `registered` after the line) → `pending: false`.
+- **fl1-u09-4:** `[registered(1)]` with no updated-worker line → `pending: false`.
+- **fl1-u09-5:** `[registered(1), consoleLine(2, 'Reloading page to make use of COOP/COEP Service Worker.'), registered(3)]` → `pending: false` (only the updated-worker line counts).
+
+**3. `selfReloadWatch.test.ts`, input changes for realism**, listed in the commit body. Every committed document in a real run logs `Starting application`; the scripts lacked it because nothing read it until now.
+- `setup` passes `stallMs: 60_000` in `deps`.
+- `over` gains `startAfterReload?: boolean`. The default `userReload` fake pushes `ln(clock.t + 450, 'Starting application ...')` after `reg(clock.t + 400)`, unless `startAfterReload === false`. That is before `afterReload`'s items, so wo-04 is unchanged.
+- `r4Script` gains `ln(load + 17_250, 'Starting application ...')`.
+- wo-03's added items gain `ln(load + 5_100, 'Starting application ...')`.
+- **wo-01 to wo-07 keep every assertion as it is.**
+
+**4. New cases** (a NEG uses `rejects.toThrow(<regex>)`). `r4Stall` is `r4Script()` without the `+17_250` `Starting application` line.
+- **wo-08, F-g, the early C-stall:**
+  - `setup(r4Stall, load + 15_400)`.
+  - `r.late` is `null`. `r.stall` is not null, with `r.stall.userReload.committed === true`.
+  - `calls.userReload` has length 1, and `[0] >= load + 17_198 + 60_000`.
+  - Exactly one `C-stall` note, matching `/^self-reloaded document stalled before the app started; the user's reload committed/`.
+  - `names(attachments)` equals `['sw-stall.json', 'sw-settled.json']`.
+- **wo-09, F-b/F-e, late-committed, then the stall:**
+  - `ffScript()` plus `ev(navigated(load + 3_950))`, `en(get(load + 3_960))` and `reg(load + 5_000)`, with no `Starting application` after it; `classifiedAt = load + 2_200`.
+  - `r.late.outcome` is `late-committed`.
+  - `calls.userReload` has length 1, and `[0] >= load + 5_000 + 60_000`.
+  - One `late-L22` note and one `C-stall` note.
+  - `names(attachments)` equals `['sw-timeline-late.json', 'sw-stall.json', 'sw-settled.json']`.
+- **wo-10 NEG, the user reload does not commit:** wo-08 with `reloadCommitted: false`.
+  - Rejects with `/the user's reload of the stalled tab \(C-stall\) did not commit/`.
+  - Afterwards the notes have one `C-stall`, and the attachments contain `sw-stall.json`.
+- **wo-11 NEG, a second stall:** wo-08 with `startAfterReload: false`. Rejects with `/a second stall after the user's reload \(C-stall\) \| settled: /`.
+- **wo-12, the boundary (negative control):** `r4Script()` with its `Starting application` line at `load + 76_198` (59 s after `registered`) instead of `+17_250`.
+  - `calls.userReload` is empty, and `r.stall` is `null`.
+  - `r.settledAfterMs >= 76_198`: the watch waited for the app to start.
+
+**RED run:** `T=10m run test-results/verify/flake-1/f-f/ff3h/red.log corepack yarn jest tests/unit/harness/swTimeline.test.ts tests/unit/harness/selfReloadWatch.test.ts`.
+- **Expected:** fl1-u09-1 to -5 fail on `newDocumentStart: not implemented (FL1-U09 RED)`. wo-08 to wo-12 fail on their assertions (the current watch settles at about +17.4 s, or +5.2 s for wo-09, with no user reload).
+- wo-01 to wo-07 and every other case pass.
+- Anything else is a STOP. Then lint (R10).
+
+Commit `test(harness): the self-reloaded document must start the app, one user reload on a stall (FLAKE-1 F-g, RED)`.
+
+#### WO-FF3i GREEN (C-stall)
+1. **`newDocumentStart`** in `swTimeline.ts`, as R11 "The signal" says:
+   - parse the texts as `selfReloadSettled` does;
+   - take the last updated-worker line, the last `registered` line, and whether a `Starting application` line follows that `registered` line;
+   - parts: `updated-worker line: seen|none`, `a registered line after it: seen|missing`, `Starting application after it: seen|missing`.
+2. **`watchSelfReload`:**
+   - **`stalled()`:**
+     - `newDocumentStart(deps.lines())`;
+     - if `pending`, remember `deps.now()` the first time that `registered` line is seen (a `Map` keyed by the line);
+     - true when `deps.now() - firstSeen >= deps.stallMs`.
+   - **`ready()`:** not `pending`, **and** `settledNow()`. Check `pending` first, so the registration is read only when it matters.
+   - **First wait's probe:** late line → `'late'`; `stalled()` → `'stall'`; `ready()` → `'settled'`.
+   - **The wait after the late branch:** `stalled()` → `'stall'`; `ready()` → `'settled'`; the same `failFast`.
+   - **On `'stall'` from either wait:**
+     1. compute the settled parts;
+     2. read the registration (catch an error, record it as `registration error: <message>`);
+     3. attach `sw-stall.json`: `{ parts, registration, timeline: events relative to loadT, access: every entry relative to loadT, with updateCheck and navigate }`;
+     4. `userReload = await deps.userReload()`;
+     5. note `C-stall`: `self-reloaded document stalled before the app started; the user's reload ${committed ? `committed in ${ms} ms` : 'did not commit'} (<newDocumentStart parts>; <settled parts>; registration <json>; <userReload parts>)`;
+     6. if not committed, throw `the user's reload of the stalled tab (C-stall) did not commit: <userReload parts>`;
+     7. then a final wait. Its probe: `stalled()` → `'stall'`; `ready()` → `'settled'`; the same `failFast`. On `'stall'`, throw through `rethrowWith(new Error("a second stall after the user's reload (C-stall)"))`.
+   - **Result:** `stall: { parts, userReload }` or `null`. The `sw-settled` note gains `; C-stall` after the `late …` part when a stall was handled. The JSON gains `stall: true|false`.
+   - **Header comment:** R11 and why console order.
+3. **`upgrade.spec.ts`:** `stallMs: 60_000` (already there from FF3h). Nothing else changes.
+4. **Run:**
+   - `T=10m run …/ff3i/unit.log corepack yarn jest tests/unit/harness/selfReloadWatch.test.ts tests/unit/harness/swTimeline.test.ts tests/unit/harness/accessLog.test.ts`. All green.
+   - Then `…/ff3i/lint.log corepack yarn lint`, clean.
+5. **Commits:**
+   - `test(harness): one user reload when the self-reloaded document never starts the app (FLAKE-1 F-g)` (the support files);
+   - `test(e2e): M2-AC16-03 watches for a stalled self-reload (FLAKE-1 F-g)`, only if the spec changed beyond FF3h.
+6. **Sensitivity S-f8** (after the commits, never committed): in the first wait's probe, remove the `stalled()` check.
+   - Expected: **wo-08 fails**. Record which other cases fail (`ff3i/S-f8.log`; wo-10, wo-11 and wo-12 may).
+   - Revert per R6.
+
+**Stop:** an existing case changes outcome; S-f8 leaves wo-08 green; lint is not clean.
+
+#### WO-FF3j, the E2E re-run (replaces WO-FF3e's remaining runs; logs in `ff3j/`)
+- **R1** (`T=35m`), **R2** (`T=70m`, `--repeat-each 5`) and **S-f2** (`T=30m`), with WO-FF3's commands. Copy each run's JUnit file and output directory as before.
+- **Record for each of the 6 B2 runs:**
+  - item 9's data;
+  - request → commit;
+  - **update check → reload `GET /`** (both from the access log);
+  - **`registered` → `Starting application`** of the self-reloaded document (from `browser-console-up.log` or the `sw-settled` note).
+
+  The last one is the Pi's real start time, the margin under `stallMs`.
+- **Stop rules as WO-FF3:**
+  - a timeout at the new step is a STOP, with the output directory kept;
+  - any `C-stall` or `late-L22` annotation on the Pi is **not** a stop. Record it with its `sw-stall.json` or `sw-timeline-late.json`, and report it at the end. It would be the first on the Pi.
+- No commit: the data goes into `## Results part 3` (WO-FF10).
+
+Then continue with **WO-FF4** as written. WO-FF6's RED has ar-07 **and** ar-08 (R10).
+
+**WO-FF10 additions (on top of FF3e's):**
+- `## Results part 3` covers FF3a to FF3d and FF3f to FF3j, S-f1b (the valid run only, with the note that a too-lenient first attempt was discarded), S-f6, S-f7 and S-f8, and FF3e's R1 stop (`ff3e/`).
+- The per-criterion table gains FL1-U01″, FL1-U07′, FL1-U09 and FL1-E01″.
+- The status line is R11's, verbatim: **"F-f: fixed; late branch and C-stall handling proven by unit (FL1-U08, FL1-U09) only, not yet end to end"**.
+
 ### WO-FF4 RED (FL1-U04), `tests/unit/harness/syncPress.test.ts`
 - Extend the `deps` helper with a `calls.report` counter. **No existing assertion changes.**
 - **press-09:** state `{ presses: maxPresses, pressedAt: 0, report: '' }`, no delta, idle, `now = 10 * pressSettleMs`, report `'Completed: 07/12/2026 12:00 (1s)\nLast error: TypeError: Failed to fetch'`:
@@ -611,4 +723,4 @@ Commit `test(harness): spawnSync timeouts send SIGKILL (FLAKE-1 S1 hardening)`.
 ### After the merge (QA planner, not the executor's order)
 - The first `main` e2e run that contains this branch must show M2-AC16-03 passing at attempt 1 on both runners, with `sw-settled` (and `late-L22` if any) and `sw-*.json` files in every attempt's output directory.
 - Record it in FLAKE-1.md.
-- The reopen trigger is ruling R7's in FLAKE-1.md (it replaces the second bullet of "CI proof and reopen trigger"). A `late-L22` annotation with M2-AC16-03 passing at attempt 1 is the late branch's end-to-end proof; record it, and count the `main` runs without one for FU-F1-4's trigger (15).
+- The reopen trigger is ruling R7's in FLAKE-1.md (it replaces the second bullet of "CI proof and reopen trigger"). R11 extends it (inside the C-stall handling, or at "the local profile opens" after the watch). A `C-stall` annotation with M2-AC16-03 passing at attempt 1 is the C-stall handling's end-to-end proof; record its `sw-stall.json` for FU-F1-6. A `late-L22` annotation with M2-AC16-03 passing at attempt 1 is the late branch's end-to-end proof; record it, and count the `main` runs without one for FU-F1-4's trigger (15).
