@@ -214,6 +214,9 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 				remaining = now;
 			}
 			await app.closeSidebarIfOpen();
+			await app.openTrash();
+			await expect.poll(() => app.folderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [500], message: 'the Trash lists the deleted "Welcome!" notebooks' }).toBe(copies.length);
+			await app.closeSidebarIfOpen();
 		});
 		await test.step('web sync, headless sync: every copy item is in the trash (deleted_time > 0), and the seed is intact', async () => {
 			await syncWebOnce(app, ctx.network);
@@ -226,6 +229,12 @@ test.describe('M2-S10 first-login welcome notebooks', () => {
 		});
 		await test.step('the Trash: right-click, Empty trash, confirm', async () => {
 			await app.emptyTrash();
+			// Readiness, not an assertion (the data assertions follow the syncs): upstream's Empty trash returns before it has deleted the notebook
+			// (the notes first, then the notebook); a sync pressed about a second after left the notebook on the server until the next sync
+			// (diagnostic runs of 2026-12-07). The Trash lists its notebooks in the open side menu, so wait until it lists none.
+			await app.closeSidebarIfOpen();
+			await app.openTrash();
+			await expect.poll(() => app.folderCount(welcomeAtPin.folderTitle), { timeout: 60_000, intervals: [250] }).toBe(0).catch(() => undefined);
 			await app.closeSidebarIfOpen();
 		});
 		await test.step('web sync, headless sync: no welcome folder or note is left, in REST (with deleted) or on the server; the seed is intact', async () => {
