@@ -11,7 +11,8 @@ import { attachText, expect, test } from '../support/fixtures.ts';
 import { syncWebThenHeadless } from '../support/flows.ts';
 import { NoteScreen, appStartTimeoutMs } from '../support/pages/joplinWebApp.ts';
 import { compareSnapshots, restSnapshot, snapshotProblems } from '../support/snapshot.ts';
-import { activeVersionBefore, classifyLateSelfReload, classifySelfReload, recordSwTimeline, selfReloadSettled, updatedWorkerLine, userReload } from '../support/swTimeline.ts';
+import { watchSelfReload } from '../support/selfReloadWatch.ts';
+import { activeVersionBefore, classifySelfReload, recordSwTimeline, updatedWorkerLine, userReload } from '../support/swTimeline.ts';
 import { bundleMarker, swCachedDigest, swController, swRegistrationState } from '../support/swState.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { expectNetworkPolicy, expectOnlyReadiness, goOffline, goOnline, newToken, restBody, serverUnreachable, startUnlocked, typeIntoNote } from '../support/upgradeFlows.ts';
@@ -147,56 +148,22 @@ test.describe('M2-S5 bundle upgrade', () => {
 				// line followed). The tab is watched until upstream's worker update is over (`selfReloadSettled`, cross-checked in the page), and a late
 				// line takes the documented L22 handling once.
 				await test.step('the page can no longer self-reload: upstream\'s worker update is over, or a late self-reload is handled (FLAKE-1 F-f)', async () => {
-					const events = sw!.events;
-					const updatedLines = (): string[] => ctx.console.slice(consoleMark).filter(l => l.endsWith(updatedWorkerLine));
-					const lateLines = (): string[] => updatedLines().filter(l => Date.parse(l.split(' ')[0]) > classifiedAt);
-					let settledParts: string[] = [];
-					let registration = 'not read';
-					const settledNow = async (): Promise<true | undefined> => {
-						const r = selfReloadSettled({ events, lines: ctx.console.slice(consoleMark), loadT });
-						settledParts = r.parts;
-						if (!r.settled) return undefined;
-						const reg = await swRegistrationState(ctx.page);
-						registration = JSON.stringify(reg);
-						return reg.controlled && reg.active === 'activated' && !reg.installing && !reg.waiting ? true : undefined;
-					};
-					const rethrowWith = (error: unknown): never => {
-						throw new Error(`${(error as Error).message} | settled: ${settledParts.join('; ')}; registration: ${registration}`);
-					};
-					let lateOutcome: string | undefined;
-					const first = await waitFor<'late' | 'settled'>('the page can no longer self-reload, or a late updated-worker reload line', async () => {
-						if (lateLines().length > 0) return 'late';
-						return (await settledNow()) ? 'settled' : undefined;
-					}, { timeoutMs: appStartTimeoutMs, intervalMs: 500 }).catch(rethrowWith);
-					if (first === 'late') {
-						const lateAt = Date.parse(lateLines()[0].split(' ')[0]);
-						const classifyLate = async (): Promise<ReturnType<typeof classifyLateSelfReload>> => classifyLateSelfReload(events, await extraWebs.accessLog(s.web), ctx.console.slice(consoleMark), classifiedAt, 60_000);
-						await waitFor('the late self-reload to commit, or its classification window to elapse', async () => {
-							if ((await classifyLate()).outcome === 'late-committed') return true;
-							return Date.now() >= lateAt + 60_000 ? true : undefined;
-						}, { timeoutMs: appStartTimeoutMs, intervalMs: 500 });
-						const late = await classifyLate();
-						lateOutcome = late.outcome;
-						await attachText(test.info(), 'sw-timeline-late.json', JSON.stringify({ outcome: late.outcome, parts: late.parts, timeline: events.filter(e => e.t >= classifiedAt).map(e => ({ ...e, t: e.t - loadT })) }, null, 2));
-						expect(['late-race', 'late-committed'], `the late self-reload: ${late.outcome}, ${late.parts.join('; ')}`).toContain(late.outcome);
-						if (late.outcome === 'late-committed') {
-							test.info().annotations.push({ type: 'late-L22', description: `late self-reload committed by itself (${late.parts.join('; ')})` });
-						} else {
-							const reload = await userReload(ctx.page, events, () => extraWebs.accessLog(s.web), { timeoutMs: appStartTimeoutMs });
-							test.info().annotations.push({ type: 'late-L22', description: `late self-reload, L22 race; the user's reload committed in ${reload.ms} ms (${late.parts.join('; ')}; ${reload.parts.join('; ')})` });
-							expect(reload.committed, `the user's reload of the stuck tab (late L22 race) committed: ${reload.parts.join('; ')}`).toBe(true);
-						}
-						await waitFor('the page can no longer self-reload after the late reload', settledNow, {
-							timeoutMs: appStartTimeoutMs,
-							intervalMs: 500,
-							failFast: () => (updatedLines().length > 1 ? 'a second updated-worker reload line' : undefined),
-						}).catch(rethrowWith);
-					}
-					const settledAfter = Date.now() - loadT;
-					const check = (await extraWebs.accessLog(s.web)).find(e => e.updateCheck === true);
-					const checkNote = check ? `+${check.ts - loadT} ms` : 'not seen';
-					test.info().annotations.push({ type: 'sw-settled', description: `settled ${settledAfter} ms after the load (${settledParts.join('; ')}; registration ${registration}; update check at ${checkNote}${lateOutcome ? `; late ${lateOutcome}` : ''})` });
-					await attachText(test.info(), 'sw-settled.json', JSON.stringify({ settledAfterMs: settledAfter, parts: settledParts, registration: registration === 'not read' ? null : JSON.parse(registration), lateOutcome: lateOutcome ?? null, updateCheckMs: check ? check.ts - loadT : null, timeline: events.map(e => ({ ...e, t: e.t - loadT })) }, null, 2));
+					await watchSelfReload({
+						loadT,
+						classifiedAt,
+						windowMs: 60_000,
+						timeoutMs: appStartTimeoutMs,
+						intervalMs: 500,
+						now: Date.now,
+						waitFor,
+						events: () => sw!.events,
+						lines: () => ctx.console.slice(consoleMark),
+						access: () => extraWebs.accessLog(s.web),
+						registration: () => swRegistrationState(ctx.page),
+						userReload: () => userReload(ctx.page, sw!.events, () => extraWebs.accessLog(s.web), { timeoutMs: appStartTimeoutMs }),
+						note: (type, description) => { test.info().annotations.push({ type, description }); },
+						attach: (name, json) => attachText(test.info(), name, json),
+					});
 				});
 			}
 
