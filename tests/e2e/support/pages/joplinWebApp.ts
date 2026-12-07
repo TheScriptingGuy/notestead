@@ -13,6 +13,7 @@ import type { LocalParts } from '../dueDate.ts';
 import { SecretInVisibleFieldError, clearLikeUser, knownSecretsNow, secretIn, typeLikeUser } from '../typeLikeUser.ts';
 import { focusTargetFor, settleTracker } from '../settle.ts';
 import { afterStayed, trashExit } from '../trashExit.ts';
+import { popupEventTimeoutMs } from '../timeouts.ts';
 
 // The first start on the Pi takes ~15 s ("Application is ready" in the console) before the first screen is usable.
 export const appStartTimeoutMs = 3 * 60_000;
@@ -861,7 +862,7 @@ export class PublishDialog {
 
 	// Clicks the link button; upstream opens it with `window.open(url, undefined, 'noopener')`, a new page of the same context.
 	public async followLink(link: string): Promise<Page> {
-		const opened = this.page.context().waitForEvent('page', { timeout: 30_000 });
+		const opened = this.page.context().waitForEvent('page', { timeout: popupEventTimeoutMs });
 		await this.page.getByRole('button', { name: link, exact: true }).click();
 		return await opened;
 	}
@@ -899,7 +900,7 @@ export class AlarmDialog {
 	// "Save alarm", then upstream's web-only alert (Note.tsx:1220): its message is returned and it is accepted. The alert
 	// blocks the click until it is handled, so the handler runs beside the click.
 	public async save(): Promise<string> {
-		const handled = this.page.waitForEvent('dialog', { timeout: 30_000 }).then(async dialog => {
+		const handled = this.page.waitForEvent('dialog', { timeout: popupEventTimeoutMs }).then(async dialog => {
 			const message = dialog.message();
 			await dialog.accept();
 			return message;

@@ -196,3 +196,41 @@ No SQLite failure, no hang, and no L20 occurrence in any run of this part.
 | FL1-C01 (rerun with `firstVisit`) | PASS, 30/30 `worker-served`, 0 claims |
 | M2-AC15-01 / -02 | PASS, three runs of -01 and two of -02 |
 | RU-16 | PASS |
+
+## main e2e 47813167089 (planner, 2026-12-07): L25 occurrence 2, and F-f reopens FLAKE-1
+**Run:** e2e 47813167089 at `90f80cd` (the M2-S10 merge). Evidence read in place under `~/joplin-web-app-work/ci-evidence/47813167089/` (`run.log`, `ubuntu-26.04/` and `ubuntu-26.04-arm/` `test-results/`). The user accepted O10 today, so the L25 tie applies as written (ARCHITECTURE §9, L25).
+
+### L25 occurrence 2 (x64, attempt 1): qualifies under the tie
+- **Where it failed:** `M2-AC15-01` (`m2-s5/offline.spec.ts:72`) on `ubuntu-26.04` failed at attempt 1 after 137 s, at its cache-fill poll (`waitForCacheFilled`, `offline.spec.ts:43`, 60 s).
+- **The annotation's parts:** `first-visit-claim`: documents `N N`; controller set; `/` not cached; the last document (the 2nd main-frame document) was not served by the worker; version 0 activated 21 ms after that navigation started (`run.log:1678-1707`).
+- **Missing from `v1`:** `/` and `/environment.js`.
+  - `/environment.js` is new compared with F-d, where it was worker-served.
+  - It fits H-d: the worker took the page after the first sub-resource requests too, as the 21 ms activation suggests. It is part of the same poll, so the qualification holds.
+- **The rest of the test:** nothing else failed. The run's x64 L20 occurrence is in `M2-AC7b`, another test (`docs/test-plans/M2-S10.md`, "x64 (CI)").
+- **The retry passed** (2.0 m). It did not happen on both attempts on one runner, so **no HARD STOP**. Not re-run; it stays visible as flaky.
+- **Count: L25 2.** F-d was occurrence 1 (`ubuntu-26.04-arm`, run 47020085200, unclassified); this is occurrence 2 (`ubuntu-26.04`, classified). Pi: 0.
+- **For the architect** (the to-do already in STATUS: the "Why" rewrite and marking O10 decided):
+  - this is the first occurrence classified by the diagnostic, and the first on x64, so L25 is not arm64-specific;
+  - its 21 ms activation after the navigation started fits H-d.
+
+### F-f: the late L22 self-reload landed after the fix's watch had ended (arm64, attempt 1). FLAKE-1 reopens
+- **The failure:** `M2-AC16-03` (`m2-s5/upgrade.spec.ts:193`) on `ubuntu-26.04-arm`, attempt 1, 249 s. In `syncWebOnce` (`flows.ts:85`): `Expected: "completed"`, `Received: "no delta request since the press"` after 180 s. The retry passed. The arm64 `l20-scan.json` has 0 occurrences; the only `sqlite3_step()` line is the standing `spellfix1` one.
+- **Timeline** from `trace-up.zip` (Playwright's monotonic seconds) and `browser-console-up.log`:
+  1. 1165.96: the bundle-B2 navigation;
+  2. 1167.91 (12:21:37.196Z): `Starting application`;
+  3. 1168.35 to 1168.44: the step "the local profile opens" sees the `Sidebar` and no wizard. The fix's wait, "the Sidebar, or a late updated-worker reload line" (`upgrade.spec.ts:145`), ends on the Sidebar, **with no late line yet**;
+  4. the test goes on (opens the folder and a note, back, Sidebar) and presses Synchronise at 1169.34 (about 12:21:38.6Z). A scheduled sync runs from 12:21:38.694 to .892;
+  5. **1169.73 (12:21:39.007Z): `Reloading page to make use of updated COOP/COEP Service Worker.`**, 1.8 s after the app start and 1.3 s after the fix's watch ended;
+  6. nothing more for the rest of the attempt: no new `Starting application`, no sync. Only `RevisionService: maintenance` every 30 s, from the old document. That is L22's stuck tab: the self-reload never committed, and the page that started it keeps running but syncs no more. The sync probe's presses started nothing.
+- **Classification: the F-b/F-e cause** (upstream's late `updatefound` self-reload, L22, upstream candidate U21), **in a place the fix does not watch.** The fix `a89b86d` assumed that a late line comes before the Sidebar shows, as in F-b and F-e, where the page was stuck on `Loading…`. Here the Sidebar showed first. Not L20, L25 or FLAKE-2; not a product defect of ours.
+- **R2's reopen trigger** was worded on F-b's symptom ("a Sidebar timeout after a late updated-worker line"). This is another symptom of the same cause, and it shows that the fix's premise does not hold. **So FLAKE-1 reopens** with F-f.
+- **Counts:**
+  - late L22 self-reload on CI arm64: 3 (F-b, F-e, F-f), the first since the fix;
+  - Pi: 0.
+- **Direction for the reopened work** (the planner writes the work order when the orchestrator schedules it; it is not part of FLAKE-2):
+  - the B2 phase must watch for a late updated-worker line **until the page can no longer self-reload**, not until the Sidebar. Candidate signals:
+    - the page's registration has no `installing` or `waiting` worker, and the active worker is B2's, read after the page's own `registered` line;
+    - or a guard before each later action in the B2 phase that applies the documented user reload once if a late line appeared;
+  - the "at most one updated-worker reload line over the whole test" rule stays;
+  - the same order removes the `.catch(() => undefined)` on the wait at `upgrade.spec.ts:148` (M2-S10 CO-1: a wait that may time out is not a wait);
+  - the FL1-U01 unit cases gain F-f's timeline (Sidebar at +0.4 s, the line at +1.8 s).
