@@ -152,6 +152,7 @@ test.describe('M2-S5 bundle upgrade', () => {
 						loadT,
 						classifiedAt,
 						windowMs: 60_000,
+						stallMs: 60_000,
 						timeoutMs: appStartTimeoutMs,
 						intervalMs: 500,
 						now: Date.now,

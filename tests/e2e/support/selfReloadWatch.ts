@@ -13,6 +13,8 @@ export interface WatchDeps {
 	classifiedAt: number;
 	// 60_000
 	windowMs: number;
+	// 60_000: how long the self-reloaded document may take to start the app after its registered line (R11)
+	stallMs: number;
 	// appStartTimeoutMs
 	timeoutMs: number;
 	// 500
@@ -34,6 +36,7 @@ export interface WatchResult {
 	parts: string[];
 	registration: RegistrationState | null;
 	late: { outcome: LateSelfReloadOutcome; parts: string[]; userReload: { committed: boolean; parts: string[]; ms: number } | null } | null;
+	stall: { parts: string[]; userReload: { committed: boolean; parts: string[]; ms: number } } | null;
 }
 
 // FLAKE-1 F-f (D5, D6): the tab is watched until upstream's worker update is over (`selfReloadSettled`, cross-checked in the page), and a late
@@ -94,5 +97,5 @@ export const watchSelfReload = async (deps: WatchDeps): Promise<WatchResult> => 
 	const registrationText = registration === null ? 'not read' : JSON.stringify(registration);
 	deps.note('sw-settled', `settled ${settledAfterMs} ms after the load (${settledParts.join('; ')}; registration ${registrationText}; update check at ${checkNote}${late ? `; late ${late.outcome}` : ''})`);
 	await deps.attach('sw-settled.json', JSON.stringify({ settledAfterMs, parts: settledParts, registration, lateOutcome: late?.outcome ?? null, updateCheckMs: check ? check.ts - loadT : null, timeline: deps.events().map(e => ({ ...e, t: e.t - loadT })) }, null, 2));
-	return { settledAfterMs, parts: settledParts, registration, late };
+	return { settledAfterMs, parts: settledParts, registration, late, stall: null };
 };

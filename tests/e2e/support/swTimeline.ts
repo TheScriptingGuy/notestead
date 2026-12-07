@@ -198,6 +198,11 @@ export const selfReloadSettled = (input: { events: SwEvent[]; lines: string[]; l
 	return { settled: registered && pending.length === 0 && active.length > 0 && notRedundant.length === 0, parts };
 };
 
+// FLAKE-1 F-g (docs/test-plans/FLAKE-1.md, R11, FL1-U09): has the self-reloaded document started the app? STUB (RED): the implementation comes in the GREEN commit.
+export const newDocumentStart = (_lines: string[]): { pending: boolean; registered: string | null; parts: string[] } => {
+	throw new Error('newDocumentStart: not implemented (FL1-U09 RED)');
+};
+
 export type FirstVisitOutcome = 'first-visit-claim' | 'worker-served' | 'other';
 
 export interface FirstVisitInput {

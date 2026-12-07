@@ -36,15 +36,18 @@ const ffScript = (): Item[] => [
 const r4Events = [wv(load - 50, '0', 'activated'), navigated(load + 530), wv(load + 15_223, '1', 'new'), wv(load + 15_238, '1', 'installing'),
 	requested(load + 15_249), started(load + 15_249), wv(load + 15_253, '1', 'installed'), navigated(load + 15_301),
 	wv(load + 15_400, '0', 'redundant', 'stopped'), wv(load + 15_420, '1', 'activating'), wv(load + 15_900, '1', 'activated')];
-const r4Script = (): Item[] => [
+const r4Script = (startAt = load + 17_250): Item[] => [
 	...r4Events.map(ev),
-	reg(load + 617), ln(load + 2_000, 'Starting application ...'), ln(load + 15_248), reg(load + 17_198),
+	reg(load + 617), ln(load + 2_000, 'Starting application ...'), ln(load + 15_248), reg(load + 17_198), ln(startAt, 'Starting application ...'),
 	en(get(load + 10)), en({ ...get(load + 15_201, '/serviceWorker.bundle.js', 304), updateCheck: true }),
 ];
 
+// F-g: the same without the new document's `Starting application` line
+const r4Stall = (): Item[] => r4Script().filter(i => i.at !== load + 17_250);
+
 const okRegistration: RegistrationState = { controlled: true, active: 'activated', installing: false, waiting: false };
 
-const setup = (script: Item[], classifiedAt: number, over: { registration?: () => RegistrationState; reloadCommitted?: boolean; afterReload?: (t: number) => Item[] } = {}) => {
+const setup = (script: Item[], classifiedAt: number, over: { registration?: () => RegistrationState; reloadCommitted?: boolean; startAfterReload?: boolean; afterReload?: (t: number) => Item[] } = {}) => {
 	const clock = { t: classifiedAt };
 	const items = [...script];
 	const calls = { userReload: [] as number[], registration: 0 };
@@ -73,6 +76,7 @@ const setup = (script: Item[], classifiedAt: number, over: { registration?: () =
 		loadT: load,
 		classifiedAt,
 		windowMs: 60_000,
+		stallMs: 60_000,
 		timeoutMs: 180_000,
 		intervalMs: 500,
 		now: () => clock.t,
@@ -83,7 +87,7 @@ const setup = (script: Item[], classifiedAt: number, over: { registration?: () =
 		registration: async () => { calls.registration++; return over.registration ? over.registration() : okRegistration; },
 		userReload: async () => {
 			calls.userReload.push(clock.t);
-			items.push(ev(navigated(clock.t + 300)), reg(clock.t + 400), ...(over.afterReload?.(clock.t) ?? []));
+			items.push(ev(navigated(clock.t + 300)), reg(clock.t + 400), ...(over.startAfterReload === false ? [] : [ln(clock.t + 450, 'Starting application ...')]), ...(over.afterReload?.(clock.t) ?? []));
 			clock.t += 500;
 			return { committed: over.reloadCommitted ?? true, parts: ['fake'], ms: 500 };
 		},
@@ -123,7 +127,7 @@ describe('the self-reload watch as a function (FLAKE-1 F-f, FL1-U08)', () => {
 	});
 
 	test('wo-03 F-f where the late reload committed by itself: late-committed on the commit, no user reload', async () => {
-		const h = setup([...ffScript(), ev(navigated(load + 3_950)), en(get(load + 3_960)), reg(load + 5_000)], load + 2_200);
+		const h = setup([...ffScript(), ev(navigated(load + 3_950)), en(get(load + 3_960)), reg(load + 5_000), ln(load + 5_100, 'Starting application ...')], load + 2_200);
 		const r = await watchSelfReload(h.deps);
 		expect(r.late?.outcome).toBe('late-committed');
 		expect(h.calls.userReload).toEqual([]);
@@ -155,5 +159,52 @@ describe('the self-reload watch as a function (FLAKE-1 F-f, FL1-U08)', () => {
 		const failure = await watchSelfReload(h.deps).then(() => '', (e: Error) => e.message);
 		expect(failure).toContain('| settled: ');
 		expect(failure).toContain('"waiting":true');
+	});
+
+	// FLAKE-1 F-g (R11, FL1-U09): the self-reloaded document registered and never started the app (CI x64 main e2e 47911660958; F-b and F-e had the same shape).
+	// The watch also waits for the app to start; 60 s after the registered line it applies the documented user reload once.
+	test('wo-08 F-g, the early C-stall: the new document never starts the app, one user reload at the registered line + 60 s, then settled', async () => {
+		const h = setup(r4Stall(), load + 15_400);
+		const r = await watchSelfReload(h.deps);
+		expect(r.late).toBeNull();
+		expect(r.stall).not.toBeNull();
+		expect(r.stall?.userReload.committed).toBe(true);
+		expect(h.calls.userReload).toHaveLength(1);
+		expect(h.calls.userReload[0]).toBeGreaterThanOrEqual(load + 17_198 + 60_000);
+		const stallNotes = h.notes.filter(n => n.type === 'C-stall');
+		expect(stallNotes).toHaveLength(1);
+		expect(stallNotes[0].description).toMatch(/^self-reloaded document stalled before the app started; the user's reload committed/);
+		expect(names(h.attachments)).toEqual(['sw-stall.json', 'sw-settled.json']);
+	});
+
+	test('wo-09 F-b/F-e: late-committed, then the new document never starts the app: one user reload', async () => {
+		const h = setup([...ffScript(), ev(navigated(load + 3_950)), en(get(load + 3_960)), reg(load + 5_000)], load + 2_200);
+		const r = await watchSelfReload(h.deps);
+		expect(r.late?.outcome).toBe('late-committed');
+		expect(h.calls.userReload).toHaveLength(1);
+		expect(h.calls.userReload[0]).toBeGreaterThanOrEqual(load + 5_000 + 60_000);
+		expect(h.notes.filter(n => n.type === 'late-L22')).toHaveLength(1);
+		expect(h.notes.filter(n => n.type === 'C-stall')).toHaveLength(1);
+		expect(names(h.attachments)).toEqual(['sw-timeline-late.json', 'sw-stall.json', 'sw-settled.json']);
+	});
+
+	test('wo-10 NEG: the user reload of the stalled tab does not commit: fails, named, with the diagnostics kept', async () => {
+		const h = setup(r4Stall(), load + 15_400, { reloadCommitted: false });
+		await expect(watchSelfReload(h.deps)).rejects.toThrow(/the user's reload of the stalled tab \(C-stall\) did not commit/);
+		expect(h.notes.filter(n => n.type === 'C-stall')).toHaveLength(1);
+		expect(names(h.attachments)).toContain('sw-stall.json');
+	});
+
+	test('wo-11 NEG: a second stall after the user reload fails, named', async () => {
+		const h = setup(r4Stall(), load + 15_400, { startAfterReload: false });
+		await expect(watchSelfReload(h.deps)).rejects.toThrow(/a second stall after the user's reload \(C-stall\) \| settled: /);
+	});
+
+	test('wo-12 the boundary: the app starts 59 s after the registered line, so there is no user reload and the watch waits for it', async () => {
+		const h = setup(r4Script(load + 76_198), load + 15_400);
+		const r = await watchSelfReload(h.deps);
+		expect(h.calls.userReload).toEqual([]);
+		expect(r.stall).toBeNull();
+		expect(r.settledAfterMs).toBeGreaterThanOrEqual(76_198);
 	});
 });

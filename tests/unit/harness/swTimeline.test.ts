@@ -2,7 +2,7 @@
 // the page and the container's access log it says `committed`, `race` (limitation L22: all four parts of the signature) or `unknown`.
 // Synthetic timelines, so the strictness of the race matcher does not depend on the browser's luck.
 import { describe, expect, test } from '@jest/globals';
-import { classifyFirstVisitCache, classifyLateSelfReload, classifySelfReload, firstVisitDocuments, judgeUserReload, selfReloadSettled, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
+import { classifyFirstVisitCache, classifyLateSelfReload, classifySelfReload, firstVisitDocuments, judgeUserReload, newDocumentStart, selfReloadSettled, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
 import type { LogEntry, SwEvent } from '../../e2e/support/swTimeline.ts';
 
 const line = 10_000;
@@ -456,6 +456,37 @@ describe('self-reload classifier', () => {
 				expect(r.text).not.toMatch(/missing/);
 				expect(r.settled).toBe(true);
 			});
+		});
+	});
+
+	// FLAKE-1 F-g (docs/test-plans/FLAKE-1.md, R11, FL1-U09): after upstream's self-reload commits, the new document can register its worker and then never start the
+	// app (CI main e2e 47911660958, x64: `Loading...` for 180 s). `newDocumentStart` says, by console order only, whether the last document still has to start it.
+	describe('new document start (FLAKE-1 F-g, FL1-U09)', () => {
+		const consoleLine = (t: number, text = updatedWorkerLine): string => `${new Date(t).toISOString()} [log] ${text}`;
+		const registered = (t: number): string => consoleLine(t, 'COOP/COEP Service Worker registered http://127.0.0.1:1/');
+		const s = 'Starting application net.cozic.joplin-mobile';
+
+		test('fl1-u09-1 an updated-worker line, a later registered line and no Starting application after it is pending, and names that registered line', () => {
+			const lines = [registered(1), consoleLine(2, s), consoleLine(3), registered(4)];
+			const r = newDocumentStart(lines);
+			expect(r.pending).toBe(true);
+			expect(r.registered).toBe(lines[3]);
+		});
+
+		test('fl1-u09-2 the same with a Starting application line after the registered line is not pending', () => {
+			expect(newDocumentStart([registered(1), consoleLine(2, s), consoleLine(3), registered(4), consoleLine(5, s)]).pending).toBe(false);
+		});
+
+		test('fl1-u09-3 NEG: no registered line after the updated-worker line is not pending', () => {
+			expect(newDocumentStart([registered(1), consoleLine(2, s), consoleLine(3)]).pending).toBe(false);
+		});
+
+		test('fl1-u09-4 NEG: a registered line and no updated-worker line is not pending', () => {
+			expect(newDocumentStart([registered(1)]).pending).toBe(false);
+		});
+
+		test('fl1-u09-5 NEG: only the updated-worker line counts, the not-controlling reload line does not', () => {
+			expect(newDocumentStart([registered(1), consoleLine(2, 'Reloading page to make use of COOP/COEP Service Worker.'), registered(3)]).pending).toBe(false);
 		});
 	});
 });
