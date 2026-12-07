@@ -51,7 +51,7 @@ For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works
 ## First login
 The first time the web app runs in a browser, it adds upstream's welcome notebook, **Welcome!**, to your account.
 Upstream offers no way to skip it. It happens again in every new or fresh browser, after you clear the site data, and
-after a rollback (see below). Sometimes it adds several copies, so you may find more than one **Welcome!** notebook.
+after a rollback (see below). Sometimes it adds it more than once, so you may find more than one **Welcome!** notebook.
 They sync to your server like any other notebook ([L14](../../docs/architecture/ARCHITECTURE.md)).
 
 **Master password.** On an account with end-to-end encryption, enter the master password right after the first login.
@@ -67,7 +67,7 @@ master key ([L18](../../docs/architecture/ARCHITECTURE.md)).
 Warning: **Empty trash** removes everything in the trash, not only the welcome notebooks. Check the trash first, and
 restore anything you want to keep.
 
-The pictures inside the welcome notes stay in your account for now. The app removes unused attachments later.
+The pictures inside the welcome notes stay in your account for now. The app should remove unused attachments later, but this has not been confirmed.
 
 ## Cross-origin isolation (COEP) and the service worker
 The app needs a cross-origin isolated page (OPFS and the SQLite database depend on it). `COEP` sets the
