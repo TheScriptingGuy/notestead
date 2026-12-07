@@ -194,6 +194,12 @@ export class JoplinWebApp {
 		await this.openSidebar();
 	}
 
+	// The deleted notebooks of this title that the open side menu lists under "Trash" (one level down, so " (level 1)" in the accessible name,
+	// side-menu-content.tsx:272). Upstream lists them only while the Trash is the open notebook (open it with openTrash, then openSidebar).
+	public async trashedFolderCount(title: string): Promise<number> {
+		return this.page.getByRole('button', { name: new RegExp(`^(?:\\p{Extended_Pictographic}\\uFE0F?\\s)?${escapeRegExp(title)}\\s+\\(level 1\\)$`, 'u') }).count();
+	}
+
 	// The guide's removal step (docs/test-plans/M2-S10.md E03): right click is upstream's long press, the menu "Notebook: <title>" has "Delete",
 	// and upstream's prompt dialog (DialogManager, test id prompt-dialog) asks to move the notebook to the trash, with "Cancel" and "OK". With
 	// several notebooks of the same title the first one in the menu is acted on. Returns once the dialog is gone.
