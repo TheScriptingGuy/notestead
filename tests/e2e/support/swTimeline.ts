@@ -133,12 +133,19 @@ export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntr
 	return { outcome: 'late-unknown', parts };
 };
 
-// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5, FL1-U03): when can the page no longer self-reload? Upstream's page script reloads on `updatefound`,
+// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5 and D5', FL1-U03): when can the page no longer self-reload? Upstream's page script reloads on `updatefound`,
 // which the browser fires when its own update check (seconds after the load) finds a new worker; F-f's reload line came 1.8 s after the app start,
 // after the Sidebar showed. The page is safe once upstream's worker update is over. All four, from the CDP timeline and the page's console lines
 // (each starts with an ISO time, `[level]`, then the text):
 //   (i)   the current document registered: a "COOP/COEP Service Worker registered" line at or after the last main-frame commit
-//   (ii)  no self-reload pending: no line starting "Reloading page to" at or after the last main-frame commit
+//   (ii)  no self-reload pending (D5', ruling R5): every line starting "Reloading page to" is followed, LATER IN THE ARRAY, by a later document's
+//         "registered" line: one for the updated-worker and not-controlling lines, two for the degrade-COEP line. Console order only, no time
+//         filter. A window around the commit lost on fast reloads: the line is logged before the reload it requests commits (repeat4: 53 ms
+//         before), or is stamped a few ms after it (delivery lag), and the two streams have different clocks. Upstream (serviceWorker.ts:233-286
+//         at v3.7.21) logs the updated-worker and not-controlling lines AFTER its own document's "registered" line, so any later "registered" line
+//         is a later document's. It logs the degrade line BEFORE its own "registered" line, so the first one after it may be the same document's:
+//         hence two. Known loud edge: a degrade document that unloads before its `register` resolves leaves one, (ii) stays missing and the step
+//         times out with the parts (never a false pass).
 //   (iii) a version new since the load (first reported `new`, `installing` or `installed`, at or after the load) has reached `activated`;
 //         a version first reported `activated` (the old worker, reported by `ServiceWorker.enable` possibly after the load) never counts
 //   (iv)  nothing else pending: every other version's latest status is `redundant`
@@ -146,9 +153,13 @@ export const selfReloadSettled = (input: { events: SwEvent[]; lines: string[]; l
 	const { events, loadT } = input;
 	const commits = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= loadT - slack);
 	const lastCommit = commits.length > 0 ? commits[commits.length - 1].t : loadT;
-	const lines = input.lines.map(l => ({ t: Date.parse(l.split(' ')[0]), text: l.replace(/^\S+ \[[^\]]*\] /, '') })).filter(l => Number.isFinite(l.t) && l.t >= lastCommit - slack);
-	const registered = lines.some(l => l.text.includes('COOP/COEP Service Worker registered'));
-	const pending = lines.filter(l => l.text.startsWith('Reloading page to'));
+	const all = input.lines.map(l => ({ t: Date.parse(l.split(' ')[0]), text: l.replace(/^\S+ \[[^\]]*\] /, '') })).filter(l => Number.isFinite(l.t));
+	const registered = all.some(l => l.t >= lastCommit - slack && l.text.includes('COOP/COEP Service Worker registered'));
+	const pending = all.filter((l, i) => {
+		if (!l.text.startsWith('Reloading page to')) return false;
+		const need = l.text.startsWith('Reloading page to degrade COEP') ? 2 : 1;
+		return all.slice(i + 1).filter(x => x.text.includes('COOP/COEP Service Worker registered')).length < need;
+	});
 
 	const versions = new Map<string, { first: string; latest: string; activated: boolean; firstT: number }>();
 	for (const e of events) {
@@ -167,7 +178,7 @@ export const selfReloadSettled = (input: { events: SwEvent[]; lines: string[]; l
 
 	const parts = [
 		`(i) the current document registered (a "registered" line after the last commit): ${registered ? 'seen' : 'missing'}`,
-		`(ii) no self-reload pending (no "Reloading page to" line after the last commit): ${pending.length === 0 ? 'seen' : `missing (${pending.length})`}`,
+		`(ii) no self-reload pending (every "Reloading page to" line is followed by a later document's "registered" line): ${pending.length === 0 ? 'seen' : `missing (${pending.length})`}`,
 		`(iii) a version new since the load is active: ${active.length > 0 ? `seen (${active.map(([id]) => id).join(', ')})` : `missing (${newOnes.length === 0 ? 'no version new since the load' : `${newOnes.map(([id, v]) => `${id} ${v.latest}`).join(', ')}`})`}`,
 		`(iv) every other version is redundant: ${notRedundant.length === 0 ? 'seen' : `missing (${notRedundant.map(([id, v]) => `${id} ${v.latest}`).join(', ')})`}`,
 	];
