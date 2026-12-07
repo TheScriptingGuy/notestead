@@ -52,7 +52,8 @@ const slack = 100;
 export type SelfReloadOutcome = 'committed' | 'race' | 'updated-at-navigation' | 'missed-at-load' | 'unknown';
 
 // What happened to upstream's self-reload after one online load, from the page's CDP timeline and the container's access log
-// (RU-12, RU-17, RU-24). `lineTime` is the time of the updated-worker reload line when it was seen; it is recorded evidence, not
+// (RU-12, RU-17, RU-24). Every `SwEvent.t` is a receipt time and the access log's `ts` is the container's clock, so the reload's `GET /` is also
+// recognised inside the access log alone (R9, C'). `lineTime` is the time of the updated-worker reload line when it was seen; it is recorded evidence, not
 // required: the timeline proves a committed reload by itself (a console message can reach the recorder after the commit). `load` is the
 // load's start and the worker version active before it. Every outcome needs its full signature, anything else is `unknown`:
 //   committed (C)          a page-requested reload with a new version installing at most 100 ms before it, a main-frame commit and a GET /
@@ -71,8 +72,15 @@ export const classifySelfReload = (events: SwEvent[], accessEntries: LogEntry[],
 	// (C): from the timeline, or (with the line) a main-frame commit and a GET / after it
 	const navigations = inWindow.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= (request?.t ?? base));
 	const rootRequests = accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= (request?.t ?? base) - slack && e.ts <= end);
+	// R9 (C'): the request's stamp is a receipt time and can lag the container's clock by hundreds of ms, so a `GET /` can precede it. The reload's own
+	// navigation `GET /` is anchored in the access log: a `navigate` `GET /` at or after the last update check that came at or before the request's stamp.
+	const check = request ? [...accessEntries].filter(e => e.updateCheck === true && e.ts <= request.t).pop() : undefined;
+	const navRoots = check ? accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.navigate === true && e.ts >= check.ts && e.ts <= end) : [];
+	const rootEntries = new Set([...rootRequests, ...navRoots]);
 	const installingBefore = request ? inWindow.some(e => e.kind === 'workerVersionUpdated' && e.status === 'installing' && e.t >= request.t - 100 && e.t <= request.t + slack) : false;
-	if (request && installingBefore && navigations.length > 0 && rootRequests.length > 0) return { outcome: 'committed', parts: ['page-requested reload with a new version installing', 'main-frame navigation committed', 'GET / after it', lineNote] };
+	if (request && installingBefore && navigations.length > 0 && (rootRequests.length > 0 || navRoots.length > 0)) {
+		return { outcome: 'committed', parts: ['page-requested reload with a new version installing', 'main-frame navigation committed', rootRequests.length > 0 ? 'GET / after it' : 'a navigation GET / after the browser\'s update check (container clock)', lineNote] };
+	}
 	if (lineTime !== undefined && navigations.length > 0 && rootRequests.length > 0) return { outcome: 'committed', parts: ['main-frame navigation committed after the line', 'GET / after the line', lineNote] };
 
 	// (R): the L22 race, relative to the line (or the load)
@@ -83,9 +91,9 @@ export const classifySelfReload = (events: SwEvent[], accessEntries: LogEntry[],
 		`(i) a reload navigation was requested after the line: ${request ? 'seen' : 'missing'}`,
 		`(ii) afterwards the old version went redundant and the new one activating or activated: ${redundant && taking ? 'seen' : 'missing'}`,
 		`(iii) no main-frame navigation committed within ${windowMs} ms: ${navigations.length === 0 ? 'seen' : `missing (${navigations.length} committed)`}`,
-		`(iv) no GET / reached the container after the line: ${rootRequests.length === 0 ? 'seen' : `missing (${rootRequests.length} requests)`}`,
+		`(iv) no GET / reached the container after the line: ${rootEntries.size === 0 ? 'seen' : `missing (${rootEntries.size} requests)`}`,
 	];
-	if (request && redundant && taking && navigations.length === 0 && rootRequests.length === 0) return { outcome: 'race', parts: raceParts };
+	if (request && redundant && taking && navigations.length === 0 && rootEntries.size === 0) return { outcome: 'race', parts: raceParts };
 
 	if (load) {
 		const sinceLoad = events.filter(e => e.t >= load.t - slack && e.t <= load.t + windowMs);
@@ -126,7 +134,12 @@ export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntr
 	const at = late[0];
 	const end = at + windowMs;
 	const navigations = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= at - slack && e.t <= end);
-	const rootRequests = accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= at - slack && e.ts <= end);
+	// R9 (C'): the line's stamp is a receipt time. Its own reload's navigation `GET /` is anchored at the last update check at or before it, in the access log.
+	const check = [...accessEntries].filter(e => e.updateCheck === true && e.ts <= at).pop();
+	const rootRequests = [...new Set([
+		...accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= at - slack && e.ts <= end),
+		...(check ? accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.navigate === true && e.ts >= check.ts && e.ts <= end) : []),
+	])];
 	const parts = [`1 updated-worker line ${at - classifiedAt} ms after the classification`, `main-frame navigations committed within ${windowMs} ms: ${navigations.length}`, `GET / within ${windowMs} ms: ${rootRequests.length}`];
 	if (navigations.length > 0 && rootRequests.length > 0) return { outcome: 'late-committed', parts };
 	if (navigations.length === 0 && rootRequests.length === 0) return { outcome: 'late-race', parts };
