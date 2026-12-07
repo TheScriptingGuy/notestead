@@ -13,9 +13,13 @@ These orders implement `docs/test-plans/M2-S9.md`. Read it first: the feasibilit
 | 2 | WO-2 spec RED: E01, E02, N01, N02 | QA executor | `test(e2e)` | tsc and eslint show only the missing harness exports |
 | 3 | WO-3 harness GREEN (`singleTab.ts`, the static-page objects) | QA executor | `test(harness)` | U01 green; harness suites green |
 | 4 | WO-4 H01 characterisation, 5 runs, record | QA executor | `test(harness)`, `docs(test-plans)` | record committed; D5's rules applied. **Stop on `inconsistent`** |
-| 5 | WO-5 E2E runs (twice) and S1 to S6 | QA executor | none | E01, E02, N01, N02 green twice; each S fails where stated |
-| 6 | WO-6 strategy entry, record, RU-16, **HARD STOP** | QA executor | `docs(testing)`, `docs(test-plans)` | planner check |
-| 7 | Architect: L3 (Q1), **only if** H01 had a `lost` run, or if the architect takes the two-click sentence | architect (orchestrator dispatches) | `docs(architecture)` | before the merge, if H01 had a `lost` run |
+| 5 | WO-5 E2E runs (twice) and S1 to S6 | QA executor | none | **stopped 2026-12-07** at S4 and S5 (see the plan's "Planner ruling on the WO-5 stop"); S1, S2, S3, S6 passed as stated and stand |
+| 5a | WO-5a unit RED: `isNoteContentPut`, `uploadAttempts` (U01 st-19 onwards) | QA executor | `test(harness)` | RED logged: missing exports only |
+| 5b | WO-5b spec RED: E02 per D4′ | QA executor | `test(e2e)` | tsc and eslint show only the missing exports |
+| 5c | WO-5c harness GREEN: `blockNoteUpload` and the two pure helpers | QA executor | `test(harness)` | U01 green; harness suites green; tsc, lint clean |
+| 5d | WO-5d E2E runs (twice) and S4a, S4b, S5′ | QA executor | none | all four tests green twice at the new head; each S fails where stated |
+| 6 | WO-6 strategy entry, record, RU-16, **HARD STOP** (amended 2026-12-07) | QA executor | `docs(testing)`, `docs(test-plans)` | planner check |
+| 7 | Architect: L3, M2-AC19's line, the upstream candidate, M5-AC9 (the plan's "Asks for the architect"). **Required: H01 had 5 `lost` runs** | architect (orchestrator dispatches) | `docs(architecture)`, `docs(backlog)` | before the merge; independent of WO-5a to WO-6 (no shared files), so the orchestrator may dispatch it before or after them |
 | 8 | Part C verify, x64 (Q2), lead review, merge | QA, orchestrator, lead | | |
 
 WO-4 runs before the E2E pair because it shakes down most of E01's flow (two tabs, the close, the refresh, the take-over) on the real stack. Its outcome gates L3's wording, not the specs.
@@ -264,19 +268,115 @@ Commit `test(harness): single-tab recorder, evidence helpers and static-page obj
    - a sensitivity that does not fail where stated;
    - a third L20 occurrence in one run.
 
+## Corrections after the WO-5 stop (planner, 2026-12-07)
+The plan's "Planner ruling on the WO-5 stop" is the design: D4′ replaces D4, S4a/S4b/S5′ replace S4/S5, and F1 is confirmed. **Do not re-run** WO-0 to WO-4, or S1, S2, S3 and S6: they stand. Every rule of "Rules for every order" applies.
+
+## WO-5a unit RED: the upload helpers
+Add to `tests/unit/harness/singleTab.test.ts`, numbering on from st-19. Leave st-1 to st-18 unchanged. They test two new pure exports of `tests/e2e/support/singleTab.ts`:
+- `isNoteContentPut(method: string, url: string, noteId: string): boolean`;
+- `uploadAttempts(entries: NetEntry[], noteId: string, fromMs: number, toMs: number): ('ok' | 'failed' | 'pending')[]`, in the order of `at`.
+
+**Cases** (note id `0123…ef`, 32 hex, as in st-6 onwards):
+1. `isNoteContentPut`:
+   - `PUT` on `http://127.0.0.1:1/joplin-server/api/items/root:/<id>.md:/content` → true;
+   - the same path percent-encoded (`root%3A%2F<id>.md%3A%2Fcontent`) → true;
+   - the same with a query string (`?x=1`) → true (the path decides);
+   - `GET` on that path → false; a `PUT` for another id → false;
+   - `PUT /joplin-server/api/batch_items` → false;
+   - a `PUT` on `…/items/root:/<id>.md:/content/extra` → false (a suffix match, not a substring);
+   - a string that is not a URL → false.
+2. `uploadAttempts`, over `PUT`s of that path in `[fromMs, toMs]` (bounds inclusive):
+   - status 200 or 204 → `ok`;
+   - status 409 or 500 → `failed` (refused);
+   - `failure` set and no status → `failed`;
+   - neither status nor failure (in flight) → `pending`;
+   - entries for another id, `GET`s, and entries outside the window are ignored;
+   - two entries come back in `at` order (for example `['failed', 'ok']`);
+   - an empty list → `[]`.
+
+**Run:** `run test-results/verify/m2-s9/wo5a/red.log corepack yarn jest tests/unit/harness/singleTab.test.ts`. The RED is the two missing exports and nothing else: either the suite fails to compile on exactly those two names, or st-19 onwards fail with "not a function" while st-1 to st-18 pass. Record which in the log. Before committing, `tsc` reports only those two missing exports, and eslint is clean on the file.
+
+Commit `test(harness): M2-S9 upload-attempt helpers for E02's refused upload (RED)`.
+
+## WO-5b spec RED: E02 per D4′
+Rewrite only the E02 test in `tests/e2e/m2-s9/single-tab.spec.ts`. E01, N01 and N02, `support.ts` and H01 stay unchanged.
+- **Title:** `M2-AC19-E02 an edit whose upload failed before the switch (tab 1 tried and was refused) is present in tab 2, in REST and on the server`.
+- **Imports** (missing until WO-5c): `blockNoteUpload` and `uploadAttempts` from `../support/singleTab.ts`. Remove the imports E02 no longer uses (`openStaticPage`, `swCacheKeys`), if nothing else uses them.
+- **Header comment:** the E02 line becomes "the same for an edit whose upload tab 1 tried and could not make (refused by a scoped route), so the server lacked it at the switch and tab 2 can only have it from the profile".
+- **Steps** (`test.step` names in quotes are exact; the sensitivity rows name them):
+  1. `baseline`, `firstLogin`, `openSecondTab` (as now);
+  2. step `fault injection: tab 1's upload of this note is refused`: `const block = await blockNoteUpload(webApp.context, b.seed.id)`;
+  3. `e = await edit(fx, b.seed)`, then `expectStoredLocally(webApp, e.marker, 'the edit made in tab 1')`;
+  4. step `tab 1 tried to upload the edit and could not`:
+     - `expect.poll(() => block.hits().length, { timeout: 30_000, intervals: [250], message: 'tab 1 attempted the PUT of the note (sync-as-you-type) and the block refused it' }).toBeGreaterThanOrEqual(1)`;
+     - `expect.poll(() => uploadAttempts(webNetwork.entries(), b.seed.id, e.tEdit, Date.now()).filter(a => a !== 'pending').length, { timeout: 30_000, intervals: [250], message: 'the attempt has settled in the network record' }).toBeGreaterThanOrEqual(1)`;
+     - then `const attempts = uploadAttempts(…, e.tEdit, Date.now())`: `expect(attempts, 'no upload of the edit went through').not.toContain('ok')`; `expect(attempts, 'at least one upload attempt failed').toContain('failed')`; `expect(editRoute(webNetwork.entries(), b.seed.id, e.tEdit, Date.now()), 'the edit route before the switch').toBe('attempted-not-uploaded')`;
+  5. step `the server copy is unchanged at the switch`: `serverItemDigest` sha256 = `b.d0`;
+  6. `const { tClose } = await closeOthers(fx, tab1, second)`;
+  7. step `tab 1 is gone and the block removed: the server copy is unchanged at the switch`: `await block.remove()`; the digest = `b.d0`; annotation `blocked-puts` = `String(block.hits().length)`;
+  8. `refreshTakeOver(fx, second)`; annotation `edit-route` = `editRoute(…, e.tEdit, tClose)`;
+  9. `dataAfter(fx, b, s1, e, second.page, 'REST has the edited body')`;
+  10. step `no dialog in either tab`.
+- No `setOffline` anywhere in E02, and no `.catch` on any wait.
+
+**RED:** `corepack yarn tsc -p tsconfig.json` and `corepack yarn eslint --max-warnings 0 tests/e2e/m2-s9/single-tab.spec.ts` show only the missing `blockNoteUpload` and `uploadAttempts` (plus `isNoteContentPut`, if WO-5a's RED is still open). Log both into `test-results/verify/m2-s9/wo5b/red.log`. Don't run E2E yet.
+
+Commit `test(e2e): M2-AC19-E02 refuses tab 1's upload and proves the attempt (D4′, RED)`.
+
+## WO-5c harness GREEN
+1. In `tests/e2e/support/singleTab.ts`:
+   - `isNoteContentPut` (method `PUT`, decoded path ends with `/items/root:/<id>.md:/content`; reuse `decoded`);
+   - `uploadAttempts`;
+   - `blockNoteUpload(context: BrowserContext, noteId: string): Promise<{ hits: () => { at: number; path: string }[]; remove: () => Promise<void> }>`:
+     - `context.route(matcher, handler)`, with `matcher = (url: URL) => isNoteContentPut('PUT', url.href, noteId)`;
+     - the handler: if `route.request().method() === 'PUT'`, push `{ at: Date.now(), path: <pathname, no query> }`, then `route.abort('connectionfailed')`; otherwise `route.fallback()`;
+     - `remove()` calls `context.unroute(matcher, handler)` once and is idempotent.
+
+   Header comment: cite `upstream:packages/lib/services/synchronizer/ItemUploader.ts` (`preUploadItems` batches only never-synced items) and `Synchronizer.ts:624` at `v3.7.21`, and the plan's D4′ (routing is a scoped exception to the observe-only rule).
+2. `editRoute` may be refactored to use `isNoteContentPut`, only if st-1 to st-11 stay unchanged and green.
+3. **Run:**
+   - `corepack yarn jest tests/unit/harness/singleTab.test.ts` (green, all cases);
+   - `corepack yarn jest tests/unit/harness tests/integration/harness` (green; record the suite and test counts, which were 54 and 506 before F1);
+   - `corepack yarn tsc -p tsconfig.json` and `corepack yarn lint`, both clean.
+
+   Logs go under `test-results/verify/m2-s9/wo5c/`.
+
+Commit `test(harness): scoped upload block and upload-attempt helpers for M2-AC19-E02`.
+
+## WO-5d E2E runs and S4a, S4b, S5′
+1. **Twice at the new head:** `e2e_pre; T=60m run test-results/verify/m2-s9/wo5d/run1.log corepack yarn playwright test tests/e2e/m2-s9/`, then the same into `run2.log`. All four tests must pass in both runs. Record per test: duration; `close-ms`, `edit-route`, `blocked-puts` (E02), `tab2-documents` (E01); any L20 annotation, with the tab.
+2. **S4a, S4b, S5′** (the plan's table), each a temporary edit with `wo5d/S<n>.diff` and `wo5d/S<n>.log`, run alone with `-g M2-AC19-E02`, reverted with `git checkout tests/`, and `git status --short` empty after each:
+   - **S4a:** in `blockNoteUpload`'s handler, `await route.continue()` instead of `route.abort('connectionfailed')` (keep the `hits.push`). Must fail in step `tab 1 tried to upload the edit and could not`, at `no upload of the edit went through`;
+   - **S4b:** S4a, plus delete the three assertions of step 4 after the two polls. Must fail at step `the server copy is unchanged at the switch` (step 5), with a digest that differs from D0;
+   - **S5′:** delete the `await block.remove()` line. Step "tab 2: the edit is in the editor, exactly" **must pass**, and the test must fail at "one web sync from tab 2 and one headless sync" or at "REST has the edited body". Record which.
+3. **Stop and report** on any of these (the ones of WO-5 apply too):
+   - `block.hits()` stays 0 for 30 s:
+     - record whether `webNetwork` has a `PUT` of the note, and its status;
+     - a 2xx `PUT` means the route does not see the worker's request; no `PUT` at all means sync-as-you-type did not fire (record tab 1's console from `tEdit` on);
+     - either way the planner decides. Don't lengthen the poll, and don't switch to offline yourself;
+   - a hit, but `uploadAttempts` holds `ok`;
+   - the server digest differs from D0 at step 5 or 7 in an unedited run;
+   - the teardown network policy reports the refused `PUT`. Don't add an `allow` yourself; it is a harness question;
+   - the edit is missing in tab 2 although step 4 passed (the plan's data-loss rule; check the L20 tie first);
+   - a sensitivity that does not fail where stated;
+   - a third L20 occurrence in one run.
+
 ## WO-6 strategy, record, RU-16
 1. Add a "Since M2-S9" bullet to `docs/testing/strategy.md` §4 covering:
    - "a second tab" is a second page of the **same** context (`context.newPage()`), wrapped in `recordTab`. Another context is another browser profile;
    - the one-client lock is the worker's: a test that opens a second main page in a context gets `just-one-client.html`. Probe pages must use non-main paths (`/manifest.json`, as `expectStoredLocally` does);
-   - the redirect is proven from the `web` access log (`redirectEvidence`), positive entry first, then the absence.
+   - the redirect is proven from the `web` access log (`redirectEvidence`), positive entry first, then the absence;
+   - **(added 2026-12-07, F1)** the stack's `web` access log also holds the container's own healthcheck (`GET /` from 127.0.0.1 with a `Wget` agent, about every 2.5 s). Any access-log assertion on that container reads it through `withoutHealthchecks`;
+   - **(added 2026-12-07, D4′)** the network recorders observe and never route; **the one exception is deliberate fault injection**. A test may refuse one method on one path in its own context (`blockNoteUpload`) if the route is counted, the hits are asserted, and the route is removed before the next phase. While a route is active, Playwright disables the HTTP cache for that context. Prefer this to `setOffline` when the test must show that a specific upload was attempted: offline, upstream's sync fails on its first request.
 
    Commit `docs(testing): two-tab tests and the one-client lock (M2-S9)`.
 2. **RU-16** at the head: run `corepack yarn test:acceptance` (full), `corepack yarn lint`, and `corepack yarn jest tests/unit/harness tests/integration/harness`, with logs under `test-results/verify/m2-s9/ru16/`. Everything must pass.
 3. Append `## Results (QA executor, Pi arm64, <date>)` to `docs/test-plans/M2-S9.md`, with:
    - per test ID: the command, duration, log path and outcome;
    - the RED logs (WO-1, WO-2);
-   - S1 to S6;
-   - the WO-5 annotations;
+   - S1, S2, S3, S6 (WO-5), the superseded S4 and S5 with their logs and the ruling, and S4a, S4b, S5′ (WO-5d);
+   - the WO-5 and WO-5d annotations. For E01, N01 and N02 only runs 3 and 4 of WO-5 (after F1) and the two WO-5d runs count; for E02 only the WO-5d runs;
+   - the RED logs of WO-5a and WO-5b;
    - RU-16;
    - `git log --format='%h %s%n%b' -- tests/` on the branch (every commit `Agent: qa-specialist`).
 
@@ -294,4 +394,4 @@ The planner checks the record. Then:
 - the x64 rows come from the e2e run on a `main` head containing this branch (Q2);
 - `git log --format='%h %s%n%b' -- tests/` shows no non-QA commit;
 - the Disputes are resolved;
-- if H01 had a `lost` run, L3 in `docs/architecture/ARCHITECTURE.md` states the boundary (D5).
+- H01 had `lost` runs, so L3 in `docs/architecture/ARCHITECTURE.md` states the take-over and the boundary, and M2-AC19's line in `docs/backlog/M2.md` matches (the plan's "Asks for the architect", items 1 and 2). The upstream candidate (item 3) is drafted, and M5-AC9 (item 4) covers it.
