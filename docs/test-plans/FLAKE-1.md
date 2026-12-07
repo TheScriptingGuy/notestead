@@ -432,3 +432,55 @@ The gap is the reload's own navigation time. Any fixed window around the commit 
 - **`28e7026` stays** (the step in the spec). FF3d replaces the step's body with the call. No revert, no history rewrite.
 - **The drafted RED tests** for FF4, FF6 and FF8 in the executor's scratch may be reused. Before each RED commit the executor checks them against its order as written. The order wins.
 - **Time limits are unchanged.** Measured this round: R1 974 s (`T=35m`, estimate 1150 s); R2 1921 s for 5 tests including the 439 s failure (`T=70m`, estimate 2500 s). FL1-U08 runs on a virtual clock, under 1 min (`T=10m`). The R2 stop rule stays: a timeout at the new step is a STOP, with the output directory kept.
+
+## Planner rulings on the WO-FF3e stop (2026-12-07)
+Read with the executor's finding "WO-FF3e R1 stop" above. Evidence re-read in place: `test-results/verify/flake-1/f-f/ff3e/r1-out/…-chromium/` (`sw-timeline.json`, `web-extra-aeee57b8-2.log` with its request headers, `browser-console-up.log`), and the `sw-timeline.json` of the six WO-FF3 B2 runs (`ff3/r1-out/`, `ff3/r2-out/`).
+
+### R9. The diagnosis is refuted: the reload's `GET /` did reach the container. The fault is a cross-stream time comparison
+**What the access log shows.** The `GET /` at +15389 is the self-reload's own document request, not an earlier one:
+- it is a navigation (`Sec-Fetch-Mode: navigate`) with `Cache-Control: max-age=0`, which is what a reload sends;
+- it comes 59 ms after the browser's update check (+15330). In repeat4 the same causal gap (update check → `updatefound` → line → reload → `GET /`) was 57 ms (+15201 → +15258);
+- it is followed by the new document's sub-resources: `/environment.js` at +15647, `/serviceWorker.bundle.js` at +15672 (the page's `<script>` fetch), then `/index.css` and `/app.bundle.js`;
+- there is no other navigation in that phase. The worker is network-first (`serviceWorker.ts:166-194` at `v3.7.21`: `fetch(request)` first, the cache only on a network error or a non-OK answer), so a document "served from the worker's cache" would also have needed a network error, and none is logged.
+
+**What is late is the test process's stamps, not the network.** Every `SwEvent.t` and every console line's time is `Date.now()` **when the test process handled the message** (`recordSwTimeline`, `ctx.console`). The access log's `ts` is Caddy's own clock. In R1:
+- the CDP events and the console line arrived in one burst: version 1 `installing` +15639, the updated-worker line +15639, the reload request +15640, the commit +15649. Before it, nothing from +15363 on;
+- a sub-resource of the new document (`/environment.js`) reached the container at +15647, **before** the commit's stamp (+15649). A document cannot request sub-resources before it commits, so the stamps are late;
+- the update check → `installing` gap was 309 ms here and 37 ms in repeat4, while the server-side gap check → `GET /` was the same (59 and 57 ms). So the CDP stream was about 250 ms behind the server.
+- **Likely mechanism (not needed for the fix):** the access log is read with a **synchronous** `podman logs` (`podmanSync`, `fixtures.ts:671`), every 500 ms during the early wait. That blocks the worker process's event loop, including Playwright's in-process connection, and messages that arrive meanwhile are stamped when the block ends. `podman logs` of an idle, tiny container takes 124 to 152 ms on this Pi (measured today, 5 runs); under the e2e load more is plausible. On x64 run 47911660958 the same kind of burst is visible in the trace (the worker's `Service worker: cached …` lines for requests the container logged at 21:23:59.9 reached the test at 21:24:00.74).
+
+**Correction to the executor's record.** All 7 Pi B2 runs had the reload's `GET /`. R1 is the first in which the reload request was stamped **after** it, by more than the 100 ms slack. In the other six, `GET /` came 9 to 834 ms after the request's stamp (R1 −251 ms).
+
+**This is R5's lesson again:** (C) compares a server timestamp (`GET /`.ts) with a receipt timestamp (`request.t - slack`). Only an order **within one stream** is safe.
+
+**The executor's proposal (accept C without any `GET /`) is rejected.** It would drop the server-side check because of a clock artefact, and it would not fix the same comparison in `classifyLateSelfReload` and in (R)'s part (iv).
+
+**The rule (C′, a same-stream anchor):**
+- **`parseAccessLog`** marks a request whose `Sec-Fetch-Mode` header is `navigate` with `navigate: true` (only then, like `updateCheck`). `AccessEntry` and `LogEntry` gain `navigate?: boolean`.
+- **In `classifySelfReload`**, when a reload request exists:
+  - `check` is the **last** access entry with `updateCheck: true` and `ts <= request.t`. Receipt lag only makes `request.t` later, so this still finds the update check that caused the reload.
+  - `navRoots` are the `GET /` entries with `navigate: true` and `check.ts <= ts <= end`. Both are server times.
+  - **(C) by the timeline** holds when the reload request, the new version `installing` before it and the main-frame commit after it are as today, **and** `rootRequests.length > 0 || navRoots.length > 0`. When only `navRoots` matched, its third part reads `a navigation GET / after the browser's update check (container clock)`.
+  - **(R)'s part (iv)** holds only when `rootRequests` **and** `navRoots` are both empty. The count in its text is the number of distinct entries in the two; the label text stays as it is. A reload whose `GET /` reached the server is no race.
+  - Nothing else changes: the line-based (C) rule, (N), (M) and every part's label.
+- **In `classifyLateSelfReload`:** `check` is the last `updateCheck` entry with `ts <= at` (`at` is the late line's stamp). The late `GET /` count is the union of today's window and the `navigate` `GET /` entries at or after `check.ts`, up to the window's end. `late-committed`, `late-race` and `late-unknown` use that count.
+- **`judgeUserReload` is unchanged.** Its `t0` is `Date.now()` taken directly before `page.reload`, not a receipt stamp, so a server `GET /` can't come before it.
+
+**RED cases** (WO-FF3f): swu-18 to swu-23, fl1-u01-10 to -12, and al-06. FL1-U01″ and FL1-U07′ in the table below.
+
+**FU-F1-5 (follow-up, not this branch):** read the access log with an asynchronous `podman logs`, so that a poll no longer blocks the event loop. That shrinks the receipt lag for every stamp in the harness. It touches a shared fixture used by many specs, so it gets its own order. The C′ rule is still needed, because receipt stamps can lag for other reasons too.
+
+### R10. The deviations
+- **(a) `6cb08e1`, the lint fix in its own commit: accepted.** Checked with `git show -w 6cb08e1`: the only non-whitespace changes are the title `F-f timeline` → `f-f timeline` and one closing brace. No case changed. That is the R6 rule applied correctly: an input or structure correction to an earlier commit, in its own commit before GREEN, naming the defect.
+  - The defect was the planner's: the WO-FF1 RED order didn't ask for lint.
+  - **Rule from now on:** every RED order runs `corepack yarn lint` before its commit, and the RED commit must be lint-clean.
+- **(b) The discarded first S-f1b attempt: accepted.** A sensitivity that turns out more lenient than ordered isn't a result. It was thrown away, redone as ordered, and the log holds only the valid run. Say so in Results part 3 (WO-FF10), with the two failing case names.
+- **(c) The stray `git stash`: accepted, no harm.** `git stash list` is empty today and the tree is clean.
+  - **Rule from now on:** no `git stash` on this branch. Commits stage named paths only (`git add <path>…`).
+- **The FF6 draft lacking ar-08:** WO-FF6 as written has ar-08 (the NEG list). Per R8 the order wins: the RED commit has ar-07 **and** ar-08, and its RED run shows ar-07 failing and ar-08 passing.
+
+### Tests and work items added by R9
+| ID | What | Layer | Negative control | Order |
+|---|---|---|---|---|
+| **FL1-U07′** | al-06: `Sec-Fetch-Mode: navigate` → `navigate: true`; any other value or no header → no `navigate` key | unit (`accessLog.test.ts`) | al-01 to al-05 unchanged | WO-FF3f/FF3g |
+| **FL1-U01″** | C′: swu-18 (R1's timeline: the reload's `navigate` `GET /` 251 ms before the request's stamp, after the update check) → `committed`; fl1-u01-10 (the late form of the same lag) → `late-committed` | unit (`swTimeline.test.ts`) | swu-19 (no such `GET /`), swu-20 (not `navigate`), swu-21 (`GET /` before the update check) → `unknown`; swu-22 (a race with that `GET /`) → `unknown`, naming (iv), and swu-23 (the same without it) → `race`; fl1-u01-11 (stuck tab with that `GET /`) → `late-unknown`, fl1-u01-12 (fl1-u01-10 without it) → `late-unknown`; S-f7 | WO-FF3f/FF3g |

@@ -103,7 +103,10 @@ These orders implement "Reopened plan: F-f" in `docs/test-plans/FLAKE-1.md`. Rea
 | 3b | WO-FF3b GREEN: D5′ (ii) | `test(harness)` | unit green, S-f1b failed as stated and reverted |
 | 3c | WO-FF3c RED: FL1-U08, `watchSelfReload` (ruling R7) | `test(harness)` | all 7 wo-* cases fail on the stub, as stated |
 | 3d | WO-FF3d GREEN: the extraction, wired into M2-AC16-03 | `test(harness)`, `test(e2e)` | unit and lint green, S-f6 failed as stated and reverted |
-| 3e | WO-FF3e: WO-FF3 items 7 to 10 re-run | none (record only) | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
+| 3e | WO-FF3e: WO-FF3 items 7 to 10 re-run (stopped at R1, 2026-12-07: rulings R9, R10) | none (record only) | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
+| 3f | WO-FF3f RED: C′, a same-stream anchor for the reload's `GET /` (FL1-U01″, FL1-U07′; ruling R9) | `test(harness)` | only the cases named RED fail, as stated |
+| 3g | WO-FF3g GREEN: C′ in `parseAccessLog`, `classifySelfReload`, `classifyLateSelfReload` | `test(harness)` | unit and lint green, S-f7 failed as stated and reverted |
+| 3j | WO-FF3j: WO-FF3e re-run (R1, R2, S-f2), logs in `ff3j/` | none (record only) | R1 and R2 green on the Pi, S-f2 failed as stated and reverted |
 | 4 | WO-FF4 RED / WO-FF5 GREEN: FU-S9-1 (FL1-U04) | `test(harness)` ×2 | RED as stated, then green |
 | 5 | WO-FF6 RED / WO-FF7 GREEN: `redactToken` (FL1-U05) | `test(harness)` ×2 | RED as stated, then green |
 | 6 | WO-FF8 RED / WO-FF9 GREEN: `spawnSync` SIGKILL (FL1-U06) | `test(harness)` ×2 | RED lists the call sites, then green; S-f5 failed as stated and reverted |
@@ -461,6 +464,62 @@ Then continue with **WO-FF4** as written. The drafted RED tests in the executor'
 - `## Results part 3` also covers FF3a to FF3e, S-f1b and S-f6.
 - The per-criterion table gains FL1-U03′ and FL1-U08.
 - The ruling-R7 status line goes in verbatim: **"F-f: fixed; late branch proven by unit (FL1-U08) only, not yet end to end"**.
+
+### Resume after the WO-FF3e stop (planner, 2026-12-07)
+Rulings R9 and R10 in `docs/test-plans/FLAKE-1.md` ("Planner rulings on the WO-FF3e stop"). Read R9 first. Nothing is reverted: FF3a to FF3d (`f271b4e` to `bc5628b`) stand.
+
+**Rule changes for every order from here on (R10), on top of R6's:**
+- Every RED order runs `T=10m run …/<order>/lint.log corepack yarn lint` before its commit. The RED commit must be lint-clean.
+- No `git stash`. Stage named paths only (`git add <path>…`).
+
+**Logs:** `test-results/verify/flake-1/f-f/ff3f/`, `ff3g/`, and `ff3j/` for the E2E re-run. `ff3e/` stays untouched.
+
+#### WO-FF3f RED (FL1-U01″, FL1-U07′)
+**1. `tests/unit/harness/accessLog.test.ts`, al-06** (after al-05; no existing case changes):
+- `access({ uri: '/', status: 304, headers: { 'Sec-Fetch-Mode': ['navigate'] } })` parses to `{ method: 'GET', path: '/', status: 304, ts: 1763700000500, navigate: true }` (`toEqual`).
+- With `'Sec-Fetch-Mode': ['no-cors']`, and with no such header, the entry has no `navigate` key (`'navigate' in entry` is `false`).
+
+**2. `tests/unit/harness/swTimeline.test.ts`.** A new nested `describe('same-stream anchor for the reload\'s GET / (FLAKE-1 F-f, R9)')` **inside** `describe('self-reload classifier')` (one top-level describe; lower-case titles). Helpers, local to the block: `ld = 100_000`; `nav = (ts, status = 304) => ({ ...get(ts, '/', status), navigate: true })`; `chk = (ts) => ({ ...get(ts, '/serviceWorker.bundle.js', 304), updateCheck: true })`. Cast the access entries to `LogEntry` if the types need it (import the type).
+
+**R1's timeline** (`ff3e/r1-out/…/sw-timeline.json`, times relative to `ld`). Name it `r1Events` / `r1Access`:
+- **Events:** `wv(ld - 2, '0', 'activated')`, `navigated(ld + 441)`, `wv(ld + 15_351, '1', 'new')`, `wv(ld + 15_639, '1', 'installing')`, `requested(ld + 15_640)`, `started(ld + 15_640)`, `wv(ld + 15_641, '1', 'installed')`, `navigated(ld + 15_649)`, `wv(ld + 22_611, '0', 'redundant', 'stopped')`, `wv(ld + 22_611, '1', 'activating')`, `wv(ld + 22_941, '1', 'activated')`.
+- **Access:** `get(ld - 259)` (the harness's readiness probe: no `navigate`), `nav(ld + 30, 200)`, `get(ld + 110, '/serviceWorker.bundle.js', 200)`, `chk(ld + 15_330)`, `nav(ld + 15_389)`, `get(ld + 15_672, '/serviceWorker.bundle.js', 304)`.
+- **Call:** `classifySelfReload(events, access, ld + 15_639, 60_000, { t: ld, previousVersionId: '0' })`.
+
+**The cases:**
+- **swu-18:** `r1Events`, `r1Access` → `committed`, and the parts contain `a navigation GET / after the browser's update check (container clock)`. **RED today** (`unknown`).
+- **swu-19 NEG:** without `nav(ld + 15_389)` → `unknown`. **Green at RED.**
+- **swu-20 NEG:** that entry as `get(ld + 15_389, '/', 304)` (no `navigate`) → `unknown`. **Green at RED.**
+- **swu-21 NEG:** the update check moved to `chk(ld + 15_400)` (after the `GET /`, still before the request) → `unknown`. **Green at RED.**
+- **swu-22 NEG, the race is tightened:** `r1Events` without `navigated(ld + 15_649)`, with `r1Access` → `unknown`, and the parts match `/\(iv\)[^;]*missing/`. **RED today** (`race`).
+- **swu-23 control:** swu-22 without `nav(ld + 15_389)` → `race`. **Green at RED.**
+
+In `describe('late self-reload classifier')` (its `t0`, `classifiedAt`, `lateLine`, `early`, `stuck`, `lateRequest` helpers; add a local `nav`/`chk` as above):
+- **fl1-u01-10, the late form of the lag:** events `[wv(t0 - 3_000, '0', 'activated'), wv(lateLine - 30, '1', 'installing'), lateRequest(lateLine + 5), started(lateLine + 10), navigated(lateLine + 15)]`; access `[get(t0 + 5), chk(lateLine - 310), nav(lateLine - 250)]`; lines `[...early, consoleLine(lateLine)]` → `late-committed`. **RED today** (`late-unknown`).
+- **fl1-u01-11 NEG:** `stuck` with the same access → `late-unknown`. **RED today** (`late-race`).
+- **fl1-u01-12 NEG:** fl1-u01-10 without `nav(lateLine - 250)` → `late-unknown`. **Green at RED.**
+
+**3. Types.** If `LogEntry`/`AccessEntry` reject `navigate`, add `navigate?: boolean` to both in the RED commit (type only, no logic). That is the only production-of-the-harness change allowed in it.
+
+**RED run:** `T=10m run test-results/verify/flake-1/f-f/ff3f/red.log corepack yarn jest tests/unit/harness/swTimeline.test.ts tests/unit/harness/accessLog.test.ts`.
+- **Expected:** exactly al-06, swu-18, swu-22, fl1-u01-10 and fl1-u01-11 fail, each on its outcome (or, for al-06, the missing `navigate` key). Every other case passes.
+- Anything else is a STOP. Then lint (R10).
+
+Commit `test(harness): judge the reload's GET / against the update check on the server's clock (FLAKE-1 F-f, RED)`.
+
+#### WO-FF3g GREEN (C′)
+1. `tests/e2e/support/accessLog.ts`: `navigate: true` when `request.headers['Sec-Fetch-Mode']` is an array whose first value is `navigate`; otherwise no key. Header comment: FL1-U07′.
+2. `tests/e2e/support/swTimeline.ts`, exactly as R9 "The rule (C′)" says:
+   - `classifySelfReload`: `check`, `navRoots`, (C) by the timeline with `rootRequests.length > 0 || navRoots.length > 0` and the third part's text when only `navRoots` matched; (R)'s (iv) needs both empty, counting distinct entries; labels unchanged; the line-based (C), (N) and (M) unchanged.
+   - `classifyLateSelfReload`: `check` = the last `updateCheck` entry with `ts <= at`; the `GET /` count is the union (distinct entries) of today's window and the `navigate` `GET /` entries from `check.ts` to `at + windowMs`.
+   - Header comments: why (receipt stamps against server stamps, R9), in two or three lines.
+3. **Run:** `T=10m run …/ff3g/unit.log corepack yarn jest tests/unit/harness/swTimeline.test.ts tests/unit/harness/accessLog.test.ts tests/unit/harness/selfReloadWatch.test.ts tests/unit/harness/singleTab.test.ts`. All green. Then `…/ff3g/lint.log corepack yarn lint`, clean.
+4. Commit `test(harness): judge the reload's GET / against the update check on the server's clock (FLAKE-1 F-f)`.
+5. **Sensitivity S-f7** (after the commit, never committed): in `classifySelfReload`'s (C) remove `|| navRoots.length > 0`.
+   - Expected: **swu-18 fails**, and nothing else does.
+   - Log `ff3g/S-f7.log`. Revert per R6.
+
+**Stop:** an existing case changes outcome; S-f7 fails other cases, or not swu-18.
 
 ### WO-FF4 RED (FL1-U04), `tests/unit/harness/syncPress.test.ts`
 - Extend the `deps` helper with a `calls.report` counter. **No existing assertion changes.**
