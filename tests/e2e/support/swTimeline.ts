@@ -198,9 +198,23 @@ export const selfReloadSettled = (input: { events: SwEvent[]; lines: string[]; l
 	return { settled: registered && pending.length === 0 && active.length > 0 && notRedundant.length === 0, parts };
 };
 
-// FLAKE-1 F-g (docs/test-plans/FLAKE-1.md, R11, FL1-U09): has the self-reloaded document started the app? STUB (RED): the implementation comes in the GREEN commit.
-export const newDocumentStart = (_lines: string[]): { pending: boolean; registered: string | null; parts: string[] } => {
-	throw new Error('newDocumentStart: not implemented (FL1-U09 RED)');
+// FLAKE-1 F-g (docs/test-plans/FLAKE-1.md, R11, FL1-U09): has the self-reloaded document started the app? After upstream's self-reload commits, the new
+// document can register its worker and then never start the app (CI x64 main e2e 47911660958; F-b and F-e had the same shape): the tab shows `Loading...`.
+// Console order only, like D5' (no cross-stream time): `pending` is true when there is an updated-worker line, the LAST "registered" line comes after it
+// and no "Starting application" line comes after that registered line. `registered` is that line (the key the watch times the stall from). Only the
+// updated-worker line counts: the not-controlling and degrade lines were never seen in this shape.
+export const newDocumentStart = (lines: string[]): { pending: boolean; registered: string | null; parts: string[] } => {
+	const texts = lines.map(l => l.replace(/^\S+ \[[^\]]*\] /, ''));
+	const lastUpdated = texts.map((t, i) => (t.endsWith(updatedWorkerLine) ? i : -1)).filter(i => i >= 0).pop() ?? -1;
+	const lastRegistered = texts.map((t, i) => (t.includes('COOP/COEP Service Worker registered') ? i : -1)).filter(i => i >= 0).pop() ?? -1;
+	const afterUpdated = lastUpdated >= 0 && lastRegistered > lastUpdated;
+	const started = afterUpdated && texts.slice(lastRegistered + 1).some(t => t.includes('Starting application'));
+	const parts = [
+		`updated-worker line: ${lastUpdated >= 0 ? 'seen' : 'none'}`,
+		`a registered line after it: ${afterUpdated ? 'seen' : 'missing'}`,
+		`Starting application after it: ${started ? 'seen' : 'missing'}`,
+	];
+	return { pending: afterUpdated && !started, registered: afterUpdated ? lines[lastRegistered] : null, parts };
 };
 
 export type FirstVisitOutcome = 'first-visit-claim' | 'worker-served' | 'other';
