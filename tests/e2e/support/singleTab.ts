@@ -6,7 +6,7 @@
 // log. "close all other Joplin web client tabs" makes the worker navigate every controlled main page client to "/closed.html" (:70-75).
 // The app's own backstop is a BroadcastChannel check that ends in an alert (upstream:packages/app-mobile/utils/lockToSingleInstance.ts); in every
 // flow of these tests a dialog is a finding, `dialogProblems` names it.
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page, Route } from '@playwright/test';
 import type { AccessEntry } from './accessLog.ts';
 import type { NetEntry } from './network.ts';
 
@@ -57,13 +57,35 @@ const decoded = (url: string): string => {
 	}
 };
 
+// A PUT of the note's item content: the per-item upload upstream makes for a note that was already synced (ItemUploader.preUploadItems batches
+// only never-synced items, upstream:packages/lib/services/synchronizer/ItemUploader.ts, and Synchronizer.ts:624 at v3.7.21). The decoded path
+// decides (raw or percent-encoded, query ignored), and it must end with the item path: a suffix match, not a substring.
+export const isNoteContentPut = (method: string, url: string, noteId: string): boolean => method === 'PUT' && decoded(url).endsWith(`/items/root:/${noteId}.md:/content`);
+
+export type UploadAttempt = 'ok' | 'failed' | 'pending';
+
+// The PUTs of the note's content in [fromMs, toMs] (epoch ms, inclusive), in the order of `at`: 2xx is `ok`; another status, or a failure
+// without a status, is `failed`; neither yet (in flight) is `pending`.
+export const uploadAttempts = (entries: NetEntry[], noteId: string, fromMs: number, toMs: number): UploadAttempt[] => {
+	const found: { at: number; attempt: UploadAttempt }[] = [];
+	for (const e of entries) {
+		if (!isNoteContentPut(e.method, e.url, noteId)) continue;
+		const at = Date.parse(e.at);
+		if (Number.isNaN(at) || at < fromMs || at > toMs) continue;
+		let attempt: UploadAttempt = 'pending';
+		if (e.status !== undefined) attempt = e.status >= 200 && e.status < 300 ? 'ok' : 'failed';
+		else if (e.failure !== undefined) attempt = 'failed';
+		found.push({ at, attempt });
+	}
+	return found.sort((a, b) => a.at - b.at).map(f => f.attempt);
+};
+
 // How the edit of note `noteId` travelled before the switch: a 2xx PUT of the note's item content in [fromMs, toMs] (epoch ms, inclusive)
 // is an upload; a PUT that failed or was refused is an attempt; anything else, the edit stayed in the browser's database.
 export const editRoute = (entries: NetEntry[], noteId: string, fromMs: number, toMs: number): EditRoute => {
-	const suffix = `/items/root:/${noteId}.md:/content`;
 	let attempted = false;
 	for (const e of entries) {
-		if (e.method !== 'PUT' || !decoded(e.url).endsWith(suffix)) continue;
+		if (!isNoteContentPut(e.method, e.url, noteId)) continue;
 		const at = Date.parse(e.at);
 		if (Number.isNaN(at) || at < fromMs || at > toMs) continue;
 		if (e.status !== undefined && e.status >= 200 && e.status < 300) return 'uploaded-before-switch';
@@ -115,4 +137,43 @@ export const recordTab = (page: Page, label: string): TabRecord => {
 	page.on('console', m => record.console.push(`${new Date().toISOString()} [${m.type()}] ${m.text()}`));
 	page.on('pageerror', e => record.console.push(`${new Date().toISOString()} [pageerror] ${e.message}`));
 	return record;
+};
+
+// ---- Fault injection (plan D4') ----
+
+export interface NoteUploadBlock {
+	// the PUTs the block refused: when, and the path without its query
+	hits: () => { at: number; path: string }[];
+	// removes the route; idempotent
+	remove: () => Promise<void>;
+}
+
+// The one deliberate exception to "the network recorders observe and never route" (docs/testing/strategy.md section 4): refuses ("connection
+// failed") every PUT of note `noteId`'s item content in this context, passes every other request and method on, counts what it refused, and
+// is removed by `remove()` before the next phase of the test. Upstream's sync uploads an already-synced note with exactly that per-item PUT
+// (ItemUploader.preUploadItems batches only never-synced items; Synchronizer.ts:624, upstream:packages/lib at v3.7.21), so the rest of the sync
+// (session, lock, info) runs as usual and the attempt shows on the exact path. While a route is active Playwright disables the HTTP cache of the
+// context.
+export const blockNoteUpload = async (context: BrowserContext, noteId: string): Promise<NoteUploadBlock> => {
+	const hits: { at: number; path: string }[] = [];
+	const matcher = (url: URL): boolean => isNoteContentPut('PUT', url.href, noteId);
+	const handler = async (route: Route): Promise<void> => {
+		const request = route.request();
+		if (request.method() !== 'PUT') {
+			await route.fallback();
+			return;
+		}
+		hits.push({ at: Date.now(), path: new URL(request.url()).pathname });
+		await route.abort('connectionfailed');
+	};
+	await context.route(matcher, handler);
+	let removed = false;
+	return {
+		hits: () => [...hits],
+		remove: async () => {
+			if (removed) return;
+			removed = true;
+			await context.unroute(matcher, handler);
+		},
+	};
 };
