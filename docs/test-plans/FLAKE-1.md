@@ -234,3 +234,70 @@ No SQLite failure, no hang, and no L20 occurrence in any run of this part.
   - the "at most one updated-worker reload line over the whole test" rule stays;
   - the same order removes the `.catch(() => undefined)` on the wait at `upgrade.spec.ts:148` (M2-S10 CO-1: a wait that may time out is not a wait);
   - the FL1-U01 unit cases gain F-f's timeline (Sidebar at +0.4 s, the line at +1.8 s).
+
+## Reopened plan: F-f (planner, 2026-12-07)
+**Branch:** `feat/FLAKE-1-late-reload-watch`, cut from `main` at `790c0ec`. Work orders: `docs/test-plans/FLAKE-1-work-orders.md`, section "Reopened: F-f (2026-12-07)". The lead predicted this gap in `FLAKE-1-r1` (minor on the late-L22 watch: "the watch ends once the Sidebar is visible").
+
+### New evidence: the browser's worker update check comes seconds after the load, and the line follows it within 40 ms
+Read in place from the B2 container's access log (`web-extra-aeee57b8-2.log` in each M2-AC16-03 output directory, the `Service-Worker` request header) and `browser-console-up.log`:
+
+| Occurrence | Run | Load (`GET /`, network) | Update check: `GET /serviceWorker.bundle.js` with `Service-Worker: script` (304) | Updated-worker line | Check after the load | Line after the check |
+|---|---|---|---|---|---|---|
+| F-b | 47067901271 | 09:16:10.011 | 09:16:14.833 | 09:16:14.853 | 4.82 s | 20 ms |
+| F-e | 47513283579 | 11:53:49.706 | 11:53:55.166 | 11:53:55.203 | 5.46 s | 37 ms |
+| F-f | 47813167089 | 12:21:35.201 | 12:21:39.000 | 12:21:39.007 | 3.80 s | 7 ms |
+
+- In all three, the only earlier fetch of the worker script after the load is the **page's** `<script>` fetch (`Sec-Fetch-Dest: empty`, through the old worker, 200) about 80 to 110 ms after the load. The **browser's** update check for the registration comes seconds later, and upstream's `updatefound` handler (`packages/app-mobile/web/serviceWorker.ts:275-279` at `v3.7.21`) logs the line at once.
+- So the late self-reload is not tied to the app's UI state (Sidebar, sync). It is tied to when the browser checks for the update. The delay fits Chromium postponing the navigation's soft update while the old worker is still handling the page's fetches (a hypothesis about Chromium internals, not needed for the fix).
+- Until that check has found B2's worker and B2's worker is active, the page **can** still self-reload. After it, with nothing installing or waiting, it **cannot**: the container serves B2's script unchanged for the rest of the test, so a later check finds identical bytes and installs nothing, and upstream's other self-reloads (not-controlling, COEP degrade, `serviceWorker.ts:233-286`) happen only before the page's `COOP/COEP Service Worker registered` line.
+- **Gap in the evidence (fixed by WO-FF3):** attempt 1's CDP timeline (`sw-timeline.json`) and annotations are not in the CI artifact. The JSON was attached by body, which the uploaded output directory does not keep, and `junit.xml` holds only the final attempt's annotations. So F-f's early verdict (most likely `updated-at-navigation`, since no line came before the Sidebar) cannot be checked. FU-F1-1 below.
+
+### D5. The chosen signal: "upstream's worker update is over" (registration state), not a guard before each action
+The B2 phase watches for a late updated-worker line **until the page can no longer self-reload**. That is when all of the following hold, judged by a new pure function `selfReloadSettled` (FL1-U03) and cross-checked in the page:
+1. **(i) The current document registered.** A console line containing `COOP/COEP Service Worker registered` at or after the last main-frame commit (minus `slack`). The not-registered lines contain `Service Worker not registered` and do not match.
+2. **(ii) No self-reload pending.** No line starting `Reloading page to` (updated-worker, not-controlling, degrade COEP) at or after the last main-frame commit.
+3. **(iii) A version new since the load is active.** A version first seen at or after the load (minus `slack`), with a first status of `new`, `installing` or `installed`, has reached `activated`. A version first reported as `activated` (the old worker reported by `ServiceWorker.enable`, possibly after the load) never counts.
+4. **(iv) Nothing else is pending.** Every other version's latest status is `redundant`.
+5. **In the page** (`swRegistrationState`, `swState.ts`): `navigator.serviceWorker.controller` is set, and `getRegistration()` has `active.state === 'activated'`, `installing === null` and `waiting === null`.
+
+**Why this signal:**
+- **It is the state that ends the cause.** `updatefound` needs a new installing worker. (iii) to (v) say the update has been found and applied, and none can follow. (i) and (ii) say the page script's other reload paths are behind it.
+- **It is proven on F-f's timeline** (FL1-U03, synthetic from the table above). At the Sidebar (+2.4 s after the load), (iii) is missing, so the watch goes on. At +3.82 s, (ii) is missing (the line), so the late branch runs. After the user's reload commits and the new document registers, all hold.
+- **The page alone cannot tell A's worker from B2's.** Both have the script URL `/serviceWorker.bundle.js`. So the version identity comes from CDP, and the page read is a cross-check.
+- **(iii) is worded so that it is immune to a hazard of the early classifier.** `activeVersionBefore` returns `''` when `ServiceWorker.enable`'s initial `activated` event for A arrives after `loadT`. Then any activation counts as "new". See FU-F1-1.
+
+**Why not the per-action guard** (the other candidate):
+- F-f's line came at 12:21:39.007, **0.4 s after** the test pressed Synchronise (about 12:21:38.6). It came during an action, not before one. A guard before each action would have passed, and the sync step would still have failed.
+- Guards would have to go into shared flows (`syncWebThenHeadless`, `typeIntoNote`, the page objects) and would still leave a window after the last guard.
+
+### D6. The late branch is kept, and its waits decide instead of swallowing
+- The late handling of `a89b86d` stays: `classifyLateSelfReload`, `late-committed` or `late-race` with the documented user reload once, `late-twice` fails. It moves into the new watch step, which ends only on (i) to (v), never on the Sidebar.
+- After a late reload, the watch waits for the signal again. A second updated-worker line fails at once (`failFast`).
+- The rule "at most one updated-worker reload line" is asserted **over the whole test**: after the data step, not at the end of the profile step.
+- **Waits that decide.** `.catch(() => undefined)` is removed from the late wait (`upgrade.spec.ts:148`) and from the early wait (`:117`), which has the same shape (M2-S10 CO-1). Each wait now returns when its classifier has a verdict: a commit, or the classification window has elapsed. A timeout is a failure.
+- `sw.stop()` goes in a `finally` (lead nit, `FLAKE-1-r1`). The timeline JSONs are written to the output directory and attached by path, so the CI artifact keeps them for every attempt.
+
+### D7. Folded-in QA follow-ups (each RED first, separate commits)
+- **FU-S9-1** (`docs/test-plans/M2-S9.md`, Part C §2): when the press has settled, the button is idle and no delta came, `syncProbe` reads the app's sync report. If it has `Last error:`, the probe's message carries it, for example `no delta request since the press; the app's sync report: … Last error: TypeError: Failed to fetch`. Message only: no pass/fail decision changes, and no extra press.
+- **FLAKE-2 lead minor** (`FLAKE-2-r1` item 4): `redactToken` in `tests/contract/support/accessRequests.ts` replaces the value of any query parameter whose key, percent-decoded and lower-cased, is `token` (`TOKEN=`, `Token=`, `%74oken=`, `to%6Ben=`). Other keys stay verbatim.
+- **S1 hang hardening** (R4, WO-F3 item 2): every `spawnSync` call under `tests/**` that passes `timeout` also passes `killSignal: 'SIGKILL'`. At planning time there are 16 call sites (`tests/stack/stack.ts` 113, 166, 453; `tests/stack/images.ts` 39; `tests/contract/support/{podman,headless,globalSetup,selftest}.ts`; `tests/e2e/support/{fixtures,unoverlaid}.ts`; three integration tests; three acceptance files). A guard test keeps it so. A mechanism test shows on this Node that a SIGTERM-ignoring child keeps `spawnSync` blocked past its timeout under SIGTERM, and not under SIGKILL. That tests the hypothesis's premise; it does not show that the S1 hang had this cause.
+
+### Tests and work items (reopened)
+| ID | What | Layer | Negative control | Order |
+|---|---|---|---|---|
+| **FL1-U01** (extended) | `classifyLateSelfReload` on F-f's timeline: the early classification just before the Sidebar (+2.2 s after the load), the line at +3.82 s (the app start +1.8 s), no commit and no `GET /` → `late-race` | unit | the same with a commit and a `GET /` after the line → `late-committed`; every existing case unchanged | WO-FF1 |
+| **FL1-U03** | `selfReloadSettled({ events, lines, loadT })` → `{ settled, parts }` with (i) to (iv) named | unit | F-f at the Sidebar and at the line → not settled; after the user's reload → settled; C and N paths → settled; the enable-time `activated` after the load, another version pending, the old version not redundant, a not-controlling or degrade line after the last commit, or no `registered` line after the last commit → not settled | WO-FF1/FF2 |
+| **FL1-U07** | `parseAccessLog` marks the browser's update check (`Service-Worker: script`) as `updateCheck: true`. It is evidence in the parts, never a condition | unit (`accessLog.test.ts` al-05) | without the header, the entry is unchanged (al-01 to al-04 unchanged) | WO-FF1/FF2 |
+| **FL1-E01′** | M2-AC16-03 (B2): a new step "the page can no longer self-reload" watches until D5 holds; a late line takes the late branch and is then watched again; `sw-settled` annotation and JSON; whole-test "at most one line"; no `.catch` on a wait | E2E | S-f2: the signal forced false → fails at the new step after 180 s, with the parts in the message | WO-FF3 |
+| **FL1-U04** | `syncProbe` names the app's `Last error:` when no delta came and the press has settled | unit (`syncPress.test.ts` press-09 to press-11) | no `Last error:` → today's exact message; not settled or not idle → the report is not read; press-01 to press-08 unchanged | WO-FF4/FF5 |
+| **FL1-U05** | `parseAccessRequests` redacts the value of a `token` key in any case or percent-encoding | unit (`accessRequests.test.ts` ar-07, ar-08) | `tokens=`, `x_token=`, `notatoken=`, `%74okens=` stay verbatim; ar-01 to ar-06 unchanged | WO-FF6/FF7 |
+| **FL1-U06** | sk-01: no `spawnSync` call in `tests/**` with a `timeout` and without `killSignal: 'SIGKILL'` (TypeScript AST). sk-02: the mechanism, SIGTERM vs SIGKILL on a SIGTERM-ignoring child | unit (`tests/unit/harness/spawnKill.test.ts`) | sensitivity S-f5: one `killSignal` removed → sk-01 names that file and line | WO-FF8/FF9 |
+
+### Follow-ups recorded, not in this order
+- **FU-F1-1 (planner, after WO-FF3):** the early classifier's `updated-at-navigation` (N) may be a false verdict when `ServiceWorker.enable`'s initial `activated` event arrives after `loadT` (then `previousVersionId` is `''`, and A's own activation looks new). WO-FF3 has the executor record, from the Pi's `sw-timeline.json`, when A's first event arrived relative to `loadT`. If it arrives after the load, the planner orders a `classifySelfReload` change with its own unit RED. D5's watch is immune either way.
+- **FU-F1-2:** lead minor `FLAKE-1-r1` on `offline.spec.ts` (`firstVisitState` must never throw or replace the original error). It is a diagnostic-only change, eligible under R1, and is left out here to keep this branch to M2-AC16-03 and the harness.
+- **FU-F1-3:** `tests/support/redact.ts` (line 216) and `tests/contract/support/podman.ts` (line 28) match `token=` case-insensitively, but not a percent-encoded key. The central redactor has its own tests and many callers, so it gets its own order.
+
+### CI proof and reopen trigger
+- **The proof is the first `main` e2e run that contains this branch** (no feature-branch push). M2-AC16-03 passes at attempt 1 on `ubuntu-26.04-arm` and `ubuntu-26.04`, with an `sw-settled` annotation (and `late-L22` if a late line came). The output directory holds `sw-timeline.json` and `sw-settled.json`.
+- **Reopen trigger, worded on the cause:** FLAKE-1 reopens if M2-AC16-03 fails at the first attempt **after an updated-worker line that the watch did not handle, wherever the failure shows**, or fails at the new step without a `late-race` or `late-committed` verdict.
