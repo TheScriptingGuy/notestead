@@ -301,3 +301,40 @@ The B2 phase watches for a late updated-worker line **until the page can no long
 ### CI proof and reopen trigger
 - **The proof is the first `main` e2e run that contains this branch** (no feature-branch push). M2-AC16-03 passes at attempt 1 on `ubuntu-26.04-arm` and `ubuntu-26.04`, with an `sw-settled` annotation (and `late-L22` if a late line came). The output directory holds `sw-timeline.json` and `sw-settled.json`.
 - **Reopen trigger, worded on the cause:** FLAKE-1 reopens if M2-AC16-03 fails at the first attempt **after an updated-worker line that the watch did not handle, wherever the failure shows**, or fails at the new step without a `late-race` or `late-committed` verdict.
+
+## Findings (executor)
+
+### F-f WO-FF3 stop: `selfReloadSettled` condition (ii) counts the line that caused the commit (QA executor, Pi arm64, 2026-12-07)
+**Stop rule hit:** WO-FF3 R2 (`M2-AC16-03 --repeat-each 5`): 4 passed, **1 failed** (repeat4, attempt 1, 439 s) at the new step, "the page can no longer self-reload, or a late updated-worker reload line", after 180 s. WO-FF3 items 10 (S-f2) and WO-FF4 to WO-FF10 were **not run**. Commits so far: `e32fe9c` (RED), `ed9aea3` (WO-FF2), `28e7026` (WO-FF3 test change).
+
+**Message:** `timed out after 180000 ms waiting for … | settled: (i) … seen; (ii) no self-reload pending … missing (1); (iii) a version new since the load is active: seen (1); (iv) every other version is redundant: seen; registration: not read`.
+
+**Cause, from the failing attempt's own evidence (`test-results/verify/flake-1/f-f/ff3/r2-out/…-repeat4/`: `sw-timeline.json`, `browser-console-up.log`, `web-extra-aeee57b8-2.log`):** the signal is wrong, not the page. This is an early C path (the self-reload committed by itself), and nothing was left pending:
+- `loadT` is about 21:27:24.985Z. The browser's update check (`Service-Worker: script`, 304) is at 21:27:40.186 (+15201 ms).
+- The updated-worker line is stamped 21:27:40.233 (+15248 ms). The reload was requested at +15249 and the new document **committed at +15301 ms**, so the line is **53 ms before the commit that it caused**.
+- The new document logged `registered` at 21:27:42.183 and the app started again. Version 1 is activated, version 0 is redundant, no second line.
+- `selfReloadSettled` takes "the last commit" as +15301 ms and counts a `Reloading page to` line at or after `lastCommit - slack` (slack 100 ms) as pending. The line is inside that window, so (ii) stays `missing (1)` forever, and the early step's own classification (`committed`) and the late watch (`lateLines()` only counts lines after `classifiedAt`) do not catch it. Wait 1 therefore runs into its 180 s bound.
+- fl1-u03-5 (the C path) did not catch this because its synthetic gap between the line (+300) and the commit (+500) is 200 ms. The other 5 B2 runs passed, so their line-to-commit gaps were probably over 100 ms. Not measured: the console lines carry the arrival time of the recorder, which may be before or after the commit by a few tens of milliseconds.
+
+**For the planner (not implemented, per the stop rule):** D5 (ii) must not use a time window around the commit. Two candidates:
+1. Compare by order in the console array instead of by time: a `Reloading page to` line is pending only when it comes **after the last `registered` line** (the new document's `registered` line is the proof that the reload finished). Check against the existing cases: fl1-u03-2, -3, -5, -9 and the F-f timeline keep their verdicts.
+2. Or use `lastCommit` itself without the `- slack` for (ii) only, and accept lines up to `slack` after the commit as belonging to the old document. This loses the same race the other way (a line stamped after the commit by delivery lag), so (1) is the sounder one.
+
+Add the synthetic case "the line 53 ms before the commit, then `registered`" to FL1-U03 (the RED for the fix).
+
+**Data of the 6 B2 runs** (R1: `ff3/r1-junit.xml`, `r1-out/`; R2: `ff3/r2-junit.xml`, `r2-out/`; all early path C, no `late-L22`, no `user-reload`; none had the F-f shape, so the late branch was not exercised on the Pi):
+
+| Run | self-reload | `sw-settled` after the load | update check after the load | A's first event vs `loadT` (FU-F1-1) |
+|---|---|---|---|---|
+| R1 | C, committed at +17237 ms | 19027 ms | +15669 ms | -2 ms |
+| R2 repeat0 | C, +16723 ms | 18537 ms | +15494 ms | 0 ms |
+| R2 repeat1 | C, +17792 ms | 24255 ms | +15980 ms | -1 ms |
+| R2 repeat2 | C, +16907 ms | 19167 ms | +15266 ms | -1 ms |
+| R2 repeat3 | C, +15244 ms | 17520 ms | +15031 ms | -1 ms |
+| R2 repeat4 | C, +15301 ms | never (the stop above) | +15201 ms | 0 ms |
+
+- FU-F1-1: A's first event arrived at or just before `loadT` (-2 to 0 ms) in all 6 runs, never after it. The hazard (an enable-time `activated` after the load) did not occur on the Pi.
+- The Pi's update check comes about 15 s after the load (CI arm64: 3.8 to 5.5 s). So on the Pi the early wait always ends on the commit, and the Sidebar never shows before the line; the F-f shape cannot be reproduced locally with this timing.
+- R1: both tests passed (974 s). M2-AC16-01 5.1 min. R2: 1921 s, 4 passed and 1 failed.
+- Two small deviations: (a) fl1-u03-8's second input ("the old version never redundant") in WO-FF1 dropped version 0 entirely, which cannot be judged not-redundant; corrected in `ed9aea3` to keep it `activated`. (b) S-f1 was reverted by restoring the file from a copy (the implementation was not yet committed), not by `git checkout`; `git status` was clean afterwards.
+- The drafted but uncommitted RED tests for WO-FF4, WO-FF6 and WO-FF8 were taken out of the tree (copies in the executor's scratch) so the branch is clean at the stop.
