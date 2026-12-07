@@ -3,7 +3,8 @@
 // `closed.html`, and "refresh" lets tab 2 take over on the same profile, with no data lost.
 //   E01  the redirect (from the browser and from the `web` container's access log), the overlaid branding of both pages, the take-over,
 //        and an edit made in tab 1 (stored locally, then travelling by the profile and by the server) present in tab 2, in REST and on the server
-//   E02  the same for an edit that never reached the server (offline in tab 1), so it can only come from the profile
+//   E02  the same for an edit whose upload tab 1 tried and could not make (refused by a scoped route), so the server lacked it at the switch
+//        and tab 2 can only have it from the profile
 //   N01  NEG: another browser context on the same origin is not redirected
 //   N02  NEG: "refresh" without "close all other ... tabs" keeps tab 2 waiting, and tab 1 keeps the app and its edit
 // The redirect is upstream's service worker (upstream:packages/app-mobile/web/serviceWorker.ts:89-120 at v3.7.21), not the web container.
@@ -11,15 +12,13 @@
 // needs NOTESTEAD_WEB_ARTIFACT (servedBundleCommit).
 import { serverItemDigest } from '../../stack/stack.ts';
 import { htmlBrandingProblems } from '../../support/branding.ts';
-import { openStaticPage } from '../support/branding.ts';
 import { requireUpstreamBundle } from '../support/bundle.ts';
 import { expect, test } from '../support/fixtures.ts';
 import { expectStoredLocally } from '../support/localProfile.ts';
 import { connectionCheckUrl, endOfTestViolations } from '../support/network.ts';
 import { JoplinWebApp, NoteScreen, appStartTimeoutMs } from '../support/pages/joplinWebApp.ts';
 import { WaitingPage } from '../support/pages/staticPages.ts';
-import { editRoute, recordTab } from '../support/singleTab.ts';
-import { swCacheKeys } from '../support/swState.ts';
+import { blockNoteUpload, editRoute, recordTab, uploadAttempts } from '../support/singleTab.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { consoleMarkerLines, startsIn } from '../support/welcome.ts';
 import type { Edit, Fx } from './support.ts';
@@ -86,38 +85,44 @@ test.describe('M2-S9 single-tab behaviour', () => {
 		});
 	});
 
-	test('M2-AC19-E02 an edit tab 1 never uploaded before the switch is present in tab 2, in REST and on the server', async ({ stack, joplinServer, e2eeAccount, headlessService, dataApi, webApp, webNetwork, appContexts }) => {
+	test('M2-AC19-E02 an edit whose upload failed before the switch (tab 1 tried and was refused) is present in tab 2, in REST and on the server', async ({ stack, joplinServer, e2eeAccount, headlessService, dataApi, webApp, webNetwork, appContexts }) => {
 		await requireUpstreamBundle(stack, 'M2-S9');
 		const fx: Fx = { stack, joplinServer, e2eeAccount, headlessService, dataApi, webApp, webNetwork, appContexts };
 		const b = await baseline(fx);
 		const { tab1, s1 } = await firstLogin(fx, b);
 		const second = await openSecondTab(fx);
 
-		await test.step('pre-warm, online: closed.html and manifest.json are in the worker cache v1', async () => {
-			const closed = await openStaticPage(webApp.context, originOf(fx), 'closed');
-			await closed.close();
-			await expectStoredLocally(webApp, b.seed.title, 'the seed title (its probe loads /manifest.json)');
-			await expect.poll(() => swCacheKeys(tab1.page), { timeout: 30_000, intervals: [500], message: 'pre-warm: closed.html and manifest.json are in the worker cache v1' }).toEqual(expect.arrayContaining(['/closed.html', '/manifest.json']));
+		let block!: Awaited<ReturnType<typeof blockNoteUpload>>;
+		await test.step('fault injection: tab 1\'s upload of this note is refused', async () => {
+			block = await blockNoteUpload(webApp.context, b.seed.id);
 		});
 
-		await webApp.context.setOffline(true);
-		let e!: Edit;
-		await test.step('offline: the edit is stored locally, and the server copy is unchanged at the switch', async () => {
-			e = await edit(fx, b.seed);
-			await expectStoredLocally(webApp, e.marker, 'the edit made offline in tab 1');
+		const e = await edit(fx, b.seed);
+		await expectStoredLocally(webApp, e.marker, 'the edit made in tab 1');
+
+		await test.step('tab 1 tried to upload the edit and could not', async () => {
+			await expect.poll(() => block.hits().length, { timeout: 30_000, intervals: [250], message: 'tab 1 attempted the PUT of the note (sync-as-you-type) and the block refused it' }).toBeGreaterThanOrEqual(1);
+			await expect.poll(() => uploadAttempts(webNetwork.entries(), b.seed.id, e.tEdit, Date.now()).filter(a => a !== 'pending').length, { timeout: 30_000, intervals: [250], message: 'the attempt has settled in the network record' }).toBeGreaterThanOrEqual(1);
+			const attempts = uploadAttempts(webNetwork.entries(), b.seed.id, e.tEdit, Date.now());
+			expect(attempts, 'no upload of the edit went through').not.toContain('ok');
+			expect(attempts, 'at least one upload attempt failed').toContain('failed');
+			expect(editRoute(webNetwork.entries(), b.seed.id, e.tEdit, Date.now()), 'the edit route before the switch').toBe('attempted-not-uploaded');
+		});
+
+		await test.step('the server copy is unchanged at the switch', async () => {
 			const d = await serverItemDigest(stack, e2eeAccount, `${b.seed.id}.md`);
 			expect(d.sha256, 'the server copy is unchanged at the switch').toBe(b.d0);
 		});
 
-		let tClose = 0;
-		await test.step('close all other tabs while offline: tab 1 lands on closed.html from the cache', async () => {
-			tClose = (await closeOthers(fx, tab1, second)).tClose;
-		});
-		await webApp.context.setOffline(false);
-		await test.step('online again, before the refresh: the server copy is unchanged at the switch', async () => {
+		const { tClose } = await closeOthers(fx, tab1, second);
+
+		await test.step('tab 1 is gone and the block removed: the server copy is unchanged at the switch', async () => {
+			await block.remove();
 			const d = await serverItemDigest(stack, e2eeAccount, `${b.seed.id}.md`);
 			expect(d.sha256, 'the server copy is unchanged at the switch').toBe(b.d0);
+			test.info().annotations.push({ type: 'blocked-puts', description: String(block.hits().length) });
 		});
+
 		await refreshTakeOver(fx, second);
 		test.info().annotations.push({ type: 'edit-route', description: editRoute(webNetwork.entries(), b.seed.id, e.tEdit, tClose) });
 		await dataAfter(fx, b, s1, e, second.page, 'REST has the edited body');
