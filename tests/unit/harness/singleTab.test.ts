@@ -3,7 +3,7 @@ import { describe, expect, test } from '@jest/globals';
 import { parseAccessLog } from '../../e2e/support/accessLog.ts';
 import type { AccessEntry } from '../../e2e/support/accessLog.ts';
 import type { NetEntry } from '../../e2e/support/network.ts';
-import { dialogProblems, editRoute, redirectEvidence, withoutHealthchecks } from '../../e2e/support/singleTab.ts';
+import { dialogProblems, editRoute, isNoteContentPut, redirectEvidence, uploadAttempts, withoutHealthchecks } from '../../e2e/support/singleTab.ts';
 
 const acc = (method: string, path: string, ts: number, status = 200): AccessEntry => ({ method, path, status, ts });
 
@@ -126,6 +126,69 @@ describe('single-tab evidence helpers', () => {
 			const text = [line({ ts: 1000 }), line({ ts: 1002.5 })].join('\n');
 			expect(redirectEvidence(parseAccessLog(withoutHealthchecks(text)), 0, 5_000_000)).toEqual({ root: 0, index: 0, justOneClient: 0 });
 			expect(redirectEvidence(parseAccessLog(text), 0, 5_000_000).root).toBe(2);
+		});
+	});
+
+	// D4' (docs/test-plans/M2-S9.md): E02 refuses tab 1's PUT of the note's content and proves the attempt from the network record.
+	describe('isNoteContentPut', () => {
+		const path = `/joplin-server/api/items/root:/${id}.md:/content`;
+
+		test('st-19 a PUT on the note\'s content path is true, raw or percent-encoded, with or without a query', () => {
+			expect(isNoteContentPut('PUT', `http://127.0.0.1:1${path}`, id)).toBe(true);
+			expect(isNoteContentPut('PUT', `http://127.0.0.1:1/joplin-server/api/items/root%3A%2F${id}.md%3A%2Fcontent`, id)).toBe(true);
+			expect(isNoteContentPut('PUT', `http://127.0.0.1:1${path}?x=1`, id)).toBe(true);
+		});
+
+		test('st-20 a GET on the path, or a PUT for another id, is false', () => {
+			expect(isNoteContentPut('GET', `http://127.0.0.1:1${path}`, id)).toBe(false);
+			expect(isNoteContentPut('PUT', `http://127.0.0.1:1/joplin-server/api/items/root:/00000000000000000000000000000000.md:/content`, id)).toBe(false);
+		});
+
+		test('st-21 PUT /batch_items is false', () => {
+			expect(isNoteContentPut('PUT', 'http://127.0.0.1:1/joplin-server/api/batch_items', id)).toBe(false);
+		});
+
+		test('st-22 a longer path is false: a suffix match, not a substring', () => {
+			expect(isNoteContentPut('PUT', `http://127.0.0.1:1${path}/extra`, id)).toBe(false);
+		});
+
+		test('st-23 a string that is not a URL is false', () => {
+			expect(isNoteContentPut('PUT', 'not a url', id)).toBe(false);
+		});
+	});
+
+	describe('uploadAttempts', () => {
+		test('st-24 a 200 or 204 PUT is ok', () => {
+			expect(uploadAttempts([net({ status: 200, at: 1100 }), net({ status: 204, at: 1200 })], id, 1000, 2000)).toEqual(['ok', 'ok']);
+		});
+
+		test('st-25 a 409 or 500 PUT, and a failed PUT without a status, are failed', () => {
+			expect(uploadAttempts([net({ status: 409, at: 1100 }), net({ status: 500, at: 1200 }), net({ failure: 'net::ERR_CONNECTION_FAILED', at: 1300 })], id, 1000, 2000)).toEqual(['failed', 'failed', 'failed']);
+		});
+
+		test('st-26 a PUT with neither a status nor a failure is pending', () => {
+			expect(uploadAttempts([net({ at: 1100 })], id, 1000, 2000)).toEqual(['pending']);
+		});
+
+		test('st-27 other ids, GETs and entries outside the window are ignored; the bounds are inclusive', () => {
+			const other = '00000000000000000000000000000000';
+			const entries = [
+				net({ url: `http://127.0.0.1:1/joplin-server/api/items/root:/${other}.md:/content`, status: 200, at: 1500 }),
+				net({ method: 'GET', status: 200, at: 1500 }),
+				net({ status: 200, at: 999 }),
+				net({ status: 200, at: 2001 }),
+				net({ status: 200, at: 1000 }),
+				net({ status: 500, at: 2000 }),
+			];
+			expect(uploadAttempts(entries, id, 1000, 2000)).toEqual(['ok', 'failed']);
+		});
+
+		test('st-28 two entries come back in the order of "at"', () => {
+			expect(uploadAttempts([net({ status: 200, at: 1800 }), net({ failure: 'x', at: 1200 })], id, 1000, 2000)).toEqual(['failed', 'ok']);
+		});
+
+		test('st-29 an empty list is []', () => {
+			expect(uploadAttempts([], id, 1000, 2000)).toEqual([]);
 		});
 	});
 });
