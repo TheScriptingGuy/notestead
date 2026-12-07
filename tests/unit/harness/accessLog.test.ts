@@ -44,4 +44,15 @@ describe('access log', () => {
 		expect(plain).toEqual({ method: 'GET', path: '/serviceWorker.bundle.js', status: 304, ts: 1763700000500 });
 		expect('updateCheck' in plain).toBe(false);
 	});
+
+	// FLAKE-1 F-f, ruling R9 (FL1-U07'): a request with `Sec-Fetch-Mode: navigate` is a document navigation. The reload's `GET /` is judged by it, on the server's clock.
+	test('al-06 a request with Sec-Fetch-Mode: navigate is marked navigate, any other value or no header has no such key', () => {
+		const [nav] = parseAccessLog(access({ uri: '/', status: 304, headers: { 'Sec-Fetch-Mode': ['navigate'] } }));
+		expect(nav).toEqual({ method: 'GET', path: '/', status: 304, ts: 1763700000500, navigate: true });
+		const [noCors] = parseAccessLog(access({ uri: '/', status: 304, headers: { 'Sec-Fetch-Mode': ['no-cors'] } }));
+		expect(noCors).toEqual({ method: 'GET', path: '/', status: 304, ts: 1763700000500 });
+		expect('navigate' in noCors).toBe(false);
+		const [plain] = parseAccessLog(access({ uri: '/', status: 304 }));
+		expect('navigate' in plain).toBe(false);
+	});
 });

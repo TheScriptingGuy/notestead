@@ -2,7 +2,7 @@
 // The query string is dropped (the Data API token travels in it; CLAUDE.md redaction rule). Pure: unit-tested (al-01…04).
 // `updateCheck` is set (and only then) when the request carries `Service-Worker: script`: the browser's own update check of a worker script
 // (FLAKE-1 F-f, FL1-U07). It is evidence for a timeline's parts, never a condition.
-export interface AccessEntry { method: string; path: string; status: number; ts: number; updateCheck?: boolean }
+export interface AccessEntry { method: string; path: string; status: number; ts: number; updateCheck?: boolean; navigate?: boolean }
 
 // `ts` is the entry's time in epoch milliseconds (Caddy logs seconds with a fraction).
 export const parseAccessLog = (text: string): AccessEntry[] => {

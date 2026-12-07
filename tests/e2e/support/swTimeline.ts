@@ -18,7 +18,7 @@ export interface SwEvent {
 	main?: boolean;
 }
 
-export interface LogEntry { method: string; path: string; status: number; ts: number; updateCheck?: boolean }
+export interface LogEntry { method: string; path: string; status: number; ts: number; updateCheck?: boolean; navigate?: boolean }
 
 export const updatedWorkerLine = 'Reloading page to make use of updated COOP/COEP Service Worker.';
 

@@ -3,7 +3,7 @@
 // Synthetic timelines, so the strictness of the race matcher does not depend on the browser's luck.
 import { describe, expect, test } from '@jest/globals';
 import { classifyFirstVisitCache, classifyLateSelfReload, classifySelfReload, firstVisitDocuments, judgeUserReload, selfReloadSettled, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
-import type { SwEvent } from '../../e2e/support/swTimeline.ts';
+import type { LogEntry, SwEvent } from '../../e2e/support/swTimeline.ts';
 
 const line = 10_000;
 const wv = (t: number, versionId: string, status: string, runningStatus = 'running'): SwEvent => ({ t, kind: 'workerVersionUpdated', versionId, status, runningStatus });
@@ -130,6 +130,48 @@ describe('self-reload classifier', () => {
 		expect(classifySelfReload([wv(lt.t + 5, '0', 'activated'), requested(lt.t + 100)], [swGet(lt.t + 8, 200)], undefined, 60_000, lt).outcome).toBe('unknown');
 	});
 
+	// FLAKE-1 F-f, ruling R9 (FL1-U01\u2033): the access log's `ts` is the container's clock, every SwEvent's `t` is when the test process handled the message.
+	// WO-FF3e's R1 stamped the reload request 251 ms AFTER the reload's own `GET /` (the test process was blocked by a synchronous `podman logs`), so a
+	// comparison of the two streams missed it. The anchor is inside the access log: a navigation `GET /` at or after the browser's update check.
+	describe('same-stream anchor for the reload\'s GET / (FLAKE-1 F-f, R9)', () => {
+		const ld = 100_000;
+		const nav = (ts: number, status = 304): LogEntry => ({ ...get(ts, '/', status), navigate: true });
+		const chk = (ts: number): LogEntry => ({ ...get(ts, '/serviceWorker.bundle.js', 304), updateCheck: true });
+		const r1Events = [wv(ld - 2, '0', 'activated'), navigated(ld + 441), wv(ld + 15_351, '1', 'new'), wv(ld + 15_639, '1', 'installing'), requested(ld + 15_640),
+			started(ld + 15_640), wv(ld + 15_641, '1', 'installed'), navigated(ld + 15_649), wv(ld + 22_611, '0', 'redundant', 'stopped'), wv(ld + 22_611, '1', 'activating'),
+			wv(ld + 22_941, '1', 'activated')];
+		const r1Access = (): LogEntry[] => [get(ld - 259), nav(ld + 30, 200), get(ld + 110, '/serviceWorker.bundle.js', 200), chk(ld + 15_330), nav(ld + 15_389), get(ld + 15_672, '/serviceWorker.bundle.js', 304)];
+		const call = (events: SwEvent[], access: LogEntry[]): ReturnType<typeof classifySelfReload> => classifySelfReload(events, access, ld + 15_639, 60_000, { t: ld, previousVersionId: '0' });
+
+		test('swu-18 R1: the reload\'s navigation GET / 251 ms before the request\'s stamp, after the update check, is committed', () => {
+			const r = call(r1Events, r1Access());
+			expect(r.outcome).toBe('committed');
+			expect(r.parts.join(' ')).toContain('a navigation GET / after the browser\'s update check (container clock)');
+		});
+
+		test('swu-19 NEG: without that GET / the outcome is unknown', () => {
+			expect(call(r1Events, r1Access().filter(e => e.ts !== ld + 15_389)).outcome).toBe('unknown');
+		});
+
+		test('swu-20 NEG: the same GET / without the navigate mark is unknown', () => {
+			expect(call(r1Events, r1Access().map(e => (e.ts === ld + 15_389 ? get(ld + 15_389, '/', 304) : e))).outcome).toBe('unknown');
+		});
+
+		test('swu-21 NEG: the update check after that GET / (and before the request) is unknown', () => {
+			expect(call(r1Events, r1Access().map(e => (e.updateCheck ? chk(ld + 15_400) : e))).outcome).toBe('unknown');
+		});
+
+		test('swu-22 NEG, the race is tightened: no commit, but a navigation GET / after the update check, is unknown and names (iv)', () => {
+			const r = call(r1Events.filter(e => e.t !== ld + 15_649), r1Access());
+			expect(r.outcome).toBe('unknown');
+			expect(r.parts.join('; ')).toMatch(/\(iv\)[^;]*missing/);
+		});
+
+		test('swu-23 control: the same without that GET / is the race', () => {
+			expect(call(r1Events.filter(e => e.t !== ld + 15_649), r1Access().filter(e => e.ts !== ld + 15_389)).outcome).toBe('race');
+		});
+	});
+
 	// FLAKE-1 F-b (docs/test-plans/FLAKE-1.md, FL1-U01): upstream's page script can fire `updatefound` seconds after the load, after the test's
 	// classification of the early self-reload (CI arm64 run 47067901271: load at 0, the app synced by +4.2 s, the updated-worker line at +4.7 s,
 	// then nothing: L22's stuck tab). `classifyLateSelfReload` judges the lines that come after the classification time.
@@ -178,6 +220,29 @@ describe('self-reload classifier', () => {
 		test('fl1-u01-7 only lines that end in the updated-worker text count: the not-controlling reload line and other messages do not', () => {
 			const plain = 'Reloading page to make use of COOP/COEP Service Worker.';
 			expect(classifyLateSelfReload(stuck, [], [...early, consoleLine(lateLine, plain)], classifiedAt, 60_000).outcome).toBe('none');
+		});
+
+		// FLAKE-1 F-f, ruling R9 (FL1-U01\u2033): the late form of the same lag. The update check and the reload's navigation `GET /` are on the container's clock
+		// and precede the line's receipt stamp; only their order within the access log is trusted.
+		describe('same-stream anchor for the late line (R9)', () => {
+			const nav = (ts: number, status = 304): LogEntry => ({ ...get(ts, '/', status), navigate: true });
+			const chk = (ts: number): LogEntry => ({ ...get(ts, '/serviceWorker.bundle.js', 304), updateCheck: true });
+			const lagged = [wv(t0 - 3_000, '0', 'activated'), wv(lateLine - 30, '1', 'installing'), lateRequest(lateLine + 5), started(lateLine + 10), navigated(lateLine + 15)];
+
+			test('fl1-u01-10 the late line stamped after the reload\'s navigation GET /, which followed the update check, is late-committed', () => {
+				const r = classifyLateSelfReload(lagged, [get(t0 + 5), chk(lateLine - 310), nav(lateLine - 250)], [...early, consoleLine(lateLine)], classifiedAt, 60_000);
+				expect(r.outcome).toBe('late-committed');
+			});
+
+			test('fl1-u01-11 NEG: a stuck tab (no commit) with that GET / is late-unknown', () => {
+				const r = classifyLateSelfReload(stuck, [get(t0 + 5), chk(lateLine - 310), nav(lateLine - 250)], [...early, consoleLine(lateLine)], classifiedAt, 60_000);
+				expect(r.outcome).toBe('late-unknown');
+			});
+
+			test('fl1-u01-12 NEG: fl1-u01-10 without that GET / is late-unknown', () => {
+				const r = classifyLateSelfReload(lagged, [get(t0 + 5), chk(lateLine - 310)], [...early, consoleLine(lateLine)], classifiedAt, 60_000);
+				expect(r.outcome).toBe('late-unknown');
+			});
 		});
 
 		// FLAKE-1 F-f (CI arm64, main e2e 47813167089): the load at 0, the Sidebar at +2.4 s, the early classification just before it (+2.2 s), the browser's
