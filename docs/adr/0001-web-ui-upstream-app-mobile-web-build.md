@@ -112,7 +112,7 @@ Cross-origin isolation, OPFS and sync hold on every load. Only what happens to e
 **Verification:** M2-AC17-01…05 (the M2-S7 test plan), and the probe evidence above.
 
 ## Amendment (2026-12-06, FLAKE-1 R3): offline use after a first visit depends on upstream's worker caching `/`
-**Status:** proposed by the architect; the user decides it as O10 (ARCHITECTURE §14.2). The test-run tie applies from 2026-12-06 until then.
+**Status:** accepted by the user on 2026-12-07 (O10, ARCHITECTURE §14.3). The test-run tie has applied since 2026-12-06. The same day, the first classified occurrence (x64, e2e run 47813167089, `first-visit-claim`) proved hypothesis H-d (ARCHITECTURE §9, L25).
 
 **Context:** M2-AC15-01 ("after an online load, an offline reload opens the app") failed once on CI arm64 (e2e 47020085200, FLAKE-1 F-d). The page was controlled by upstream's service worker, but `/` was never put in Cache Storage `v1`. The trace shows both main-frame documents network-served and the sub-resources worker-served 15 to 35 ms later. The worker caches only what it serves (`upstream:packages/app-mobile/web/serviceWorker.ts:145-178`) and took the page by `clients.claim()` (`:44`) without serving its navigation. The page script's second reload (`:281-286`) needs `registration.active`, which the worker may not have reached yet (hypothesis H-d, consistent with the trace, F-c's `N W` on x64 and 60 of 60 Pi visits, but not proven). The worker and the page script are unchanged on upstream `dev` as of 2026-12-06.
 
