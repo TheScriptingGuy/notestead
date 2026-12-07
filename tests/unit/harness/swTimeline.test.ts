@@ -2,7 +2,7 @@
 // the page and the container's access log it says `committed`, `race` (limitation L22: all four parts of the signature) or `unknown`.
 // Synthetic timelines, so the strictness of the race matcher does not depend on the browser's luck.
 import { describe, expect, test } from '@jest/globals';
-import { classifyFirstVisitCache, classifyLateSelfReload, classifySelfReload, firstVisitDocuments, judgeUserReload, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
+import { classifyFirstVisitCache, classifyLateSelfReload, classifySelfReload, firstVisitDocuments, judgeUserReload, selfReloadSettled, updatedWorkerLine } from '../../e2e/support/swTimeline.ts';
 import type { SwEvent } from '../../e2e/support/swTimeline.ts';
 
 const line = 10_000;
@@ -179,6 +179,30 @@ describe('self-reload classifier', () => {
 			const plain = 'Reloading page to make use of COOP/COEP Service Worker.';
 			expect(classifyLateSelfReload(stuck, [], [...early, consoleLine(lateLine, plain)], classifiedAt, 60_000).outcome).toBe('none');
 		});
+
+		// FLAKE-1 F-f (CI arm64, main e2e 47813167089): the load at 0, the Sidebar at +2.4 s, the early classification just before it (+2.2 s), the browser's
+		// update check at +3.8 s and the updated-worker line at +3.82 s. The classifier was never the gap (the test stopped watching at the Sidebar);
+		// these two cases pin that it judges this timeline correctly, so the watch only has to keep looking.
+		describe('F-f timeline', () => {
+			const load = Date.parse('2026-12-07T12:21:35.200Z');
+			const ffLine = load + 3_820;
+			const ffEvents = [wv(load - 50, '0', 'activated'), navigated(load + 50), wv(load + 3_810, '1', 'installing'), requested(load + 3_830), started(load + 3_835),
+				wv(load + 3_900, '0', 'redundant', 'stopped'), wv(load + 3_905, '1', 'activating'), wv(load + 4_700, '1', 'activated')];
+			const ffAccess = [get(load + 10), get(load + 90, '/serviceWorker.bundle.js', 200), { ...get(load + 3_800, '/serviceWorker.bundle.js', 304), updateCheck: true }];
+			const ffLines = [consoleLine(load + 120, 'COOP/COEP Service Worker registered http://127.0.0.1:1/'), consoleLine(load + 2_000, 'Starting application ...'),
+				consoleLine(load + 3_700, 'Synchronizer: Operations completed:'), consoleLine(ffLine)];
+
+			test('fl1-u01-8 the line 1.62 s after the early classification, a reload requested, no commit and no GET / is late-race', () => {
+				const r = classifyLateSelfReload(ffEvents, ffAccess, ffLines, load + 2_200, 60_000);
+				expect(r.outcome).toBe('late-race');
+				expect(r.parts.join(' ')).toContain('1 updated-worker line 1620 ms after the classification');
+			});
+
+			test('fl1-u01-9 the same with a main-frame commit and a GET / after the line is late-committed', () => {
+				const r = classifyLateSelfReload([...ffEvents, navigated(load + 3_950)], [...ffAccess, get(load + 3_960)], ffLines, load + 2_200, 60_000);
+				expect(r.outcome).toBe('late-committed');
+			});
+		});
 	});
 
 	// FLAKE-1 F-d (docs/test-plans/FLAKE-1.md, FL1-U02, hypothesis H-d): M2-AC15-01 failed once on CI arm64 with the page controlled, the second
@@ -235,5 +259,98 @@ describe('self-reload classifier', () => {
 			const events = [started(t0 + 2), navigated(t0 + 60), requested(t0 + 120), started(t0 + 123), navigated(t0 + 200), navigated(t0 + 210, '/', false)];
 			expect(firstVisitDocuments(events, [{ fromServiceWorker: false }, { fromServiceWorker: false }])).toEqual([{ fromServiceWorker: false, t: t0 + 2 }, { fromServiceWorker: false, t: t0 + 120 }]);
 		});
+	});
+});
+
+// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5, FL1-U03): `selfReloadSettled` says when the page can no longer self-reload because upstream's worker update is over:
+// (i) the current document registered, (ii) no self-reload pending, (iii) a version new since the load is active, (iv) nothing else pending.
+describe('self-reload settled (FLAKE-1 F-f, FL1-U03)', () => {
+	const load = Date.parse('2026-12-07T12:21:35.200Z');
+	const consoleLine = (t: number, text = updatedWorkerLine): string => `${new Date(t).toISOString()} [log] ${text}`;
+	const registered = (t: number): string => consoleLine(t, 'COOP/COEP Service Worker registered http://127.0.0.1:1/');
+	const ffLine = load + 3_820;
+	const ffEvents = [wv(load - 50, '0', 'activated'), navigated(load + 50), wv(load + 3_810, '1', 'installing'), requested(load + 3_830), started(load + 3_835),
+		wv(load + 3_900, '0', 'redundant', 'stopped'), wv(load + 3_905, '1', 'activating'), wv(load + 4_700, '1', 'activated')];
+	const ffLines = [registered(load + 120), consoleLine(load + 2_000, 'Starting application ...'), consoleLine(load + 3_700, 'Synchronizer: Operations completed:'), consoleLine(ffLine)];
+	const cut = <T extends SwEvent | string>(items: T[], t: number): T[] => items.filter(i => (typeof i === 'string' ? Date.parse(i.split(' ')[0]) : i.t) <= t);
+	const settledAt = (events: SwEvent[], lines: string[], t: number): { settled: boolean; parts: string[]; text: string } => {
+		const r = selfReloadSettled({ events: cut(events, t), lines: cut(lines, t), loadT: load });
+		return { ...r, text: r.parts.join('; ') };
+	};
+
+	test('fl1-u03-1 F-f at the Sidebar (+2.4 s) is not settled: no new version is active yet (the old watch ended here)', () => {
+		const r = settledAt(ffEvents, ffLines, load + 2_400);
+		expect(r.settled).toBe(false);
+		expect(r.text).toMatch(/\(iii\)[^;]*missing/);
+	});
+
+	test('fl1-u03-2 F-f at the line (+3.84 s) is not settled: a self-reload is pending', () => {
+		const r = settledAt(ffEvents, ffLines, load + 3_840);
+		expect(r.settled).toBe(false);
+		expect(r.text).toMatch(/\(ii\)[^;]*missing/);
+	});
+
+	test('fl1-u03-3 F-f after the user reload committed and the new document registered is settled', () => {
+		const events = [...ffEvents, navigated(load + 64_000)];
+		const lines = [...ffLines, registered(load + 64_100)];
+		const r = settledAt(events, lines, load + 64_200);
+		expect(r.text).not.toMatch(/missing/);
+		expect(r.settled).toBe(true);
+	});
+
+	test('fl1-u03-4 the same without a registered line after the last commit is not settled', () => {
+		const r = settledAt([...ffEvents, navigated(load + 64_000)], ffLines, load + 64_200);
+		expect(r.settled).toBe(false);
+		expect(r.text).toMatch(/\(i\)[^;]*missing/);
+	});
+
+	test('fl1-u03-5 the Pi path (C): the reload commits, the old version goes redundant, the new one activates', () => {
+		const events = [wv(load - 50, '0', 'activated'), navigated(load + 40), wv(load + 280, '1', 'installing'), requested(load + 305), navigated(load + 500),
+			wv(load + 520, '0', 'redundant', 'stopped'), wv(load + 700, '1', 'activated')];
+		const lines = [registered(load + 100), consoleLine(load + 300), registered(load + 600)];
+		expect(settledAt(events, lines, load + 800).settled).toBe(true);
+		const early = settledAt(events, lines, load + 650);
+		expect(early.settled).toBe(false);
+		expect(early.text).toMatch(/\(iii\)[^;]*missing/);
+	});
+
+	test('fl1-u03-6 the N path (updated at navigation, no reload line) is settled', () => {
+		const events = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+		const r = settledAt(events, [registered(load + 120)], load + 300);
+		expect(r.text).not.toMatch(/missing/);
+		expect(r.settled).toBe(true);
+	});
+
+	test('fl1-u03-7 NEG, the enable-time hazard: the old version reported activated after the load is not a new version', () => {
+		const r = settledAt([wv(load + 20, '0', 'activated'), navigated(load + 50)], [registered(load + 120)], load + 300);
+		expect(r.settled).toBe(false);
+		expect(r.text).toMatch(/\(iii\)[^;]*missing/);
+	});
+
+	test('fl1-u03-8 NEG, something else pending: another version installed, or the old version never redundant', () => {
+		const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+		const lines = [registered(load + 120)];
+		const pending = settledAt([...n, wv(load + 900, '2', 'installed')], lines, load + 1_000);
+		expect(pending.settled).toBe(false);
+		expect(pending.text).toMatch(/\(iv\)[^;]*missing/);
+		const never = settledAt(n.filter(e => e.status !== 'redundant'), lines, load + 1_000);
+		expect(never.settled).toBe(false);
+		expect(never.text).toMatch(/\(iv\)[^;]*missing/);
+	});
+
+	test('fl1-u03-9 NEG, a self-reload line after the last commit (not-controlling or degrade COEP) is not settled', () => {
+		const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+		for (const text of ['Reloading page to make use of COOP/COEP Service Worker.', 'Reloading page to degrade COEP.']) {
+			const r = settledAt(n, [registered(load + 120), consoleLine(load + 130, text)], load + 300);
+			expect(r.settled).toBe(false);
+			expect(r.text).toMatch(/\(ii\)[^;]*missing/);
+		}
+	});
+
+	test('fl1-u03-10 NEG: the not-registered line (no secure context) does not satisfy (i)', () => {
+		const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+		const r = settledAt(n, [consoleLine(load + 120, 'COOP/COEP Service Worker not registered, a secure context is required.')], load + 300);
+		expect(r.settled).toBe(false);
+		expect(r.text).toMatch(/\(i\)[^;]*missing/);
 	});
 });
