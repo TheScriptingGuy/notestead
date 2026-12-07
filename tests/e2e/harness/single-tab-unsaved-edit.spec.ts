@@ -17,7 +17,8 @@ import { consoleMarkerLines } from '../support/welcome.ts';
 import { attachTabsOnFailure, baseline, closeOthers, edit, firstLogin, noDialogs, openSecondTab, refreshTakeOver } from '../m2-s9/support.ts';
 import type { Fx } from '../m2-s9/support.ts';
 
-test.afterEach(async (_fixtures, testInfo) => attachTabsOnFailure(testInfo));
+// eslint-disable-next-line no-empty-pattern -- Playwright fixtures take their dependencies as a destructured object
+test.afterEach(async ({}, testInfo) => attachTabsOnFailure(testInfo));
 
 test.describe('M2-S9 H01 characterisation', () => {
 	test.describe.configure({ timeout: longSpecTimeoutMs });

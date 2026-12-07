@@ -25,7 +25,8 @@ import { consoleMarkerLines, startsIn } from '../support/welcome.ts';
 import type { Edit, Fx } from './support.ts';
 import { accessEntries, attachTabsOnFailure, baseline, closeOthers, dataAfter, edit, expectNoMainPageRequest, expectOurIcons, firstLogin, noDialogs, openSecondTab, originOf, refreshTakeOver, waitingUrl } from './support.ts';
 
-test.afterEach(async (_fixtures, testInfo) => attachTabsOnFailure(testInfo));
+// eslint-disable-next-line no-empty-pattern -- Playwright fixtures take their dependencies as a destructured object
+test.afterEach(async ({}, testInfo) => attachTabsOnFailure(testInfo));
 
 test.describe('M2-S9 single-tab behaviour', () => {
 	test.describe.configure({ timeout: longSpecTimeoutMs });
