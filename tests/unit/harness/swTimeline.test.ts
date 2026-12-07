@@ -353,4 +353,44 @@ describe('self-reload settled (FLAKE-1 F-f, FL1-U03)', () => {
 		expect(r.settled).toBe(false);
 		expect(r.text).toMatch(/\(i\)[^;]*missing/);
 	});
+
+	// FLAKE-1 F-f, ruling R5 (D5'): (ii) is judged by console order. repeat4 (Pi, WO-FF3 R2) logged the updated-worker line 53 ms before the commit it
+	// caused, and a time window around the commit kept (ii) missing for ever. The three events after the commit are synthetic (the recorded JSON ended at
+	// the classification); the rest is repeat4's own timeline.
+	describe('self-reload settled by console order (FLAKE-1 F-f, FL1-U03\u2032)', () => {
+		const r4Events = [wv(load - 50, '0', 'activated'), navigated(load + 530), wv(load + 15_223, '1', 'new'), wv(load + 15_238, '1', 'installing'),
+			requested(load + 15_249), started(load + 15_249), wv(load + 15_253, '1', 'installed'), navigated(load + 15_301),
+			wv(load + 15_400, '0', 'redundant', 'stopped'), wv(load + 15_420, '1', 'activating'), wv(load + 15_900, '1', 'activated')];
+		const r4Lines = (lineAt: number): string[] => [registered(load + 617), consoleLine(load + 2_000, 'Starting application ...'), consoleLine(lineAt), registered(load + 17_198)];
+
+		test('fl1-u03-11 repeat4: the line 53 ms before the commit it caused, then the new document registered, is settled', () => {
+			const r = settledAt(r4Events, r4Lines(load + 15_248), load + 17_300);
+			expect(r.text).not.toMatch(/missing/);
+			expect(r.settled).toBe(true);
+		});
+
+		test('fl1-u03-12 NEG: the same cut after the commit and before the new registered line is not settled (a commit alone does not resolve a line)', () => {
+			const r = settledAt(r4Events, r4Lines(load + 15_248), load + 16_000);
+			expect(r.settled).toBe(false);
+			expect(r.text).toMatch(/\(i\)[^;]*missing/);
+			expect(r.text).toMatch(/\(ii\)[^;]*missing/);
+		});
+
+		test('fl1-u03-13 NEG: the degrade line comes before its own document\'s registered line, so one later registered line does not resolve it', () => {
+			const n = [wv(load + 60, '1', 'installing'), navigated(load + 50), wv(load + 150, '0', 'redundant'), wv(load + 200, '1', 'activated')];
+			const lines = [consoleLine(load + 110, 'Reloading page to degrade COEP.'), registered(load + 120)];
+			const before = settledAt(n, lines, load + 300);
+			expect(before.settled).toBe(false);
+			expect(before.text).toMatch(/\(ii\)[^;]*missing/);
+			const after = settledAt([...n, navigated(load + 400)], [...lines, registered(load + 500)], load + 600);
+			expect(after.text).not.toMatch(/missing/);
+			expect(after.settled).toBe(true);
+		});
+
+		test('fl1-u03-14 the delivery-lag inversion: the line stamped 20 ms after the commit it caused, then the new registered line, is settled', () => {
+			const r = settledAt(r4Events, r4Lines(load + 15_321), load + 17_300);
+			expect(r.text).not.toMatch(/missing/);
+			expect(r.settled).toBe(true);
+		});
+	});
 });
