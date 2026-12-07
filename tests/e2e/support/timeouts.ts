@@ -27,3 +27,6 @@ export const longSpecTimeoutMs = 25 * 60_000;
 // "Test timeout exceeded while setting up headlessService". A fresh service is ready in under 1.5 minutes on every runner;
 // 7 minutes also cover about ten of the supervisor's 30 s initial-cycle retries (CI-T-05).
 export const headlessUpTimeoutMs = 7 * 60_000;
+
+// How long PublishDialog waits for the popup page or the confirm dialog that its click opens (FLAKE-2, M2-S8 planner check n1).
+export const popupEventTimeoutMs = 30_000;

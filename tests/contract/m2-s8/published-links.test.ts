@@ -8,6 +8,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseAccessRequests } from '../support/accessRequests.ts';
 import { cacheDirectives, headerValue, request } from '../support/http.ts';
 import type { HttpResponse } from '../support/http.ts';
 import { containerLogs, createStack, repoRoot, teardownStack, waitFor, webImageInfo } from '../support/podman.ts';
@@ -157,6 +158,7 @@ describe('M2-S8 published-note links through the web proxy (M2-AC14, ADR-0002 ru
 		const rows: Record<string, unknown>[] = [];
 		const violations: string[] = [];
 		const statusProblems: string[] = [];
+		const sweepStart = Date.now();
 		for (const v of variants(pub.shareId, pub.noteId)) {
 			// S4 sensitivity edit (never committed) replaces `web` by `mutant` on the next line for the canonical variant.
 			const target = web;
@@ -176,14 +178,25 @@ describe('M2-S8 published-note links through the web proxy (M2-AC14, ADR-0002 ru
 			}
 		}
 		writeFileSync(join((stack as Stack).logsDir, 'c02-statuses.json'), `${JSON.stringify(rows, null, 2)}\n`);
-		// Node sent every path verbatim: the web container's access log holds the request URI of each variant as sent.
-		const logs = await waitFor('the access log to hold every variant', async () => {
-			const text = containerLogs(web.name);
-			return variants(pub.shareId, pub.noteId).every(v => text.includes(v.path.replace(/\?.*$/, ''))) ? text : undefined;
+		// Node sent every path verbatim: the web container's access log holds each variant's exact request line (method and raw URI,
+		// query included). Both listeners log, so the canonical GET path appears twice: the log must hold at least as many matching
+		// entries as there are variants with that (method, uri) pair.
+		const all = variants(pub.shareId, pub.noteId);
+		const key = (method: string, uri: string): string => `${method} ${uri}`;
+		const wanted = new Map<string, number>();
+		for (const v of all) wanted.set(key(v.method ?? 'GET', v.path), (wanted.get(key(v.method ?? 'GET', v.path)) ?? 0) + 1);
+		const missingIn = (text: string): string[] => {
+			const seen = new Map<string, number>();
+			for (const e of parseAccessRequests(text)) if (e.ts >= sweepStart - 1_000) seen.set(key(e.method, e.uri), (seen.get(key(e.method, e.uri)) ?? 0) + 1);
+			return all.filter(v => (seen.get(key(v.method ?? 'GET', v.path)) ?? 0) < (wanted.get(key(v.method ?? 'GET', v.path)) ?? 0)).map(v => v.name);
+		};
+		await waitFor('the access log to hold every variant', async () => {
+			const missing = missingIn(containerLogs(web.name));
+			if (missing.length > 0) throw new Error(`not in the access log: ${missing.join(', ')}`);
+			return true;
 		}, { timeoutMs: 30_000 });
-		const missing = variants(pub.shareId, pub.noteId).filter(v => !logs.includes(v.path.replace(/\?.*$/, ''))).map(v => v.path);
-		// every raw path reached the web container as sent (not normalised by Node)
-		expect({ notInAccessLog: missing }).toEqual({ notInAccessLog: [] });
+		// every raw request reached the web container as sent (not normalised by Node)
+		expect({ notInAccessLog: missingIn(containerLogs(web.name)) }).toEqual({ notInAccessLog: [] });
 		// the body never contains the marker or the title, and no 200 outside the API route
 		expect({ violations }).toEqual({ violations: [] });
 		// the status table (c02-statuses.json): the canonical rows are pinned, every other spelling is the redirect or 404
