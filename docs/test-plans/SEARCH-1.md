@@ -383,3 +383,51 @@ Readiness for G2: the harness is green and the hold is proven; the stale check, 
     - `overlap`, stale check 0 of 1, field control 1 of 1, heal 1 of 1 (run seen);
     - `against: null`, attempt 148 s (the first attempt of a run includes the stack's first quiet wait).
   - So far the defect has appeared in 2 of 2 attempts at 10.0 s. WO-6 gives the rate.
+
+### Part 3: AC37 campaign (WO-6) and record (WO-7), executor (Sonnet), 2026-12-08, Pi arm64
+Branch `feat/SEARCH-1-ac37-browser`. Each run follows the `## Campaign grid` exactly (env in `wo6/<run>-env.log`). Logs under `test-results/verify/search-1/wo6/`; every log ends with `# duration N s; exit N`. Stop rules applied in the order of WO-6 after each run.
+
+#### Run 1: HELD
+**HELD, 25 attempts (5 offsets x 5)**: log `wo6/held.log`, env `wo6/held-env.log`, data `wo6/held-attempts.json`.
+
+| Cell | k/n (defects/valid) | Wilson 95 % | invalid |
+|---|---|---|---|
+| 9.6 s | 1/5 | 3.6 to 62.4 % | 0 |
+| 9.8 s | 2/5 | 11.8 to 76.9 % | 0 |
+| 10 s | 4/5 | 37.6 to 96.4 % | 0 |
+| 10.2 s | 1/5 | 3.6 to 62.4 % | 0 |
+| 10.4 s | 0/5 | 0.0 to 43.4 % | 0 |
+| **all** | **8/25** | 17.2 to 51.6 % | 0 |
+
+| # | Cell | Verdict | Outcome | Reason | Stale (listed/expected) | Heal | Duration (s) |
+|---|---|---|---|---|---|---|---|
+| 1 | 9.6 s | no-overlap | indexed |  | 1/1 | n/a | 134 |
+| 2 | 9.8 s | no-overlap | indexed |  | 1/1 | n/a | 91 |
+| 3 | 10 s | overlap | defect |  | 0/1 | 1/1 | 99 |
+| 4 | 10.2 s | no-overlap | indexed |  | 1/1 | n/a | 119 |
+| 5 | 10.4 s | no-overlap | indexed |  | 1/1 | n/a | 92 |
+| 6 | 9.6 s | no-overlap | indexed |  | 1/1 | n/a | 90 |
+| 7 | 9.8 s | no-overlap | indexed |  | 1/1 | n/a | 92 |
+| 8 | 10 s | overlap | defect |  | 0/1 | 1/1 | 98 |
+| 9 | 10.2 s | no-overlap | indexed |  | 1/1 | n/a | 118 |
+| 10 | 10.4 s | no-overlap | indexed |  | 1/1 | n/a | 92 |
+| 11 | 9.6 s | no-overlap | indexed |  | 1/1 | n/a | 90 |
+| 12 | 9.8 s | no-overlap | indexed |  | 1/1 | n/a | 90 |
+| 13 | 10 s | no-overlap | indexed |  | 1/1 | n/a | 93 |
+| 14 | 10.2 s | no-overlap | indexed |  | 1/1 | n/a | 94 |
+| 15 | 10.4 s | no-overlap | indexed |  | 1/1 | n/a | 89 |
+| 16 | 9.6 s | overlap | defect |  | 0/1 | 1/1 | 100 |
+| 17 | 9.8 s | overlap | defect |  | 0/1 | 1/1 | 127 |
+| 18 | 10 s | overlap | defect |  | 0/1 | 1/1 | 128 |
+| 19 | 10.2 s | overlap | defect |  | 0/1 | 1/1 | 126 |
+| 20 | 10.4 s | no-overlap | indexed |  | 1/1 | n/a | 119 |
+| 21 | 9.6 s | no-overlap | indexed |  | 1/1 | n/a | 92 |
+| 22 | 9.8 s | overlap | defect |  | 0/1 | 1/1 | 101 |
+| 23 | 10 s | overlap | defect |  | 0/1 | 1/1 | 126 |
+| 24 | 10.2 s | no-overlap | indexed |  | 1/1 | n/a | 119 |
+| 25 | 10.4 s | no-overlap | indexed |  | 1/1 | n/a | 94 |
+
+- Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_HELD_OFFSETS=9.6,9.8,10.0,10.2,10.4 S1_37_HELD_REPS=5 S1_37_TEST_TIMEOUT_MIN=65 T=75m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-HELD`. **PASS**, 2940 s (test 46.6 min), exit 0.
+- Attempts 25 of 25, **0 invalid**, 8 defects, 0 would-be defects (no masked misses), every defect `overlap`, **0 `against`** events, no `heal-failed`. Defects: 9.6 s (1), 9.8 s (2), 10.0 s (4), 10.2 s (1), 10.4 s (0).
+- Stop rules: none hit. No SQLite failure (L20, L22, L25: none; `grep -ci sqlite wo6/held.log` is 0). `podman ps -a` shows only the exited `byparr` afterwards.
+- The first defect attempt is attempt 3 (10.0 s); its events (the AC35 timeline of the attempt, redacted by the fixture) are in `wo6/held-attempts.json` and the attached `attempts.json`.
