@@ -238,3 +238,50 @@ Readiness for G1: AC35 and AC36 are green; the defect mechanism reproduces in No
 4. WO-T: the tally tool on the downloaded artifacts prints `N timeline(s)`, one row per runner × verdict, and both D8 counts. P1 predicts that `overlap` attempts appear only where the headless cycle is near 8 to 10 s. **Any M2-AC6 failure with `no-overlap` is reported at once.**
 
 Until that run is recorded, M2-AC35 and M2-AC36 count as PASS on arm64 with x64 pending, under the definition of done. WO-4 needs no further gate from part 1.
+
+### Part 2: AC37 harness and calibration (WO-4, WO-5), executor (Sonnet), 2026-12-08, Pi arm64
+Branch `feat/SEARCH-1-ac37-browser`. Commits: `005ad5f` RED unit, `43c7f8c` RED spec, `c98f915` GREEN unit, `5774834` GREEN spec. Logs under `test-results/verify/search-1/wo4/` and `wo5/` (every log ends with `# duration N s; exit N`).
+
+**RED (WO-4)** (`wo4/red.log`, exit 1, 6 s): `searchAttempt.test.ts` and `holdRequest.test.ts` fail only with `Cannot find module` for `tests/e2e/support/searchAttempt.ts` and `holdRequest.ts`. `tsc` (`wo4/tsc.log`, exit 2): 4 `TS2307` for the same two modules in the spec and 5 follow-on `TS7006` implicit-`any` parameters (same accepted shape as G1). The spec was not run. Lint on the four files clean (`wo4/lint-red.log`). `createNotebook` in `pages/joplinWebApp.ts` gained an optional `onSave` callback (observation only; stamps the arming click just before Save).
+
+**GREEN unit (WO-5 step 1)**: S1-37-U01 and S1-37-U02, 19 tests PASS (`wo5/unit.log`, 7 s); `tsc` and eslint clean (`wo5/tsc.log`, `wo5/lint-unit.log`).
+
+**Plan correction found by the first CAL run (flow defect, not the hold).** `wo5/cal-run1-flow-defect.log` (1624 s, exit 1; `wo5/cal-1/`): all five held attempts ended `undetermined` / `invalid:not-in-web-list` with **no request ever reaching the hold**. D5 assumed the web app downloads a target already on the server about 1 s after the arming change. It does not: the sync that follows a change is **upload-only** (`registry.scheduleSync(..., { syncSteps: Synchronizer.partialSyncSteps })`, `upstream:packages/app-mobile/root.tsx:164`); the console shows `Starting scheduled sync` 1.7 s after the arm and a `PUT batch_items` with no delta and no `createLocal`. The target is downloaded only by the next full sync (the periodic one, about every 75 to 80 s, or a press of Synchronise, as M2-AC6 does). The spec now presses Synchronise at once after the arming change (`syncWebOnce` started without awaiting) and holds the target's content GET until the release; BULK is unchanged. This is a change of the forcing mechanism, not of the hold: D5's "held download" stands. The planner should amend D5's text.
+
+**S1-37-CAL** (`corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-CAL`, `NOTESTEAD_CHARACTERISATION_TESTS=1`): **PASS**, 1029 s (test 14.7 min), `wo5/cal.log`, data `wo5/cal-2/attempts.json` and `calibration.json`. No SQLite failure (L20, L22, L25: none).
+
+| # | Cell | Verdict | Outcome | λ (ms) | Δ release to decryption start (ms) | release to createLocal (ms) | Run length (ms) | Run Inserted | Decryption start in run (ms) | Per-attempt duration (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | held 8.0 s | no-overlap | indexed | 416 | 1289 | 100 | n/a | n/a | n/a | 119 |
+| 2 | held 8.5 s | overlap | indexed | 576 | 1605 | 99 | 1995 | 1 | -460 | 79 |
+| 3 | held 9.0 s | overlap | indexed | 409 | 1246 | 57 | 1433 | 1 | -156 | 80 |
+| 4 | held 9.5 s | no-overlap | indexed | 635 | 1327 | 127 | 290 | 0 | 205 | 91 |
+| 5 | held 10.0 s | **overlap** | **defect** | 420 | 1335 | 46 | 2074 | 0 | 934 | 101 |
+| 6 | bulk N=20 | overlap | indexed | 2142 | n/a | n/a | 6759 | 20 | 3066 | 140 |
+| 7 | bulk N=40 | overlap | indexed | 4116 | n/a | n/a | 20177 | 40 | 13571 | 129 |
+
+(For a held attempt, "run" is the run the verdict picked; attempts 1 has none because the target was decrypted before the next run.) Rows 6 and 7: λ is the web sync press to run start minus 10 s (the arming event of a bulk attempt is the first `createLocal`, so λ is not defined there; do not compare it with the held rows); per-note download 596 and 598 ms, per-note decryption 8 and 7 ms (decryption span divided by N); headless cycles 29.1 to 34.2 s; web sync cycles 8.3 to 11.6 s held, 15.7 s (N=20) and 29.4 s (N=40) bulk.
+
+Numbers G2 needs:
+- **λ** (arming click to run start minus 10 s): 0.41 to 0.64 s over the five held attempts (limit 2 s).
+- **Δ** (release to decryption start): 1246 to 1605 ms, **spread 359 ms** over the five (limit 1 s); mean 1360 ms. Release to `createLocal`: 46 to 127 ms. So the decryption starts about **offset + 1.4 s** after the arming click, and the run starts at about **10.4 to 10.6 s**. The offset where the decryption starts inside the run is therefore about 9.0 to 10.0 s after the arming click: attempts 2, 3 (offsets 8.5, 9.0) put the decryption **before** the run start (overlap by the `createLocal` or by intersection, but indexed, as control 1), attempt 5 (10.0 s) puts it 934 ms **inside** the run after the last read (defect), attempt 4 (9.5 s) starts it 205 ms into a 290 ms run with a later run indexing it.
+- **Time to the press-sync's first content request** (arrival at the hold): 2.6 to 4.7 s after the arming click (the earliest possible release offset is about 5 s).
+- **Run length**: 1.4 to 2.1 s (held, with 0 to 1 note), 6.8 s at N=20, 20.2 s at N=40 (the run's duration is dominated by the indexing of N notes on the Pi: 0.3 s per note).
+- **Minutes per attempt**: held 1.3 to 2.0 (mean 1.6); bulk 2.2 (N=20) and 2.2 (N=40); CAL total 14.7 min. No attempt near the 6 min limit (maximum 140 s).
+- **Hold proof**: PASS for all 5 held attempts: the held request is the **service worker's** GET (`sw held`; no `page` entry is routed), `continue()` came 4 to 12 ms after `release()`, every recorded response for the target's content arrived after the release, and `createLocal` was after the release in all five. The one-match rule held (one request per attempt).
+- **Overlap seen**: yes. Verdict `overlap` in attempts 2, 3, 5, 6 and 7. **One defect in five held attempts, at 10.0 s**: the stale check listed 0 of 1, field control passed, the note list showed the decrypted title, REST held the word; one notebook change, 25 s bound, the run it armed was seen, and the retype listed 1 of 1 (healed). No `heal-failed`, no `invalid`, no defect with `no-overlap`.
+
+**S-37a** (hold disabled, one held attempt at 9.0 s, edit marked `SEARCH1-SENS-37a`, committed state restored with `git checkout`): the attempt is `no-overlap` and `indexed`, as stated (`wo5/s37a.log`, 263 s test, exit 1 only because the CAL hold-proof control "CAL has held attempts" fails with no hold, which is the control working; `wo5/s37a-attempts.json`). The log ends with `grep -rn SEARCH1-SENS tests` printing nothing (grep exit 1) and a clean `git status`.
+
+Stop conditions of WO-5: none hit (the hold works; λ below 2 s; Δ spread below 1 s; no `heal-failed`; no defect with `no-overlap`; no attempt over 6 min).
+
+Deviations from the orders:
+1. The branch is `feat/SEARCH-1-ac37-browser`, not `feat/SEARCH-1-e2ee-search-index` (the dispatch named it).
+2. CAL was run **twice**: run 1 exposed the flow defect above (the hold was never reached, so it is not "the hold does not hold"); the spec was fixed (the run-1 attempts held no data about the hold) and run 2 is the calibration. Run 1 is kept as evidence (`wo5/cal-run1-flow-defect.log`, `wo5/cal-1/`).
+3. The heal runs only after a stale-check miss (an indexed attempt skips it); the attempt's `heal` is then `null`. The order's "D4's three steps" would cost about 35 s more per attempt.
+4. Quiescence and the pre-attempt idle share one rule (`quietReason` in the spec: no run open, no run started for 30 s, no arming change, download or decryption start in the last 15 s), because the console cannot tell "a run is due" apart from "decryption ended just after the run".
+5. Two extra outcomes in `classifyAttempt`: `invalid:not-quiescent` and `invalid:not-in-web-list`, and an `against` label; the order listed three invalid reasons.
+6. The hold is installed on the **target id the test chooses** (`POST /notes` with `id`; the Data API kept it, asserted), so the matcher names the path before the note exists.
+7. S-37a's sensitivity edit changed `PLANS.CAL` and `holdEnabled` (two lines, both marked), not a route removal inside `attempt`.
+
+Readiness for G2: the harness is green and the hold is proven; the stale check, the heal and the verdict work end to end (one browser defect already seen). Waiting for the planner's campaign grid and the architect's A1 answer (given in `docs/backlog/M2.md`, amended 2026-12-08) before WO-6.
