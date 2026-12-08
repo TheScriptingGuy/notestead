@@ -440,9 +440,7 @@ Branch `feat/SEARCH-1-ac37-browser`. Each run follows the `## Campaign grid` exa
 | after the arming run | 0/25 | 0.0 to 13.3 % | 0 |
 | **all** | **0/25** | 0.0 to 13.3 % | 0 |
 
-| # | Cell | Verdict | Outcome | Reason | Stale (listed/expected) | Heal | Duration (s) |
-
-All 25 attempts: verdict `no-overlap`, outcome `indexed` (per-attempt rows in `wo6/neg-attempts.json`; durations 92 to 132 s).
+All 25 attempts: verdict `no-overlap`, outcome `indexed` (per-attempt rows in `wo6/neg-attempts.json`; durations 91 to 132 s). *(Corrected by the planner: post-campaign check, item 1.)*
 - Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_NEG_ATTEMPTS=25 S1_37_TEST_TIMEOUT_MIN=74 T=84m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-NEG`. **PASS**, 2683 s (test 42.3 min), exit 0.
 - 25 of 25 attempts, 0 invalid, **0 defects (0/25, Wilson 0.0 to 13.3 %)**, 0 `against`, no `heal-failed`, no masked miss. The negative control holds. No SQLite failure (none in `wo6/neg.log`). Only the exited `byparr` container remains.
 
@@ -457,11 +455,11 @@ All 25 attempts: verdict `no-overlap`, outcome `indexed` (per-attempt rows in `w
 | N=28 | 0/5 | 0.0 to 43.4 % | 0 |
 | N=30 | 0/4 | 0.0 to 49.0 % | 1 |
 
-All 25 attempts have verdict `overlap` (the run read the burst; `runInserted` = N in the ten attempts I checked, run lengths 7.4 to 15.0 s, decryption start 3.0 to 9.8 s into the run). 24 `indexed`, 1 `invalid:not-in-web-list`; **0 defects, 0 `against`**; per-attempt rows in `wo6/bulk-attempts.json`.
+All 25 attempts have verdict `overlap` (the run read the burst; `runInserted` = N in all 25 attempts, run lengths 7.2 to 17.3 s, decryption start 3.0 to 11.9 s into the run, decryption end 3.7 to 5.4 s before the run's end). *(Corrected by the planner: post-campaign check, item 1.)* 24 `indexed`, 1 `invalid:not-in-web-list`; **0 defects, 0 `against`**; per-attempt rows in `wo6/bulk-attempts.json`.
 - Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_BULK_NS=20,23,25,28,30 S1_37_BULK_REPS=5 S1_37_TEST_TIMEOUT_MIN=90 T=100m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep "S1-37-BULK "`. Playwright **FAILED**, 3711 s (test 53.3 min), exit 1, **because of one L20 occurrence** (below), not an assertion on the campaign. All 25 attempts completed and `attempts.json` holds 25 rows.
 - **L20 occurrence 1 of this run (qualifying):** `sqlite3_step() rc= 10 SQLITE_IOERR`, `SELECT notes` (the folder's note list), db `main`, startup did not fail (`scan-l20.ts` on the copied evidence: `L20 occurrences (qualifying): 1; non-qualifying: 0`). Console time 12:37:41Z, inside attempt 10 (N=30, started 12:35:58Z, ended 12:38:30Z). Failed in the `webApp` teardown with WEB-SQLITE-1 (`support/fixtures.ts:402`). Per the L20 tie it is recorded and the run is not re-run. Evidence copied out: `wo6/bulk-evidence/` (`attachments/web-sqlite-json-*.json`, browser console, trace, `attempts.json`, supervisor and server logs, `error-context.md`).
 - **The one invalid attempt (10, N=30) is that SQLite failure's effect:** the note list query failed with SQLITE_IOERR, so the target was not in the web list (`listedInWeb: false`; REST held 30 of 30 with the word; field control passed). Its stale check listed 10 of 10 expected, so it is **not a masked miss** (no would-be defect, k and the bound unchanged).
-- Stop rules: none hit (invalid 1 of at most 4; no `against`; no masked miss; no timeout; second L20 occurrence did not happen; no leftover stack, only `byparr`).
+- Stop rules: none hit (invalid 1 of at most 4; no `against`; no masked miss; no timeout; no second L20 occurrence in the run, and the stop is at the third; no leftover stack, only `byparr`). *(Corrected by the planner: post-campaign check, item 1.)*
 
 #### Run 4: BULKCTL
 **BULKCTL, 25 attempts (N = 3)**: log `wo6/bulkctl.log`, env `wo6/bulkctl-env.log`, data `wo6/bulkctl-attempts.json`.
@@ -488,7 +486,7 @@ All 25 attempts: verdict `no-overlap`, outcome `indexed` (durations 85 to 129 s;
 - **BULK:** 24 of 24 valid attempts `overlap`/`indexed` (the run read the burst, `runInserted` = N): D8's "overlap, indexed in the same run", as the planner predicted. 0 of 24 is a valid result.
 - **Invalid attempts:** 1 in 100 (BULK attempt 10, N = 30, `invalid:not-in-web-list`, caused by the run's L20 SQLITE_IOERR on `SELECT notes`; stale check 10/10, not a masked miss; would-be defects: 0). Upper bound for BULK with it: (0 + 0)/(24 + 0) = 0.
 - **Stop rules:** none hit in any run. L20: 1 qualifying occurrence in the whole campaign (BULK), recorded, not re-run. L22 and L25: none.
-- **Durations (Playwright test time):** HELD 46.6 min, NEG 42.3, BULK 53.3, BULKCTL 42.2; all well below their caps (65, 74, 90, 90). Per attempt: HELD 89 to 134 s, NEG 92 to 132 s, BULK 115 to 155 s, BULKCTL 85 to 129 s.
+- **Durations (Playwright test time):** HELD 46.6 min, NEG 42.3, BULK 53.3, BULKCTL 42.2; all well below their caps (65, 74, 90, 90). Per attempt: HELD 89 to 134 s, NEG 91 to 132 s, BULK 112 to 155 s, BULKCTL 85 to 129 s. *(Corrected by the planner: post-campaign check, item 1.)*
 - The first defect attempt of HELD (attempt 3) and its AC35 timeline are in `wo6/held-attempts.json`; the BULK failure's full attachments (redacted by the fixture) are in `wo6/bulk-evidence/`.
 
 #### RU-16 (WO-7), at the head `988c4a6` (`wo7/`)
@@ -499,7 +497,147 @@ All 25 attempts: verdict `no-overlap`, outcome `indexed` (durations 85 to 129 s;
 | `corepack yarn test:acceptance` (run 1) | 328 of 329 passed, 2 failures: CI-T-03 and M1-AC1 NEG | 883 s, exit 1 | `wo7/acceptance.log` |
 | `corepack yarn test:acceptance` (run 2, clean tree) | 328 of 329 passed, 1 failure: CI-T-03 | 870 s, exit 1 | `wo7/acceptance-2.log` |
 
+### Post-campaign planner check, QA specialist (Opus), 2026-12-08, Pi arm64
+**Verdict: the executor's record of part 3 is accurate in every rate, interval, classification and stop rule.** Four descriptive ranges were wrong or incomplete, and one table was left empty. They are corrected in place above, each marked. The two deviations are accepted. CI-T-03 is fixed with a ruling, and RU-16 is green. The planner's logs are in `test-results/verify/search-1/planner/`.
+
+1. **Recomputed from the raw attempt files** (`wo6/<run>-attempts.json`, with a scratch script that is not committed). Each file has 25 rows, numbered 1 to 25. The HELD file is byte-identical to the run's own `attempts.json` (`prev-output/1796729282/…`, `cmp`).
+   - **k/n and the Wilson 95 % intervals match the record** for every cell and variant. HELD: 8/25 (17.2 to 51.6 %); per cell 1/5, 2/5, 4/5, 1/5, 0/5. NEG: 0/25 (0 to 13.3 %). BULK: 0/24 (0 to 13.8 %), and N = 30 is 0/4 (0 to 49.0 %). BULKCTL: 0/25 (0 to 13.3 %).
+   - Verdict × outcome: HELD has 8 `overlap`/`defect` and 17 `no-overlap`/`indexed`. NEG has 25 `no-overlap`/`indexed`. BULK has 24 `overlap`/`indexed` and 1 `overlap`/`invalid:not-in-web-list`. BULKCTL has 25 `no-overlap`/`indexed`.
+   - `against` is `null` in all 100 rows. All 8 heals are `{ listed: 1, runSeen: true }`. No masked miss: the only invalid row has stale 10/10.
+   - **Corrected:**
+     - BULK `runInserted` = N holds in **all 25** attempts, not only "the ten I checked".
+     - BULK run lengths are 7.2 to 17.3 s, not 7.4 to 15.0 s.
+     - BULK decryption starts 3.0 to 11.9 s into the run, not 3.0 to 9.8 s. The record now adds that the decryption ended 3.7 to 5.4 s before the run's end, which the finding uses.
+     - Per-attempt durations are NEG 91 to 132 s and BULK 112 to 155 s.
+     - NEG's empty attempts-table header is removed (its rows are in the JSON, as the text says).
+     - "Second L20 occurrence did not happen" now reads as the rule: the stop is at the **third** occurrence (strategy, WEB-SQLITE-1; work orders, Rules).
+2. **BULK attempt 10, `invalid:not-in-web-list`: correctly classified.**
+   - REST held 30 of 30 with the word, and the field control passed. `quiescent` is true and `earlySync` is false. Only `listedInWeb` is false: the note-list precondition of M2-AC37, measured apart from the search (G2 ruling 5).
+   - The L20 failure is `rc 10`, `SELECT notes`, on the folder's note-list query (`web-sqlite.json`). It explains a missing list row, and the console time 12:37:41Z falls inside the attempt (12:35:58Z to 12:38:29Z).
+   - The stale check listed 10/10 and the first two 2/2. So it is not a masked miss, and the upper bound equals k/n. It is reported, never replaced and never re-run (D7 as amended). Invalid attempts are 1 of at most 4.
+3. **The L20 occurrence is recorded as the flake rules require.** `wo6/bulk-evidence/attachments/web-sqlite-json-*.json` gives `rc 10`, `SELECT notes`, `db: main`, `startupFailed: false`, `qualifies: true`: the database and the startup flag that the L20 tie asks for (strategy, "Browser SQLite failures fail the test"). The run was not re-run, and the failure stays visible: Playwright exit 1 from the `webApp` teardown, WEB-SQLITE-1.
+   - **SEARCH-1 L20 count: 1.** BULK attempt 10, arm64 Pi, one browser with the stack up. CAL, the G2 smoke, HELD, NEG and BULKCTL had none.
+   - For the architect's L20 rate data: about 100 campaign attempts in 4 long-lived browser contexts (one per run), with one occurrence.
+4. **Deviation 1 (`test:acceptance` run twice): accepted.**
+   - M1-AC1 NEG asserts a clean tree after its lint fixtures. The executor edited `docs/testing/strategy.md` during run 1, so run 1's M1-AC1 NEG failure was the executor's own doing, not a product or test fault.
+   - Run 2 is not a re-run to green: CI-T-03 still failed in it and was reported.
+   - The rule that applies from now on: no tracked file is edited while an acceptance run is in progress. The planner's own run below kept to it.
+5. **Deviation 2 (no separate trace for HELD's first defect): accepted. The order could not be carried out as written, and that is the planner's error.**
+   - The `webApp` fixture keeps the trace and the browser console only for a failed test (`playwright.config.ts` has `trace: 'off'`, and the fixture records and attaches on failure). HELD passed, so neither exists. Keeping them would have needed a harness change during the campaign.
+   - What exists is the AC35 marker timeline of every attempt, in `wo6/held-attempts.json`. The raw console of the campaign's defect attempts is therefore not kept, and their marker reduction cannot be re-read line by line.
+   - That reduction was checked line by line against full consoles three times: in CAL attempt 5, in the G2 smoke, and in BULK's failed run (`wo6/bulk-evidence/`, full console). No re-run.
+6. **x64 evidence of the increment, from the first `main` run after its merge** (CI run 48027924330 at `85e7c6c`; evidence in `~/joplin-web-app-work/ci-evidence/48027924330/`, read in place).
+   - **M2-AC36:** `test-results-ci-ubuntu-24.04/search-1/ac36-results.json` and the `-arm` copy are identical, with the four rows of the Pi (defect F/T, control1 T/T, control2 F/T, plain F/T). So the lib and its `sqlite3` binding load and reproduce on x64.
+   - **M2-AC35:** each e2e runner kept M2-AC6's `search-index-timeline.json` (no retry folder). The tally tool (`planner/tally-48027924330.log`) gives `ubuntu-26.04 | no-overlap | 1 pass`, with headless cycle 9.9 s and gap 13.0 s, and `ubuntu-26.04-arm | no-overlap | 1 pass`, with headless cycle 5.2 s and gap 7.7 s. Both D8 counts are 0.
+   - This is the first entry of WO-T. The tally continues over later `main` runs while SEARCH-1 is open.
+   - The ci job's own verdict is not in the local evidence; the orchestrator's STATUS records the run.
+7. **Tests not touched by the executor in WO-6 and WO-7.** `git log fab7a5c..99259ae -- tests/ playwright.config.ts` is empty. Its six commits touch only `docs/test-plans/SEARCH-1.md` and `docs/testing/strategy.md`. No `SEARCH1-SENS` marker is left in `tests/`.
+
+#### CI-T-03 ruling (planner, 2026-12-08)
+**The failure is real, and it is a harness gap, not a product defect.**
+- CI-T-03 (`tests/acceptance/ci-m2-s2/timeouts.test.mts`) bounds every timeout a spec sets by `longSpecTimeoutMs` (25 min), so that a test and its CI retry fit CI's global timeout (CI-T-04).
+- The AC37 spec sets an env-driven timeout of 65 to 90 min, by design (Campaign grid). CI-T-03 could not evaluate it. It also cut the expression at its first `)`, so the error message showed a truncated text.
+- The spec never runs on CI: it is `@characterisation`, the config's `grepInvert` excludes that tag, and no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS` (A5). The acceptance suite, however, runs on every CI run, so the merge would have turned `main` red.
+
+**Ruling: an explicit, exact exemption, only for a spec that CI cannot run. CI-T-03's bound is not weakened for any CI-run spec.**
+- The list `timeoutExemptions` in `tests/acceptance/support/characterisationTimeouts.mts` holds exact (file, expression, reason) entries. It has one entry: the AC37 spec's `numbers('S1_37_TEST_TIMEOUT_MIN', [cells.length * 4 + 10])[0] * 60_000`.
+- CI-T-03 skips the bound only for a listed pair whose four conditions all hold:
+  - **E1:** the expression is in the file exactly as listed. An edited timeout, or any other timeout in that file, is checked as before.
+  - **E2:** every test declared in the file is tagged `@characterisation`, and the file declares at least one test.
+  - **E3:** `playwright.config.ts` excludes `@characterisation` by default, both locally and with `CI` set. The suite loads the config with `NOTESTEAD_CHARACTERISATION_TESTS` unset, whatever the shell has.
+  - **E4:** nothing under `.github/`, and no `package.json` script, mentions `NOTESTEAD_CHARACTERISATION_TESTS`, `--grep-invert` or `grepInvert`.
+- If any condition fails, the timeout is evaluated and bounded as usual, so CI-T-03 fails. **CI-T-03a** reports the failed condition by name, and also fails if an exemption is unused.
+- The day a workflow runs characterisation tests (A5), E4 fails. The spec then needs a CI budget, not an exemption.
+- CI-T-03 now reads each `.setTimeout(` argument up to its matching parenthesis. Every other spec's timeouts are unchanged and still bounded (CI-T-03 passes on them).
+
+**Test first, and its controls:**
+- `009fbe5` added the rule and **CI-T-03b**, the negative controls, while CI-T-03 was still red (`planner/cit03-step1.log`, exit 1, CI-T-03 the only failure). CI-T-03b feeds synthetic inputs and requires a named problem for each of these:
+  - a spec that is gone;
+  - an edited expression;
+  - an untagged test, a test with another tag, or a `test.only` without the tag;
+  - a file with no test;
+  - a config that runs the tag locally, or has no exclusion with `CI` set;
+  - a workflow that sets the variable, or replaces the exclusion with `--grep-invert`;
+  - a `package.json` script that sets the variable.
+
+  It also requires that the same expression in another spec, or another expression in the exempt spec, is not exempt.
+- Sensitivity of CI-T-03b: with `exemptionProblems` forced to return `[]` (marker `SEARCH1-SENS-cit03b`), CI-T-03b fails (`planner/cit03b-sens.log`). Reverted, and the grep is empty.
+- `f1d9e3c` wired the exemption into CI-T-03 and added CI-T-03a: 7/7 pass (`planner/cit03-step2.log`).
+- Sensitivities on the real spec (temporary, never committed; `planner/cit03-sens-{a,b,c}.log`, revert proof in `planner/cit03-sens-revert.log`):
+  - **a:** the `@characterisation` tag removed from S1-37-BULKCTL. CI-T-03 and CI-T-03a fail, with `E2 … 1 of 5 tests are not tagged @characterisation`.
+  - **b:** the expression edited (`+ 11`). CI-T-03 and CI-T-03a fail, with `E1 … no longer sets …`.
+  - **c:** the suite run with `NOTESTEAD_CHARACTERISATION_TESTS=1` in the shell. It passes, because the check reads the default config.
+- `playwright.config.ts`: the header comment no longer says that `@characterisation` tests run "nightly in CI". No workflow ever ran them (A5), and E4 now enforces that while an exemption exists. Comment only; no setting changed.
+
+#### RU-16 (planner), at `f1d9e3c`, clean tree
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn test:acceptance` | **331 of 331 passed** (329 + CI-T-03a, CI-T-03b) | 879 s, exit 0 | `planner/acceptance.log` |
+| `corepack yarn lint` (eslint, `tsc` for the root, the acceptance suite and `.github/scripts`) | clean | 101 s, exit 0 | `planner/lint.log` |
+| `corepack yarn check:workflows` | OK, 3 workflows, 2 actions | 4 s, exit 0 | `planner/check-workflows.log` |
+| `corepack yarn jest tests/unit/harness tests/integration/harness tests/integration/search-1` | 62 suites, 613 tests passed | 39 s, exit 0 | `planner/jest.log` |
+
+The planner made no E2E run, and the AC37 campaign was not run again.
+
 ## Findings (executor)
 1. **CI-T-03 fails, and has since the AC37 spec was added (`43c7f8c`).** `tests/acceptance/ci-m2-s2/timeouts.test.mts:114` reads every `.setTimeout(...)` in `tests/e2e/**` and can only evaluate numbers, `longSpecTimeoutMs`, and sums and products of them. The spec's `test.setTimeout(cells.length * 4 * 60_000 + 10 * 60_000)` (and, since `51b0602`, `numbers('S1_37_TEST_TIMEOUT_MIN', [...]) * 60_000`) cannot be evaluated (`cannot evaluate the timeout expression`). Even if it could, the test also requires every timeout at or below `longSpecTimeoutMs` (25 min), and the campaign needs 65 to 90 min. **Not fixed by me:** it needs a planner decision (an allow-list for `@characterisation @search-1` specs in the acceptance test, or a different timeout mechanism); the AC37 spec never runs in CI (D9: opt-in on the Pi), but the acceptance suite does, so `main` would be red on it. The harness-module rule of WO-6/G2 asked for these acceptance suites to pass; I did not run them before WO-6 because the order did not ask for it, which is why it shows only now.
 2. **M1-AC1 NEG failed in the first RU-16 acceptance run because of my own working tree:** I edited `docs/testing/strategy.md` while the run was in progress, and the test asserts a clean tree after its lint fixtures. The second run, started with a clean tree after the commit, passes it. Both logs are kept.
 3. **L20 in BULK (qualifying, `SELECT notes`, SQLITE_IOERR)** made the run's Playwright exit code 1 after all 25 attempts had finished, and invalidated attempt 10. See run 3.
+
+## Finding (M2-AC37, QA planner, 2026-12-08; input for the architect's M2-AC38)
+Written by the QA planner (Opus) from the evidence of Results parts 2 and 3 and the post-campaign check. It covers AC37. It is not ADR or architecture text; L26, U27 and the M2-AC6 handling are the architect's (M2-AC38).
+
+**In one line:** in the real upstream web bundle (`v3.7.21`), a note that is downloaded and decrypted while a search-index run is in progress stays out of search until the next note or folder change, exactly as `SearchEngine.scheduleSyncTables` (`upstream:packages/lib/services/search/SearchEngine.ts:180-190`) predicts; one later change heals it. **The hypothesis is confirmed for the browser, for the single-note path.** The bulk path did not reproduce on the Pi, for a reason the hypothesis itself explains.
+
+**What ran.** The pinned web bundle (`web-bundle-v3.7.21` from CI run 44916780204) in Playwright's Chromium (1.61.1, r1228), the throwaway `joplin/server:3.7.2`, the headless CLI 3.7.1, an `e2eeAccount` (E2EE on), on the Pi (arm64), one worker. Only one thing was shaped: in HELD and NEG, the service worker's GET of the target's content was held until a chosen time after the arming click and then let through unchanged (D5; the hold is proven in CAL). Nothing in the app, the proxy, the server or the data was changed.
+
+**Rates** (k = defects, n = valid attempts, Wilson 95 %):
+
+| Variant | What it forces | k/n | Wilson 95 % | Verdicts |
+|---|---|---|---|---|
+| HELD | the target's download and decryption near the start of the run that the arming click scheduled | **8/25** (32 %) | 17.2 to 51.6 % | 8 `overlap` (all defects), 17 `no-overlap` (all indexed) |
+| NEG | the same, released 2 s after that run ended | 0/25 | 0 to 13.3 % | 25 `no-overlap`, indexed |
+| BULK | N = 20 to 30 encrypted notes in one web sync | 0/24 (1 invalid, L20) | 0 to 13.8 % | 25 `overlap`, 24 indexed in the same run |
+| BULKCTL | N = 3 | 0/25 | 0 to 13.3 % | 25 `no-overlap`, indexed |
+
+HELD per release offset: 9.6 s 1/5, 9.8 s 2/5, 10.0 s 4/5, 10.2 s 1/5, 10.4 s 0/5. Before the campaign, CAL attempt 5 and the G2 smoke also showed the defect at 10.0 s (not counted in any rate). In all, the browser showed the defect 10 times, each `overlap`, each healed.
+
+**The defect pattern in HELD: it is decided by where the decryption ends, not by the offset.** Read from `wo6/held-attempts.json`, times relative to the arming click. The run that the arming click scheduled started 10.33 to 10.75 s after the click and inserted nothing (`Inserted: 0`) in all 25 attempts. The target's encrypted download (`createLocal`) fell between 0.86 s before and 0.13 s after that run's start.
+
+| Target's decryption, against the arming run | Attempts | Defects | Wilson 95 % | What followed |
+|---|---|---|---|---|
+| began and **ended inside** the run (ended 0.59 to 1.28 s before the run ended) | 8 | **8** | 67.6 to 100 % | **no further run** before the stale check, about 33 s later |
+| began inside, ended 0.20 to 0.30 s after the run ended | 4 | 0 | 0 to 49.0 % | a second run 9.4 to 9.8 s after the decryption's end, `Inserted: 1` |
+| began after the run had ended (0.12 to 1.26 s after) | 13 | 0 | 0 to 22.8 % | a second run 7.7 to 9.7 s after the decryption's end, `Inserted: 1` |
+
+- The arming runs of the 8 defects lasted 1.39 to 2.49 s; those of the 17 indexed attempts lasted 0.18 to 1.39 s. The run's length varies on the Pi for a reason the console does not show (it inserted nothing; it started around the end of the press's sync, which ended 0.89 to 1.14 s before each decryption began). So the release offset only shifts the odds. That is why the per-offset rates do not rise or fall steadily (10.0 s 4/5, 10.2 s 1/5).
+- **The decrypted note's dispatch did reach the middleware in all 25 attempts.** A scheduled sync (`Starting scheduled sync`) started 0.22 to 0.93 s after the decryption's end marker in every attempt. On the web app at `v3.7.21`, that sync comes from the same `NOTE_UPDATE_ONE` branch that calls `SearchEngine.instance().scheduleSyncTables()` on the next line (`upstream:packages/app-mobile/root.tsx:163-166`, `syncAsYouTypeInterval` = 1 s, debounced; the press's own sync had ended before the decryption began). This is a reading of upstream combined with the console, not a direct trace of the call. In the 17 indexed attempts a search-index run followed about 10 s later; in the 8 defects none did. This is the dropped trigger: the call arrived while `scheduleSyncTablesIID_` still held the running run's handle.
+- `Inserted: 0` in the 8 defect runs shows that the decrypted note's change row was not read by that run, so it landed after the run's last read of `item_changes`: condition (2) of the hypothesis, seen from outside.
+- This matches AC36 one to one: the defects are I01 (the save after the last read, before the run returns), and the 17 indexed attempts are control 2, I03 (the save after the run returned, a new timer, found about 10 s later). No HELD attempt fell into control 1 (a save read by the same run); CAL attempts 2 and 3 did.
+
+**The heal, and the rival explanation.** In all 8 defects, after quiescence (no run open or started for 30 s, nothing armed for 15 s): the field control listed the indexed seed note (the field runs queries); REST held the target with its word; the web note list showed it decrypted; and the retyped word listed 0 of 1, about 33 s after the decryption. One new notebook, the run it armed (seen within the 25 s bound), and one retype then listed the note (8 of 8 healed, `runSeen: true`). So the field was ready and the index was stale. RU-26 (a query typed before the field was ready) does not explain these misses.
+
+**BULK: every attempt `overlap`, every note indexed. Why that is not a contradiction.**
+- The first `createLocal` of the burst armed the run. The run started while the burst was still downloading (0.6 s per note), and it lasted 7.2 to 17.3 s, because it indexed all N notes (`Inserted` = N in all 25).
+- The decryption worker runs once after the sync ends and decrypts the whole burst in a fraction of a second (7 to 8 ms per note in CAL). It started 3.0 to 11.9 s into the run and **ended 3.7 to 5.4 s before the run ended**.
+- The run reads `item_changes` in batches until a read is empty (`SearchEngine.ts:226-239`). Every decrypted note's change row therefore landed while the run was still reading, and the run indexed it: AC36's control 1, I02. The window that loses the trigger (after the last read, before the handle is cleared) is at the very end of the run, and on the Pi the burst's decryption never reached it.
+- So BULK is D8's "overlap, indexed in the same run", as predicted at G2. It shows that the AC35 verdict `overlap` is necessary for the defect but not sufficient (A2, D8). It does **not** show that bulk syncs are safe. A note whose decrypted save lands at the end of a run can still miss, for example a later, smaller sync or a slower decryption. The campaign did not force that.
+
+**What the campaign proves.**
+1. The defect exists in the real upstream web bundle at the pin, with E2EE, on a real server and browser. A synced, decrypted note that the database and the note list hold can stay missing from search, with a working search field, for at least 30 s of quiet (about 33 s measured; 180 s in the three CI failures of M2-AC6) and until the next note or folder change.
+2. The observed condition matches the reading of `SearchEngine.ts:180-190`. The defect occurred exactly when the decrypted save landed inside a run, after its last read (8 of 8), and never when it landed after the run (0 of 17). The trigger that the save's dispatch should have scheduled never produced a run.
+3. One unrelated change heals it (8 of 8), so nothing is lost but the trigger, as AC36 showed in Node.
+4. The negative controls hold: releasing after the run (NEG) and a small burst decrypted long before the run (BULKCTL) gave 0 defects in 50 valid attempts (Wilson 0 to 7.3 %). No defect was `no-overlap` or `undetermined`, there was no masked miss and no `heal-failed`, so no D7 "against" event occurred.
+
+**What it does not prove.**
+1. **How often users meet it.** 32 % is the rate under forced timing (a held response placed near the run's start), not a field rate. Without the hold, the overlap needs a download to coincide with a run that a change about 10 s earlier armed. The natural rate is unknown; AC35's CI tally (WO-T) is the only measure of it. So far that tally is three M2-AC6 failures and one `main` run with two `no-overlap` passes (post-campaign check, item 6).
+2. **That every M2-AC6 failure is this defect.** The three CI consoles (P1) fit it, and the timeline now records each attempt. Only a CI failure with `no-overlap` would refute it.
+3. **x64 in the browser.** The campaign ran on arm64 only (A5: AC37 is not run on CI). The x64 CI failure 46481747200 fits by its console only, and AC36 passes on the x64 CI runner (`ac36-results.json`).
+4. **The non-E2EE path in the browser.** Only Node shows it (S1-36-I04). The browser campaign used an E2EE account throughout.
+5. **The bulk path.** It is not reproduced, and it is not shown to be safe (above).
+6. **Other apps** (desktop, mobile, CLI GUI) and **our headless service**: reading only (M2-AC38 states this).
+7. **Root cause of the long arming runs** (1.4 to 2.5 s with nothing to insert) on the Pi. Their length sets the odds, but the campaign did not measure what the run waited on.
+
+**For M2-AC38 (the architect):** the evidence supports "confirmed and user-facing" for a note that arrives by sync while a search-index run is in progress. The user-visible effect: the note is missing from search until any note or notebook is created, edited or deleted, or the app is reopened. Rates: HELD 8/25 under forcing (17.2 to 51.6 %); NEG and BULKCTL 0/50 (0 to 7.3 %); BULK 0/24 (0 to 13.8 %), all indexed in the same run. The AC35 tally is the open input for the field rate.
+
+**Planner sign-off.** M2-AC37 **PASS on arm64** under D7: reproduced in the browser, consistent with the hypothesis, negative controls at 0. As a characterisation that never gates, it has no x64 row (A5, D9). M2-AC35 and M2-AC36 stay **PASS on arm64**. Their x64 evidence comes from the first `main` run after the increment merge (post-campaign check, item 6): M2-AC36's rows on both ci runners, and M2-AC35's timeline on both e2e runners. **The planner signs off M2-AC35 to M2-AC37 for lead review**, with the RU-16 result below (acceptance green after the CI-T-03 ruling). M2-AC38 is the architect's next step, then the user's decision.
