@@ -10,6 +10,10 @@ import { findRepoRoot, readVersionPin } from '../../support/repoRoot.ts';
 import { drive, libVersion, turns, withProfile, type Profile } from './upstreamLib.ts';
 
 const NOW = new Date('2026-12-08T00:00:00Z');
+// G1 (2026-12-08): the first beforeEach loads the lib and opens a profile (3.2 s measured on the idle Pi; S1-36-I01 took 5.07 s
+// with hook and body under the full `corepack yarn test`, at Jest's 5 s default). One explicit limit for every hook and test of this
+// file, sized with margin over that and over `drive`'s cap (200 000 iterations, about 8 s on the idle Pi), so load cannot time it out.
+jest.setTimeout(60_000);
 const RESULTS = join(findRepoRoot(), 'test-results', 'search-1', 'ac36-results.json');
 
 interface Row { variant: string; foundBeforeHeal: boolean; foundAfterHeal: boolean }
