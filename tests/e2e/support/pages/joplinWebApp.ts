@@ -155,12 +155,15 @@ export class JoplinWebApp {
 	}
 
 	// The side menu's "New Notebook" opens upstream's notebook screen (the same one that edits a notebook).
-	public async createNotebook(title: string): Promise<void> {
+	// SEARCH-1 (M2-AC37): the optional `onSave` callback only observes the moment just before the Save click, which is the arming change of the
+	// search index (the dispatch that follows schedules its run 10 s later); nothing else about the flow changes.
+	public async createNotebook(title: string, opts: { onSave?: () => void } = {}): Promise<void> {
 		await this.openSidebar();
 		await this.page.getByRole('button', { name: 'New Notebook', exact: true }).click();
 		const screen = new FolderScreen(this.page);
 		await screen.heading().waitFor();
 		await typeLikeUser(screen.titleField(), title);
+		opts.onSave?.();
 		await screen.save();
 		await this.notesHeading(title).waitFor();
 	}
