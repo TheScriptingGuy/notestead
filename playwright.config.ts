@@ -7,7 +7,8 @@
 //   docs/testing/strategy.md §6).
 // - @network tests (internet access) run only with NOTESTEAD_NETWORK_TESTS=1: nightly and on pin bumps in CI (docs/test-plans/M2-S4.md D8).
 // - @characterisation tests (H-SWU-01) run only with NOTESTEAD_CHARACTERISATION_TESTS=1: locally in a QA verify of a story that touches the worker,
-//   the bundle or deploy/web, and nightly in CI (docs/test-plans/M2-S5.md RU-25).
+//   the bundle or deploy/web (docs/test-plans/M2-S5.md RU-25). RU-25's nightly CI run was never wired: no workflow sets the variable
+//   (docs/test-plans/SEARCH-1.md Asks A5), and while a CI-T-03 timeout exemption exists, CI-T-03a fails if one does.
 // - Reports: the redacting reporter first (it redacts every attachment, the trace included, before anything copies
 //   it), then the not-run reporter, then list (console), HTML (playwright-report/) and JUnit (test-results/e2e/junit.xml) for CI.
 // - Not run counts as failed (M2-S1 r1 C3, docs/test-plans/M2-S5.md D9): when a `chromium` test fails, Playwright leaves the dependent
