@@ -8,8 +8,9 @@
 //   1. wait for the web app's search index to be quiet (no run started for 30 s, none open, nothing due);
 //   2. HELD, NEG, CAL: hold the target's content GET (holdRequest, D5), create the target through the headless Data API, one headless sync (the server
 //      holds it encrypted); BULK, BULKCTL: no hold, the headless creates N notes in a fresh notebook and syncs;
-//   3. the arming change in the web UI (a new notebook; its dispatch arms the index run 10 s later, and the web's own sync starts 1 s later), then the
-//      release of the held download at a chosen offset (HELD), or after the arming run has ended (NEG); BULK: one web sync press;
+//   3. the arming change in the web UI (a new notebook; its dispatch arms the index run 10 s later) and at once a press of Synchronise (the sync that
+//      follows a change is upload-only, so the press is what downloads the target), then the release of the held download at a chosen offset (HELD),
+//      or after the arming run has ended (NEG); BULK: one web sync press, no arming change;
 //   4. quiescence, the target decrypted in REST and listed in the web note list;
 //   5. the retype protocol of D4 in one search field: a field control, the stale check (clear and retype the attempt's word), and, only after a miss,
 //      one unrelated web change, the run it arms, and one retype (the heal).
@@ -139,6 +140,7 @@ interface Row {
 	lambdaMs: number | null;
 	deltaMs: number | null;
 	syncToCreateLocalMs: number | null;
+	releaseToCreateLocalMs: number | null;
 	runLengthMs: number | null;
 	runInserted: number | null;
 	decryptStartInRunMs: number | null;
@@ -239,6 +241,10 @@ const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 		if (!bulk) {
 			await app.createNotebook(`SEARCH-1 arm ${tag}`, { onSave: () => { armedAt = Date.now(); } });
 			events.push({ t: armedAt, kind: 'arm' });
+			// The web app's own sync after a change is upload-only (upstream registry.scheduleSync with partialSyncSteps, root.tsx:164), so the target is
+			// downloaded by the next full sync: the press of Synchronise, started at once. With the hold in place its content GET waits for the release.
+			const syncP = syncWebOnce(app, network);
+			syncP.catch(() => undefined);
 			if (hold) {
 				if (cell.variant === 'held') {
 					const releaseAt = armedAt + (cell.offsetMs ?? 0);
@@ -256,6 +262,7 @@ const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 				await hold.release();
 				events.push({ t: hold.releasedAt() ?? Date.now(), kind: 'release' });
 			}
+			webCycleMs = (await syncP).durationMs;
 		} else {
 			armedAt = Date.now();
 			events.push({ t: armedAt, kind: 'arm' });
@@ -392,6 +399,7 @@ const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 			durationMs: Date.now() - started,
 			lambdaMs: firstRunAfterArm ? firstRunAfterArm.start - RUN_DELAY_MS - armedAt : null,
 			deltaMs: timeline.decryption && firstRelease !== null ? timeline.decryption.start - firstRelease : null,
+			releaseToCreateLocalMs: firstRelease !== null && timeline.targetCreateLocal !== null ? timeline.targetCreateLocal - firstRelease : null,
 			syncToCreateLocalMs: syncStart !== null && timeline.targetCreateLocal !== null ? timeline.targetCreateLocal - syncStart : null,
 			runLengthMs: timeline.run && timeline.run.end !== null ? timeline.run.end - timeline.run.start : null,
 			runInserted: timeline.run ? timeline.run.inserted : null,
@@ -460,6 +468,7 @@ const campaign = (id: keyof typeof PLANS, opts: { calibration?: boolean } = {}) 
 				lambdaMs: of('held').map(r => r.lambdaMs),
 				deltaMs: of('held').map(r => ({ offsetMs: r.hold?.offsetFromArmMs ?? null, deltaMs: r.deltaMs })),
 				syncToCreateLocalMs: of('held').map(r => r.syncToCreateLocalMs),
+				releaseToCreateLocalMs: of('held').map(r => r.releaseToCreateLocalMs),
 				runLengthMs: rows.map(r => r.runLengthMs),
 				bulk: of('bulk').map(r => ({ n: r.n, perNoteDownloadMs: r.perNoteDownloadMs, perNoteDecryptMs: r.perNoteDecryptMs, durationMs: r.durationMs, verdict: r.verdict, outcome: r.outcome })),
 				hold: of('held').map(r => r.hold),
