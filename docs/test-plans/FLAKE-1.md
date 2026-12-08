@@ -664,7 +664,7 @@ L20: none. L22 (early R path, handled): 1 (R2 repeat1). L25: none (M2-AC15 was n
 | FL1-U06 (`spawnSync` SIGKILL) | PASS (sk-01, sk-02; S-f5) |
 | FL1-U07, FL1-U07′ (`updateCheck`, `navigate`) | PASS (al-05, al-06) |
 | FL1-U08 (`watchSelfReload`) | PASS (wo-01 to wo-07; S-f6) |
-| FL1-U09 (`newDocumentStart`, C-stall) | PASS by unit (fl1-u09-1 to -5, wo-08 to wo-12; S-f8). **Not exercised end to end** |
+| FL1-U09 (`newDocumentStart`, C-stall) | PASS by unit (fl1-u09-1 to -5, wo-08 to wo-14; S-f8, S-f9). **Not exercised end to end.** Redo 1 (below): wo-13 and wo-14 pin the fresh stall clock after the user reload |
 | FL1-E01′, FL1-E01″ (M2-AC16-03 on the Pi) | PASS: R1 and R2 5 of 5 on the new step; S-f2 failed at it as stated. Late branch and C-stall handling not exercised (no `late-L22` or `C-stall` on the Pi) |
 | M2-AC16-01 | PASS (R1) |
 | RU-16 | PASS |
@@ -790,3 +790,11 @@ FLAKE-1 reopens if M2-AC16-03 fails at attempt 1, on either runner, in any of th
 **Also:**
 - Any harness hang (a run that reaches its job timeout with no output) is a HARD STOP under R4. R4's observation stays open: the kill signal hardens the suspected path but does not prove the cause.
 - The `stallMs` revisit trigger above reopens FLAKE-1 too.
+
+## Redo 1 record (QA executor, 2026-12-08): the stall clock after the user reload, wo-13 and wo-14
+- **Change:** `selfReloadWatch.test.ts` only. `setup` gains `reloadRegisteredAfterMs?: number | null` (default 400, so wo-01 to wo-12 are unchanged; `null` = the reload's document never logs `registered`; otherwise `Starting application` follows at that offset + 50 unless `startAfterReload === false`).
+  - **wo-13:** `reloadRegisteredAfterMs: 3_000`. Resolves, `userReload.committed` true, one user reload, one `C-stall` note, `settledAfterMs` >= reload offset + 3_050.
+  - **wo-14 NEG:** `reloadRegisteredAfterMs: null, startAfterReload: false`. Rejects with the second-stall message, and `clock.t` >= reload + 60_000.
+- **No RED:** the code exists since `83f4b37`; these are pinning cases, proven by S-f9 instead.
+- **S-f9** (deleted the `firstSeen.delete(start.registered)` line in `selfReloadWatch.ts`, never committed): exactly wo-13 and wo-14 failed, 12 passed (`f-f/redo1/S-f9.log`). Reverted with `git checkout --`; `git status --short` was empty of the support file (`f-f/redo1/S-f9-clean.txt` lists only the test file under edit).
+- **Runs:** `selfReloadWatch.test.ts` 14 passed (`f-f/redo1/u-14.log`); `corepack yarn lint` exit 0 (`f-f/redo1/lint.log`); `corepack yarn jest tests/unit/harness tests/integration/harness`: 57 suites, 580 tests passed (`f-f/redo1/harness-jest.log`).
