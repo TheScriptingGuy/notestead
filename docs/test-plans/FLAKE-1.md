@@ -798,3 +798,40 @@ FLAKE-1 reopens if M2-AC16-03 fails at attempt 1, on either runner, in any of th
 - **No RED:** the code exists since `83f4b37`; these are pinning cases, proven by S-f9 instead.
 - **S-f9** (deleted the `firstSeen.delete(start.registered)` line in `selfReloadWatch.ts`, never committed): exactly wo-13 and wo-14 failed, 12 passed (`f-f/redo1/S-f9.log`). Reverted with `git checkout --`; `git status --short` was empty of the support file (`f-f/redo1/S-f9-clean.txt` lists only the test file under edit).
 - **Runs:** `selfReloadWatch.test.ts` 14 passed (`f-f/redo1/u-14.log`); `corepack yarn lint` exit 0 (`f-f/redo1/lint.log`); `corepack yarn jest tests/unit/harness tests/integration/harness`: 57 suites, 580 tests passed (`f-f/redo1/harness-jest.log`).
+
+## Planner re-check of redo items 1 and 2 (2026-12-08): PASS-to-lead
+**Verdict: PASS-to-lead.** Both redo items match the order of `7dbd519`. The status line (R11) is unchanged. The CI proof and the reopen trigger above still apply.
+
+### Redo item 1 (QA executor: `841aad3` test, `2733108` record)
+- **The scope matches the order.** `841aad3` touches only `tests/unit/harness/selfReloadWatch.test.ts`, and `2733108` touches only this plan.
+  - `setup` gains `reloadRegisteredAfterMs`. Its default of 400 leaves wo-01 to wo-12 byte-identical in behaviour.
+  - wo-13 and wo-14 carry the ordered inputs and assertions.
+  - One extra: `null` also suppresses `Starting application`. This is accepted. A document that never registers cannot start the app, and wo-14 sets `startAfterReload: false` anyway.
+- **"Pinning cases proven by S-f9, not RED":** this is what the order asked for. The commit body says so.
+- **S-f9** (`f-f/redo1/S-f9.log`): exactly wo-13 and wo-14 failed, and 12 passed, in the two ways the order predicted.
+  - wo-13 rejected at once as "a second stall after the user's reload (C-stall)".
+  - wo-14's clock check fell about 59.5 s short (`…173100` against `≥ …232600`).
+  - `S-f9-clean.txt` lists only the test file that was being edited, so the support file was restored.
+- **Runs:**
+  - `u-14.log`: 14 passed.
+  - `harness-jest.log`: 57 suites, 580 tests (578 + 2).
+  - The table row for FL1-U09 is updated.
+- **The lint deviation is accepted.** The order said "all 14 pass, then lint", not "lint before each commit", and the second commit is docs-only.
+  - **Finding:** `redo1/lint.log` is empty and records no exit code, so it is not evidence on its own. I re-ran both checks at `964f17a`:
+    - `corepack yarn lint`: exit 0 (`f-f/planner/recheck/lint.log`);
+    - `selfReloadWatch.test.ts`: 14 passed, exit 0 (`f-f/planner/recheck/u-14.log`).
+  - Future orders: the executor appends `exit $?` to every log.
+- **Trailer:** the executor's commits name `Claude Sonnet 5.5` in `Co-Authored-By`. That is the model that actually ran them (the executor role), so no change is needed.
+
+### Redo item 2 (architect: `964f17a`)
+`964f17a` touches only `docs/architecture/ARCHITECTURE.md`, in four places, and nothing else.
+1. **Data claim:** stated for (a) only, with evidence RU-13, RU-15 and R2 repeat1.
+   - For (b) it reads "expected but not yet shown", and gives the reason: the attempts failed before the data step, and the retry ran in a fresh context.
+   - It names its proof: the first CI `C-stall` pass, through the same data step.
+2. **Signature of (b):** "what the test checks" (console order, and the watch's own clock from the first pending probe) is now separate from "what the access logs showed" (`GET /` and the first files: recorded in `sw-stall.json`, not checked).
+3. **Platforms per shape:** (a) arm64 only so far, (b) arm64 and x64.
+   - "Not specific to arm64" is gone from L22.
+   - U21's version line follows.
+   - The remaining "arm64 and x64" mentions are L20 (line 292), U21's second-shape paragraph (correct for (b)), U25 and U26. None of them comes from R11.
+
+**Next:** the lead's review of `feat/FLAKE-1-late-reload-watch`.
