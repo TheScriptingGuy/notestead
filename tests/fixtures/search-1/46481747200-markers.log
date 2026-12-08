@@ -1,0 +1,43 @@
+2026-11-30T18:44:49.848Z [info] 19:44:49: Performance: SearchEngine/syncTables: Start at 4.28s
+2026-11-30T18:44:49.959Z [info] 19:44:49: SearchEngine: Updated FTS table in 4ms. Inserted: 0. Deleted: 0
+2026-11-30T18:44:49.959Z [info] 19:44:49: Performance: SearchEngine/syncTables: End at 4.39s (took 111.88ms)
+2026-11-30T18:44:49.973Z [info] 19:44:49: Performance: SearchEngine/syncTables: Start at 4.4s
+2026-11-30T18:44:50.023Z [info] 19:44:50: Performance: DecryptionWorker/start: Start at 4.45s
+2026-11-30T18:44:50.024Z [info] 19:44:50: DecryptionWorker: cannot start because no master key is currently loaded.
+2026-11-30T18:44:50.024Z [info] 19:44:50: Performance: DecryptionWorker/start: End at 4.45s (took 0.77ms)
+2026-11-30T18:44:50.085Z [info] 19:44:50: SearchEngine: Updated FTS table in 4ms. Inserted: 0. Deleted: 0
+2026-11-30T18:44:50.085Z [info] 19:44:50: Performance: SearchEngine/syncTables: End at 4.51s (took 112.32ms)
+2026-11-30T18:44:51.236Z [info] 19:44:51: Performance: DecryptionWorker/start: Start at 5.66s
+2026-11-30T18:44:51.236Z [info] 19:44:51: DecryptionWorker: cannot start because no master key is currently loaded.
+2026-11-30T18:44:51.236Z [info] 19:44:51: Performance: DecryptionWorker/start: End at 5.66s (took 0.41ms)
+2026-11-30T18:44:59.809Z [info] 19:44:59: Performance: SearchEngine/syncTables: Start at 14.24s
+2026-11-30T18:44:59.988Z [info] 19:44:59: SearchEngine: Updated FTS table in 79ms. Inserted: 6. Deleted: 0
+2026-11-30T18:44:59.989Z [info] 19:44:59: Performance: SearchEngine/syncTables: End at 14.42s (took 180.07ms)
+2026-11-30T18:45:02.433Z [info] 19:45:02: Starting scheduled sync
+2026-11-30T18:45:03.135Z [info] 19:45:03: Synchronizer: Sync: finished: Synchronisation finished [1796064302432]
+2026-11-30T18:45:04.107Z [info] 19:45:04: Performance: DecryptionWorker/start: Start at 18.53s
+2026-11-30T18:45:04.107Z [info] 19:45:04: DecryptionWorker: cannot start because no master key is currently loaded.
+2026-11-30T18:45:04.109Z [info] 19:45:04: Performance: DecryptionWorker/start: End at 18.54s (took 3.29ms)
+2026-11-30T18:45:05.329Z [info] 19:45:05: Performance: DecryptionWorker/start: Start at 19.76s
+2026-11-30T18:45:05.330Z [info] 19:45:05: DecryptionWorker: starting decryption...
+2026-11-30T18:45:05.348Z [info] 19:45:05: Performance: DecryptionWorker/start: End at 19.78s (took 19.58ms)
+2026-11-30T18:45:14.439Z [info] 19:45:14: Starting scheduled sync
+2026-11-30T18:45:15.523Z [info] 19:45:15: Synchronizer: Sync: createLocal: remote exists but local does not: (Remote d3449caf8ddf4080ab968a367bc2fdc1.md)
+2026-11-30T18:45:15.561Z [info] 19:45:15: Synchronizer: Sync: createLocal: remote exists but local does not: (Remote d7bd74050cb8451f950360ae3778a691.md)
+2026-11-30T18:45:15.641Z [info] 19:45:15: Synchronizer: Sync: finished: Synchronisation finished [1796064314438]
+2026-11-30T18:45:16.562Z [info] 19:45:16: Performance: DecryptionWorker/start: Start at 30.99s
+2026-11-30T18:45:16.562Z [info] 19:45:16: DecryptionWorker: starting decryption...
+2026-11-30T18:45:16.704Z [info] 19:45:16: Performance: DecryptionWorker/start: End at 31.13s (took 142.02ms)
+2026-11-30T18:45:17.678Z [info] 19:45:17: Starting scheduled sync
+2026-11-30T18:45:17.949Z [info] 19:45:17: Synchronizer: Sync: finished: Synchronisation finished [1796064317677]
+2026-11-30T18:45:24.436Z [info] 19:45:24: Starting scheduled sync
+2026-11-30T18:45:24.738Z [info] 19:45:24: Synchronizer: Sync: createLocal: remote exists but local does not: (Remote ace0e53f6ba7425d839e40535941731d.md)
+2026-11-30T18:45:24.779Z [info] 19:45:24: Synchronizer: Sync: finished: Synchronisation finished [1796064324435]
+2026-11-30T18:45:25.561Z [info] 19:45:25: Performance: SearchEngine/syncTables: Start at 39.99s
+2026-11-30T18:45:25.801Z [info] 19:45:25: Performance: DecryptionWorker/start: Start at 40.23s
+2026-11-30T18:45:25.801Z [info] 19:45:25: DecryptionWorker: starting decryption...
+2026-11-30T18:45:25.896Z [info] 19:45:25: SearchEngine: Updated FTS table in 235ms. Inserted: 1. Deleted: 0
+2026-11-30T18:45:25.896Z [info] 19:45:25: Performance: SearchEngine/syncTables: End at 40.33s (took 0.34s)
+2026-11-30T18:45:25.924Z [info] 19:45:25: Performance: DecryptionWorker/start: End at 40.35s (took 123.6ms)
+2026-11-30T18:45:26.852Z [info] 19:45:26: Starting scheduled sync
+2026-11-30T18:45:27.047Z [info] 19:45:27: Synchronizer: Sync: finished: Synchronisation finished [1796064326852]

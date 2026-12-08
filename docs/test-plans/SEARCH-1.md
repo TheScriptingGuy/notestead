@@ -1,0 +1,240 @@
+# Test plan: SEARCH-1 Synced notes missing from web search on E2EE accounts (investigation)
+
+- **Story:** `docs/backlog/M2.md` §SEARCH-1 (M2-AC35 to M2-AC39), added by the architect at `b6c4736`. Owner QA (planner, then executor) for the characterisation; architect for the finding text, L26/U27 and the M2-AC6 handling; SE only for AC39 option 2. Ties: M2-AC6 (`tests/e2e/m2-s3/search.spec.ts:21`), L6 (headless search lag, out of scope), M2-S8 "(b) arm64, M2-AC6", DNS-2 RU-D18 and RU-26. Test strategy ADR-0007.
+- **Branch:** `feat/SEARCH-1-e2ee-search-index`, at `b6c4736`.
+- **Planner:** QA specialist (Opus), 2026-12-08. **Work orders:** `docs/test-plans/SEARCH-1-work-orders.md`.
+- **Upstream at the pin** (`upstream/joplin-version.json`): web `v3.7.21` (`e41516e66`), CLI 3.7.1, `joplin/server:3.7.2`. Code references are `upstream:` paths at `v3.7.21` unless they say "CLI copy".
+
+## Planning survey
+
+### P1. The three failures, read from their consoles (the inferred arming action)
+Read in place from `~/joplin-web-app-work/ci-evidence/<run>/…/m2-s3-search-M2-S3-search--27272--no-note-returns-no-results-chromium/browser-console.log` (the trace's console is the same stream). Times are the harness's receipt timestamps (ms).
+
+| Run (runner) | Sync A: first and second `createLocal` | Target `createLocal` (sync C) | Run start → end (`Inserted`) | Target decryption start → end | Run start − 10 000 ms |
+|---|---|---|---|---|---|
+| 46052023688 (arm64) | 00.713, 00.766 | 09.939 | 10.766 → 11.183 (1) | 11.001 → 11.129 | **00.766** |
+| 46481747200 (x64) | 15.523, 15.561 | 24.738 | 25.561 → 25.896 (1) | 25.801 → 25.924 | **15.561** |
+| 47704875993 (arm64) | 43.378, 43.437 | 52.512 | 53.437 → 54.016 (1) | 53.583 → 53.888 | **43.437** |
+
+Findings:
+- **The arming action is identified.** In all three, the run's start minus 10 000 ms is, to the millisecond, the log time of sync A's **second** `createLocal`, that is, the moment the **first** item downloaded by sync A was saved and dispatched (`Synchronizer.ts:1066-1103`, then the middleware at `root.tsx:163-166`). Sync A is the web app's scheduled sync after the unlock (it uploads the welcome notes, `createRemote: 10`, and downloads the account's two seeded items, `createLocal: 2`). The architect's candidates ("the unlock's decryption of the seed, or the welcome notes") are refined: it is the seed's **download**, not its decryption (the decryption at +1 s found the timer already armed).
+- **Why the gap is ≈ 10 s.** Sync C is the test's step-4 click; between sync A and sync C lies step 3, the headless cycle (a container restart). The target was downloaded 9.13 to 9.23 s after sync A's first `createLocal`, so on those CI runs step 2 + step 3 took ≈ 8 to 9 s. On the Pi the headless cycle takes 36.1 s (`docs/test-plans/M2-S3.md`, M2-AC6 PASS, "cycle headless 36.1 s"), so the run fires long before the target arrives. **This predicts that M2-AC6 cannot fail this way on the Pi** and that the CI failure rate depends on the headless-cycle length; AC35's timeline records both so the tally can test the prediction.
+- **Decryption starts 1.06 s after the target's `createLocal` in all three** (1.062, 1.063, 1.071 s): the decryption worker is scheduled after the sync finishes. Sync start → target `createLocal` is 0.30 to 0.36 s. Runs took 0.34 to 0.58 s.
+- **x64 (46481747200):** the decryption **ended 28 ms after the run ended** and the note was still never indexed. That fits the mechanism (the decrypted save, its void `ItemChange.add` and its `NOTE_UPDATE_ONE` happened inside the run; only the worker's own end marker came later) and it means the timeline must not require the whole decryption to lie inside the run.
+- The `error-context.md` of 47704875993 shows the query in the field; nothing in the console shows a query error. RU-26 (the field not ready) is not ruled out by these files; AC37's control (D4) does that.
+
+### P2. The search screen re-runs a query only when its text changes
+`upstream:packages/app-mobile/components/screens/SearchScreen/SearchResults.tsx:29-63`: the query runs in `useQueuedAsyncEffect(…, [query, props.paused, ftsEnabled])`. Nothing re-runs it when notes or the index change, and the screen stays mounted while hidden (`index.tsx`, `visible` only changes the style). So the story's heal probe ("no retyping of the query, then the search lists every note") **cannot list the note even when the index has healed**. D4 replaces it with a retype protocol that still separates "stale index" from "field not ready" (Asks, A1).
+
+### P3. Source of `@joplin/lib` for AC36 (the architect's open point 3): **the pinned CLI's copy, no new dependency**
+- **What is available.** The pinned CLI (`joplin@3.7.1`, the only dependency of `packages/headless`) carries `@joplin/lib` **3.7.1** at `packages/headless/node_modules/@joplin/lib` (license `AGPL-3.0-or-later`), compiled JS **with its `.ts` sources**. npm publishes `@joplin/lib` 3.7.1 and **3.7.4** for the 3.7 line (`npm view @joplin/lib versions`, 2026-12-08); none is numbered 3.7.21, because the library is versioned apart from the app tags.
+- **Comparison with the web pin** (`diff` of the CLI copy's `.ts` against `~/joplin-web-app-work/upstream-joplin` at `v3.7.21`):
+
+| File | Result | Relevant? |
+|---|---|---|
+| `services/search/SearchEngine.ts` | differs: one import (`isItemId`, `:24`) and `canSemanticSearch_` (`:731-775`, `:929`), an item-id guard for semantic search | no: `scheduleSyncTables` and `syncTables_` are byte-identical; the CLI copy's lines are one lower after `:24` (`deleteProcessedChanges` at CLI `:280`, pin `:281`) |
+| `models/Note.ts` | differs: a `getDirectlyPublishedNoteIds` helper and `updateNoLongerPublishedNotes` (shares) | no: `Note.save`'s `void ItemChange.add` and `NOTE_UPDATE_ONE` dispatch are identical (pin `:969`, `:973-996`) |
+| `BaseModel.ts` | differs: chat model types 19/20 | no |
+| `shim-init-node.ts` | differs: HTTP agents per protocol | no (timers identical: `timers.setTimeout`, `:818-832`) |
+| `models/ItemChange.ts`, `services/ItemChangeUtils.ts`, `services/DecryptionWorker.ts`, `models/BaseItem.ts`, `Synchronizer.ts`, `services/search/SearchEngineUtils.ts` | identical | |
+
+- **Decision D1:** AC36 runs against the CLI's `@joplin/lib` 3.7.1, resolved with `createRequire(<repo>/packages/headless/package.json)`. It **adds no dependency** (nothing changes in any `package.json` or `yarn.lock`), so nothing new reaches a shipped image (the headless image already ships this exact copy as part of the CLI; the web image is built from the pinned web ref and is untouched). npm `@joplin/lib` is **not** used: 3.7.1 is the same code, and 3.7.4 would be a new dependency for no gain. **No user approval is needed.** A pin guard (S1-36-I06) makes the next bump redo this table.
+- **Feasibility, measured on the Pi (scratch probe, not committed):**
+  - upstream's `testing/test-utils.js` **does not load outside the monorepo** (`Cannot find module 'tesseract.js'`, a dev dependency). It is not used;
+  - a minimal set-up loads and works: `shimInit({ nodeSqlite })` with the CLI's `sqlite3` (arm64 binding present), `JoplinDatabase` + `DatabaseDriverNode` (a **named** export) on a temp file, the constants `profileDir`, `rootProfileDir`, `tempDir`, `cacheDir`, `resourceDir`, `appId`, `appType`, `env`, `Logger.initializeGlobalLogger`, `BaseService.logger_`, `loadKeychainServiceAndSettings([KeychainServiceDriverDummy])`, `BaseItem.loadClass('Note'|'Folder')`. One note saved, `syncTables()`, `search(word)` → 1 result; 2.6 s set-up, 2.8 s total;
+  - **Jest 29's fake timers do not fake `require('timers')`** (measured: a 10 s `timers.setTimeout` under `jest.useFakeTimers()` gives `getTimerCount() = 0` and never fires). Upstream's node shim uses `timers.setTimeout`/`setInterval` (`shim-init-node.ts:818-832`). **Decision D2:** after `shimInit`, the test rebinds `shim.setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` to the global functions (which Jest fakes). These are public, assignable shim members; nothing upstream is patched.
+
+### P4. The M2-AC6 run order and the CI tally
+The CI tally ("every M2-AC6 attempt in the e2e runs on `main` while SEARCH-1 is open") needs AC35's recorder **on `main`**. Agents never push, and the branch reaches `main` only at the merge. Asks, A4.
+
+## Decisions
+- **D1** The `@joplin/lib` source (P3).
+- **D2** Fake timers through the shim (P3).
+- **D3 The timeline's clock and verdict (AC35).**
+  - Clock: the harness's receipt timestamp of each console line (the `webApp` fixture's ISO prefix, ms). The page's own offset (`Start at 40.79s`) is kept beside it when the line has one. Test-side events (each query typed, the arming click, a hold's release) are stamped on the same clock with `Date.now()`. The story's "page's clock" is read as this stream; the skew between page and receipt is the console delivery time (single-digit ms on the Pi, to be recorded once in WO-3 from the `Start at` offsets).
+  - Markers kept (everything else is dropped; only parsed fields are stored, never a raw line): `Synchronizer: Sync: createLocal: remote exists but local does not: (Remote <id>.md)` (id kept), `Starting scheduled sync`, `Sync: finished`, `Performance: SearchEngine/syncTables: Start|End`, `SearchEngine: Updated FTS table in Nms. Inserted: N. Deleted: N` (N, N), `Performance: DecryptionWorker/start: Start|End` paired with `DecryptionWorker: starting decryption...` (a start with no master key is kept as `decrypt-skip`), the test's own `query` events `{ t, label, listed }` (`label` is `W`, `W+x`, `control`; the word itself is never stored), `arm`, `release`, `heal`.
+  - Runs pair each `syncTables: Start` with the next `End`; `armedAt = start − 10 000`.
+  - **Verdict per attempt:** `overlap` when (a) the target's `createLocal` lies in a run, **or** the target's decryption interval intersects a run, **and** (b) that run is the **last** run that starts in the attempt's window (from the target's `createLocal` to the attempt's last query). Otherwise `no-overlap`. `undetermined` (with a reason) when the target's `createLocal` or its decryption is not in the console (for example a lost console): it is counted apart, never folded into either verdict. The x64 sample (P1) is the reason the decryption counts by intersection, not by inclusion.
+  - The timeline also stores, for the tally: the gap from the first `createLocal` of the previous sync to the target's `createLocal`, the headless-cycle annotation, and the decryption's offsets from its run's start and end.
+- **D4 The heal probe, replaced (AC37; Asks A1).** After quiescence, per attempt, in this order, in the same search field:
+  1. **Field control:** type the word of a note that is indexed (the account's seed note: its body word, set by the attempt), expect it listed (5 s). This proves the field runs queries.
+  2. **Stale check:** clear and retype the attempt word `W`; compare listed with REST. Fewer listed than REST holds = the defect observed. Retyping changes nothing in the index, so a miss here is a stale index, not a field that was not ready.
+  3. **Heal:** one unrelated web-UI change (a new notebook, `createNotebook`), no other action; wait for a `SearchEngine/syncTables: End` whose start is after the change (bound: 10 s + **15 s margin** = 25 s from the click; the margin covers λ, the Pi's run length and console delivery); then retype `W` once; every note must be listed within 5 s.
+  4. A heal that does not list the note is recorded `heal-failed` (a finding: stop rule), never retried.
+- **D5 Forcing the overlap in the browser: a held download (AC37).** On the web, every note or folder dispatch schedules a sync **1 s** later (`registry.ts:72-78`, `syncAsYouTypeInterval` = 1000 off Electron, from the same middleware), so a target already on the server is downloaded about 1 s after any arming change, long before the run. The spec therefore holds the **target's content GET** (`…/items/root:/<id>.md:/content`) with `context.route` until a chosen release time after the arming click, then lets it through unchanged. Only the delivery time of one response is shaped: the app, proxy, server and data are real (a slow network does the same). The `held` variant sweeps the release offset; the `neg` variant is the same flow with the release after the arming run has ended (the index idle). The network recorder already sees the worker's fetch of that path (47704875993's `network.log` lists the target's content GET twice, `page` then `sw`); WO-5 proves the hold works on it before any campaign run.
+- **D6 Bulk variant (AC37).** No hold. The headless creates N notes in a fresh notebook, each with the shared word `W` and its own word `W_i`, uploads them, and the web downloads them in one sync (sync button). The first `createLocal` arms the timer; the burst's decryption tail must end inside the run that starts 10 s later. N is set from a calibration attempt (WO-5): N₀ = ⌈(10 s + ½ · run length) / (per-note download + per-note decryption)⌉, swept over {0.8, 0.9, 1.0, 1.1, 1.2} · N₀, four attempts each. The stale check queries `W_i` for the last 10 notes in download order and for the first 2 (controls), which avoids counting rows in a virtualised list.
+- **D7 What counts as reproduced (AC37).**
+  - **Reproduced in the browser:** at least one attempt with verdict `overlap`, field control passed, stale check missing a note that REST holds and the web note list shows decrypted, and the heal listing it.
+  - **Consistent with the hypothesis:** every defect attempt is `overlap`, and `neg` (20 attempts) and `bulk-control` (10 attempts) have **0** defects.
+  - **Against the hypothesis (stop and report):** a defect with `no-overlap` or `undetermined`, a defect in `neg` or `bulk-control`, or a `heal-failed`.
+  - Rates are reported as k/n per variant and per sweep cell, with a Wilson 95 % interval. 0 of 20 is a valid result (the story says so).
+- **D8 The tally's refutation rule (AC35; Asks A2).** The story says a **pass** with `overlap` and no later run refutes the hypothesis. By AC36's control S1-36-I02, a pass with `overlap` is expected whenever the decrypted save's change row is read before the run's last read, and the console cannot see that boundary. The plan reports the literal rule's count, and applies this rule for the finding: **a failure with `no-overlap`** refutes the hypothesis; a pass with `overlap` is counted and reported as "overlap, indexed in the same run" with its decryption offsets.
+- **D9 Not gating, and where each test runs.**
+  - AC35 unit and AC36 integration run in `corepack yarn test` (both CI runners, ci.yml). AC36 is meant to fail at the bump that fixes or moves upstream's code: that is the "loud" signal the story asks for.
+  - AC35's recorder runs inside M2-AC6 on every e2e run; it never changes the verdict.
+  - AC37 is tagged `@characterisation @search-1`, so the existing `grepInvert` (`playwright.config.ts`) excludes it unless `NOTESTEAD_CHARACTERISATION_TESTS=1`. **No new Playwright project is needed** and no runner config changes. It runs on the Pi only. CI for AC37 is not planned (Asks A5).
+
+## Acceptance criteria → tests
+
+| AC | Test ID | Layer | File | Fixture(s) | Negative control | Data-level assertion |
+|---|---|---|---|---|---|---|
+| **M2-AC35** timeline, record-only | S1-35-U01 | unit | `tests/unit/harness/searchIndexTimeline.test.ts` → `tests/e2e/support/searchIndexTimeline.ts` | `tests/fixtures/search-1/47704875993-markers.log` (marker lines only) | — | 47704875993 → `overlap`; run 53.437–54.016, `Inserted 1`, `armedAt` 43.437 |
+| | S1-35-U02 | unit | same | `46052023688-markers.log` | — | → `overlap` |
+| | S1-35-U03 | unit | same | `46481747200-markers.log` | — | → `overlap` although the decryption ends 28 ms after the run (D3) |
+| | S1-35-U04 | unit | same | synthetic from U01: target `createLocal` and decryption moved to finish 2 s **before** the run starts | **NEG** (story): → `no-overlap` | |
+| | S1-35-U05 | unit | same | synthetic from U01 plus one later run starting 10 s after the decryption | **NEG**: → `no-overlap` (a later run indexes it) | |
+| | S1-35-U06 | unit | same | U01 without the target's `createLocal` | → `undetermined` with reason `no target download` | |
+| | S1-35-U07 | unit | same | a marker-shaped line carrying `?token=abc123` and a non-marker line with `abc123`; the search word in a `query` event | **NEG**: the serialised timeline contains neither `abc123` nor the word; its keys are exactly the D3 whitelist | |
+| | S1-35-U08 | unit | `tests/unit/harness/searchTimelineTally.test.ts` → `tests/harness/tools/search-timeline-tally.ts` | three synthetic timeline JSONs on two runners | — | counts per runner × verdict × pass/fail; D8's two counts both printed |
+| | S1-35-E01 | E2E | `tests/e2e/m2-s3/search.spec.ts` (M2-AC6, recorder added) | default (`e2eeAccount`, `headlessService`) | sensitivity S-35a: a recorder that throws leaves M2-AC6's verdict unchanged and adds an annotation `search-timeline-error` | `search-index-timeline.json` exists in the test's output dir **on a pass**, parses, holds the target id, ≥ 1 run and a verdict |
+| | S1-35-C01 | CI tally | the tool of U08 on downloaded artifacts | e2e runs on `main` (A4) | D8 | the tally table in `## Results` |
+| **M2-AC36** Node reproduction | S1-36-I01 | integration (upstream characterisation) | `tests/integration/search-1/searchEngineTrigger.test.ts`; loader `tests/integration/search-1/upstreamLib.ts` | fresh temp profile and DB per test; pinned fake clock `2026-12-08T00:00:00Z`; the `BaseModel.dispatch` mirror of `root.tsx:163-166` | S1-36-I02, I03; sensitivities S-36a, S-36b | **defect:** after the hook's save, no new 10 s shim timer (spy count unchanged, `scheduleSyncTablesIID_` is the run's handle); after the run and 60 s, `search(word)` = []; one `scheduleSyncTables()` + 10 s → the note found |
+| | S1-36-I02 | integration | same | decrypted save in the `ItemChange.waitForAllSaved` hook (before the first read, `SearchEngine.ts:209`) | **control 1** | found after the same run, no second timer |
+| | S1-36-I03 | integration | same | decrypted save after `syncTables()` resolved and the handle cleared | **control 2** | one new 10 s timer; found 10 s later |
+| | S1-36-I04 | integration | same | a plain note saved with `SOURCE_SYNC`, `isNew` in the hook | non-E2EE variant | trigger dropped (asserted); search outcome before the heal written to `test-results/search-1/ac36-results.json` |
+| | S1-36-I05 | integration | same | every run in I01 to I04 | hook shape | per run: `waitForAllSaved` → ≥ 1 `item_changes` read → the last read empty → `deleteProcessedChanges` exactly once → `syncTables` resolves → handle `null` |
+| | S1-36-I06 | integration | same | `upstream/joplin-version.json`, the loaded lib's `package.json` | pin guard | `web.tag` = `v3.7.21`, `cli.version` = `3.7.1` = loaded lib version; the message names P3's table |
+| **M2-AC37** browser, never gating | S1-37-U01 | unit | `tests/unit/harness/searchAttempt.test.ts` → `tests/e2e/support/searchAttempt.ts` | synthetic attempt records | — | `classifyAttempt` → `defect`, `indexed`, `invalid:<reason>` (early download, field control failed, missing REST data); `heal-failed` |
+| | S1-37-U02 | unit | `tests/unit/harness/holdRequest.test.ts` → `tests/e2e/support/holdRequest.ts` | a fake `Route` | — | `continue()` is called only after `release()`; `release()` before the request arrives lets it through at once; one match only |
+| | S1-37-CAL | E2E characterisation | `tests/e2e/search-1/search-index-overlap.spec.ts` | `e2eeAccount`, `headlessService`, `webApp` | the hold proof: the held GET's response arrives after `release` | λ (arming click → run start − 10 s), Δ (release → decryption start), per-note download and decryption cost, run length; attached `calibration.json` |
+| | S1-37-HELD | E2E characterisation | same | same | — | per attempt: REST `GET /notes/:id?fields=body` has `W`; server `<id>.md` has `encryption_applied: 1`; the web note list shows the title; the D4 steps; 20 attempts, 5 offsets × 4 |
+| | S1-37-NEG | E2E characterisation | same | same | **NEG** (story): release after the arming run ended → 0 defects | as HELD, 20 attempts |
+| | S1-37-BULK | E2E characterisation | same | same | — | REST holds N notes with `W`; D6's `W_i` checks; 20 attempts, 5 N × 4 |
+| | S1-37-BULKCTL | E2E characterisation | same | same | **NEG**: N = 3 → 0 defects | as BULK, 10 attempts |
+| **M2-AC38** finding | — | review | `## Finding` in this file | AC35 tally, AC36 results, AC37 rates | D7, D8 | the lead checks text against evidence |
+| **M2-AC39** mitigation | — | defined at AC38 | | | A3 | |
+
+Every E2E and integration test asserts on data (REST or the DB through upstream's `search`), not only the UI.
+
+### Sensitivities (temporary, never committed; WO logs)
+- **S-35a** (WO-3): make the recorder throw; M2-AC6 must still pass and carry `search-timeline-error`.
+- **S-36a** (WO-1): in the test, replace `scheduleSyncTables` on the instance with a fixed version (a `pending` flag re-armed after the run). I01 must fail at "no new timer". This simulates U27's fix and proves the bump alarm; it is also the shape of AC39's proof.
+- **S-36b** (WO-1): move I01's save from the `deleteProcessedChanges` hook to the `waitForAllSaved` hook. I01 must fail at the empty search.
+- **S-37a** (WO-5): run one CAL attempt with the route removed (no hold). The target is then downloaded about 1 s after the arming click; the attempt must be `no-overlap` and `indexed`. This proves the hold, not chance, shapes the timing.
+
+### Harness items
+- **H1** `tests/e2e/support/searchIndexTimeline.ts`: `reduceConsole(lines, target)`, `classifyTimeline(markers, target)`, `writeSearchTimeline(testInfo, stack, …)` (writes `testInfo.outputPath('search-index-timeline.json')` **and** attaches it, after `redactText(…, workerSecrets(stack))`; errors become the annotation).
+- **H2** `searchUntilFound` (`tests/e2e/support/pages/joplinWebApp.ts:1042`) gets an optional `onAttempt({ t, listed })` callback. Its waiting, typing and timeout are unchanged. `listed` = rows for the title (0/1), plus a total row count if a stable role locator exists (WO-3 records which).
+- **H3** `tests/e2e/support/holdRequest.ts` (D5) and `tests/e2e/support/searchAttempt.ts` (D4, D7).
+- **H4** `tests/integration/search-1/upstreamLib.ts`: the loader (P3's set-up, D2's rebinding), `withProfile()` (fresh temp dir and DB, removed after), the `BaseModel.dispatch` mirror (`NOTE_UPDATE_ONE`, `NOTE_DELETE`, `FOLDER_UPDATE_ONE`, `FOLDER_DELETE` → `scheduleSyncTables()`), and `drive(promise)`: alternates `jest.advanceTimersByTimeAsync(10)` with a `setImmediate` turn (not faked: `doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask']`) until the promise settles, capped by an iteration count, never a real sleep.
+- **H5 The AC36 hook, named:** a spy on `ItemChangeUtils.deleteProcessedChanges` (`upstream:packages/lib/services/ItemChangeUtils.ts:7`), called once per run at `upstream:packages/lib/services/search/SearchEngine.ts:281` (CLI copy `:280`), after the read loop `:226-277` and before `syncTask.onEnd()` `:346`. Its implementation runs the test's action, then the original. Control 1's hook is a spy on `ItemChange.waitForAllSaved` (`:209`). Both are internals, used only by this test; S1-36-I05 asserts the order they rely on. The encrypted save copies the sync's options (`Synchronizer.ts:1066-1103`: `autoTimestamp: false`, `changeSource: SOURCE_SYNC`, `isNew: true`) with `encryption_applied: 1` and a cipher text; the decrypted save copies `BaseItem.decrypt` (`BaseItem.ts:586`: `autoTimestamp: false`, `changeSource: SOURCE_DECRYPTION`, `encryption_applied: 0`, `encryption_cipher_text: ''`). No `EncryptionService`: the test characterises the trigger, not the cryptography.
+
+## Out of scope
+- Everything the story lists (L6, ranking, `items_normalized`, retrying or lengthening M2-AC6, filing U27, any upstream change).
+- The headless start path: recorded by reading only in the finding (the story allows it).
+- Desktop, mobile and CLI GUI: reading only (AC38).
+- AC37 on CI (A5) and Firefox.
+
+## Asks for the architect and the orchestrator
+- **A1 (architect): AC37's heal probe.** P2 shows that an untouched query cannot re-run. The plan uses D4 (a retyped stale check after quiescence, a field control, then the heal and one retype). Please amend M2-AC37's "no retyping of the query" accordingly, or rule otherwise before WO-6.
+- **A2 (architect): AC35's refutation rule.** D8. Please confirm or amend before the finding (WO-8).
+- **A3 (architect, at AC38): how AC39 is proven.** AC36 runs the CLI's `@joplin/lib`, not the web bundle, so a patch on `packages/web-build` (AC39 option 2) would not change AC36's outcome. S-36a shows the shape of a proof (the fixed trigger makes I01 fail); for a real patch the proof must run the patched code: either the same patch applied to a test-only copy for the Node test, or S1-37-HELD as the browser proof. To be written with AC39's own criteria.
+- **A4 (orchestrator): the CI tally needs the recorder on `main`.** Options: (a) after WO-3, merge an AC35 + AC36 increment (lead review of that part; the story stays open), so `main`'s e2e runs collect timelines while AC37 runs on the Pi; (b) start the tally after SEARCH-1 merges and let the finding rest on the three failure consoles, the Pi's passes and AC36/AC37. **The planner recommends (a).**
+- **A5 (orchestrator, only if needed): AC37 on CI.** Not planned. If HELD gives 0 of 20 on the Pi, a `workflow_dispatch`-only, `continue-on-error` step running `--grep @search-1` with `NOTESTEAD_CHARACTERISATION_TESTS=1` and `NOTESTEAD_E2E_OUT=test-results/e2e-search-1` would be the ci-cd specialist's (`.github/**`). Side finding: `playwright.config.ts` says `@characterisation` tests run "nightly in CI", but no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS` (grep of `.github/workflows/`, 2026-12-08); H-SWU-01 and FL1-C01 have therefore never run on CI.
+- **No dependency approval is needed** (D1).
+
+## Disputes
+*(none)*
+
+## Results
+
+### Part 1: AC35 (recorder) and AC36 (Node characterisation), executor (Sonnet), 2026-12-08, Pi arm64
+Environment: Node 24.17.0, podman 5.4.2, Playwright 1.61.1, CLI `@joplin/lib` 3.7.1 (pin guard I06 green), web artifact `web-bundle-v3.7.21`. Logs under `test-results/verify/search-1/` (gitignored); every log ends with `# duration N s; exit N`.
+
+**M2-AC36** (`tests/integration/search-1/searchEngineTrigger.test.ts`, loader `upstreamLib.ts`; commit `e080fa1`)
+
+| Test | Result | Command | Duration | Log |
+|---|---|---|---|---|
+| S1-36-I01 defect | PASS | `corepack yarn jest tests/integration/search-1/searchEngineTrigger.test.ts` | 11 s (both runs; test 3.4 s) | `wo1/ac36-1.log`, `wo1/ac36-2.log` |
+| S1-36-I02 control 1 | PASS | same | | same |
+| S1-36-I03 control 2 | PASS | same | | same |
+| S1-36-I04 non-E2EE | PASS | same | | same |
+| S1-36-I05 hook shape | PASS | same | | same |
+| S1-36-I06 pin guard | PASS | same | | same |
+
+**The defect reproduces in Node (I01).** After the encrypted save and `scheduleSyncTables()` (one 10 s timer), the decrypted save inside the run (after the last `item_changes` read, in the `deleteProcessedChanges` hook) arms **no** new timer (count stays 1, the handle seen at the hook is the run's own); 60 s later `search(word)` is `[]`; one more `scheduleSyncTables()` plus 10 s finds the note. Control 1 (save before the first read) is found in the same run with the count at 1; control 2 (save after the run resolved and the handle cleared) arms a second timer and is found 10 s later. The non-E2EE variant (I04) has the same trigger loss (count stays 1) and is not found before the heal.
+
+`ac36-results.json` (identical in both runs: `wo1/ac36-results-1.json`, `wo1/ac36-results-2.json`, `cmp` equal):
+```
+{ variant: defect,   foundBeforeHeal: false, foundAfterHeal: true }
+{ variant: control1, foundBeforeHeal: true,  foundAfterHeal: true }
+{ variant: control2, foundBeforeHeal: false, foundAfterHeal: true }
+{ variant: plain,    foundBeforeHeal: false, foundAfterHeal: true }
+```
+(`control1`'s `foundAfterHeal` is a copy of `foundBeforeHeal`: it has no heal step.)
+
+Sensitivities (run on the committed test, reverted with `git checkout -- <file>`; each log ends with `grep -rn SEARCH1-SENS tests` printing nothing and a clean `git status`):
+- **S-36a** (`wo1/s36a.log`): a fixed `scheduleSyncTables` (a pending flag re-armed after the run): I01 FAILS, as required, because the fix re-arms the trigger. It fails at the shape helper's "handle is `null` after the run" check (`expect(handle).toEqual(null)`, received a live Timeout), which runs inside the first `fireAndFinish` and therefore **before** the "count still 1" assertion; the work order named the count assertion or the empty search. Same cause (a new timer armed during the run), different assertion line.
+- **S-36b** (`wo1/s36b.log`): the decrypted save moved to the `waitForAllSaved` hook: I01 FAILS at `expect(foundBeforeHeal).toBe(false)` (found = true), as required.
+
+**M2-AC35** (recorder, tally, M2-AC6 wired; commits `8e85344` RED, `5bb564d` GREEN, `007bb69` e2e)
+
+| Test | Result | Command | Duration | Log |
+|---|---|---|---|---|
+| S1-35-U01 to U07 | PASS (RED: modules missing, `wo2/red.log`, exit 1) | `corepack yarn jest tests/unit/harness/searchIndexTimeline.test.ts tests/unit/harness/searchTimelineTally.test.ts` | 7 s | `wo3/unit.log` |
+| S1-35-U08 | PASS | same | | same |
+| S1-35-E01 M2-AC6 run 1 | PASS, timeline written | `corepack yarn playwright test tests/e2e/m2-s3/search.spec.ts` | 570 s (test 3.3 min) | `wo3/ac6-1.log`, `wo3/ac6-1-timeline.json` |
+| S1-35-E01 M2-AC6 run 2 | PASS, timeline written | same | 325 s (test about 3.3 min) | `wo3/ac6-2.log`, `wo3/ac6-2-timeline.json` |
+| Upload gate on the e2e tree | PASS, timeline unchanged (`cmp`), no redaction, not removed | `node tests/harness/upload-gate.ts --root test-results/e2e --summary <file>` | 5 s | `wo3/gate.log` |
+| S-35a (recorder throws) | PASS as required: M2-AC6 green, annotation `search-timeline-error`, no timeline file | `corepack yarn playwright test tests/e2e/m2-s3/search.spec.ts` | 320 s | `wo3/s35a.log`, `wo3/s35a-junit.xml` |
+
+M2-AC6 timelines on the Pi (P1 predicted `no-overlap`):
+
+| Field | Run 1 | Run 2 |
+|---|---|---|
+| verdict | `no-overlap` | `no-overlap` |
+| gap: previous sync's first `createLocal` to the target's | 40 969 ms | 40 868 ms |
+| headless cycle (annotation) | 33 800 ms | 34 409 ms |
+| web cycle (annotation) | 3 691 ms | 3 761 ms |
+| the run armed by the previous sync's last `createLocal` (start minus 10 s) | run at +10.0 s of its armedAt, 69 ms long, `Inserted: 1` (the seed note) | 1.5 s, `Inserted: 1` |
+| target download to its decryption start | 1 423 ms | 1 423 ms |
+| the first run that starts after the target's download | starts 10 412 ms after the target's `createLocal`, so the target is indexed by the next run (the NEG case of D3) | starts 10 433 ms after |
+| page-to-receipt skew (offsets `receipt - page` of the 22 `Start at`/`End at` lines of each run, relative to the smallest) | 0 to 35 ms for 21 lines (median 6 ms); one 585 ms outlier (a `run-start` line) | 0 to 24 ms for 19 lines (median 9 ms); three lines at 238, 246 and 609 ms |
+
+The harness's receipt clock is good to a few tens of ms except for a few console lines that are delivered up to about 0.6 s late on the Pi; the verdict margins (runs about 10 s apart) do not depend on that. The `onAttempt` callback gives `listed` as 0 or 1 for the title; no stable role locator for a total row count was used (none recorded).
+
+No L20, L22 or L25 occurrence in any run of this part (all four E2E runs passed; no SQLite failure).
+
+Deviations from the orders, all recorded here:
+1. **nanoid.** Jest cannot load `nanoid` 5 (ESM only), which `@joplin/lib/uuid` imports for `customAlphabet` (inbox-email ids; not on the search path). `upstreamLib.ts` registers a test-local `jest.doMock` of `nanoid` and `nanoid/non-secure` that throws if called. No config change, no dependency, nothing under `node_modules` touched. Plan P3 said the lib loads; it does under Node, and under Jest with this one mock.
+2. **`@joplin/utils` path.** `@joplin/utils/Logger` (the package's `exports` map), not `@joplin/utils/dist/Logger`.
+3. **Sensitivity order.** S-36a and S-36b ran on the committed test (after `e080fa1`), as the dispatch asked, instead of before the commit as WO-1 says. S-35a ran after the recorder commit `5bb564d` and before the e2e commit `007bb69` (the spec change is the part it exercises; reverted with `git checkout` of the one file it touched). The upload gate was run on `test-results/e2e` only (not the whole `test-results/`, which holds the verification logs).
+4. **S-36a** failed at the shape helper, not at the count line (above).
+5. `drive` caps at 200 000 iterations (the order said, for example, 20 000): fake-time-only turns spin while real SQLite callbacks complete.
+
+Readiness for G1: AC35 and AC36 are green; the defect mechanism reproduces in Node with its controls; the Pi M2-AC6 runs agree with P1's prediction. The browser campaign (WO-4 on) has not been started.
+
+### G1 planner check, QA specialist (Opus), 2026-12-08, Pi arm64
+**Verdict: PASS for the AC35 + AC36 increment, to the lead** (orchestrator's A4 decision: (a), merge to `main` after the lead approves; WO-4 onward continues afterwards; A1 and A2 go to the architect before WO-6). M2-AC35 and M2-AC36 are **PASS on arm64**; x64 is pending the first `main` CI run below.
+
+**Evidence checked** (logs under `test-results/verify/search-1/`, the planner's under `g1/`):
+- Every executor log ends with its `# duration …; exit N` line; S-36a, S-36b and S-35a carry their revert proof after it (deviation 6, below). `wo1/ac36-results-{1,2}.json` are equal, and equal to the planner's re-run.
+- **Paths:** `main..HEAD` touches only `tests/**` and `docs/test-plans/SEARCH-1*.md`, plus the architect's `docs/backlog/M2.md` (`b6c4736`). No config, `package.json`, `yarn.lock` or workflow change; no new dependency.
+- **Test-first order:** `e080fa1` (characterisation, no RED by design, its proofs S-36a/b), `8e85344` RED (the log fails only on the two missing modules; `tsc` reports those plus 5 `TS7006` implicit-`any` parameters that follow from the unresolved module types, accepted as part of the same RED reason), `5bb564d` GREEN (touches only the two new modules, no test edit), `007bb69` e2e.
+- **Forbidden patterns:** no `.only`, `.skip`, `fixme`, `waitForTimeout` or `test.fail` in the new or changed files; `git grep SEARCH1-SENS -- tests` empty.
+- **M2-AC6 unchanged:** `git diff -w 007bb69~1 007bb69` shows additions only (imports, the event array, two cycle assignments, the `onAttempt` argument, `negQueriedAt` and one read-only `count()` after the NEG `toHaveCount(0)`, the `try`/`finally`). No wait, timeout, retype or assertion changed; CI `retries: 1` untouched.
+- **Redaction:** the three fixtures hold D3 marker lines only (every line matches the D3 patterns; no `token`, `?`, `http` or password). The three Pi timelines have exactly the D3 top-level keys and event keys, no `token` or `?`, no query word (only `label`/`listed`). The writer redacts with the stack's and the registered secrets before writing and attaching; the upload gate left the file unchanged (`wo3/gate.log`).
+- **Planner re-runs:** `corepack yarn jest tests/integration/search-1/searchEngineTrigger.test.ts tests/unit/harness/searchIndexTimeline.test.ts tests/unit/harness/searchTimelineTally.test.ts`: 14/14, 13 s (`g1/planner-jest.log`); the full `corepack yarn test` as ci.yml runs it: 87 suites, 838 tests, 47 s (`g1/planner-full-jest.log`); M2-AC6 on the committed head `1523587`: PASS, 330 s, timeline `no-overlap`, gap 46 525 ms, headless cycle 38 159 ms, the target indexed by the run 10.3 s after its download (`g1/ac6-planner.log`, `g1/ac6-planner-timeline.json`), no `search-timeline-error`; the tally tool's CLI on the three Pi timelines: `pi-arm64 | no-overlap | 3 | 0 | 0`, both D8 counts 0 (`g1/tally-pi.log`, `g1/tally-pi.json`).
+
+**One planner fix, committed before this verdict (`1523587`).** The full suite showed S1-36-I01 at 5 073 ms (hook plus body; 3.4 s alone): the first `beforeEach` loads the lib and opens a profile (2.4 s + 0.8 s on the idle Pi, measured with a temporary probe, deleted), against Jest's 5 s default per hook and per test, so ci.yml's unit job could time out under load on either runner. The file now sets `jest.setTimeout(60_000)`; nothing else changed. Re-run of the full suite after it: 838/838, 48 s, I01 at 5 266 ms (`g1/planner-full-jest-2.log`), which confirms the margin was needed. Lint and `tsc` clean (`g1/lint-g1.log`).
+
+**Rulings:**
+1. **S-36a's failure point: accepted.** The fixed trigger re-arms at the run's end; the first assertion that can see that is the run-shape check "handle `null` after the run" (`assertRunShape`, labelled `I01 first run`), which runs before the count line. Same cause (a new timer armed by a save during the run), so the sensitivity proves what it must: a fixed trigger makes I01 fail. At an upstream bump, a fix may surface at the shape line, the count line, `runs.length` or the empty search depending on its form; each is a correct alarm, and I06 tells the reader to redo P3. No change.
+2. **`nanoid` mock: sound, cannot mask a failure.** In the CLI copy only `uuid.js` (and `services/profileConfig`) import `nanoid`; `uuid.create()`, the id generator `Note.save` and `Folder.save` use, is `uuid` v4. Every mocked function throws when called, and the module-level `customAlphabet(…)` call only builds the throwing function. So the mock can turn a green test red but never a red one green. It is a `jest.doMock` in this file's registry, resolved through the same `createRequire`; the full suite (838) shows no leak.
+3. **`@joplin/utils/Logger` through the exports map:** accepted (the same module).
+4. **Sensitivity order:** accepted. Running S-36a/b on the committed test is stronger than before the commit. S-35a ran on the uncommitted WO-3 spec; the planner's M2-AC6 run on the committed head closes that gap. The upload gate on `test-results/e2e` only: accepted (the gate works per file; CI runs it on `test-results` and `playwright-report`, which the first `main` run shows).
+5. **`drive` cap 200 000: sound, cannot mask a failure.** The cap is a failure bound only: `drive` throws if the promise has not settled, it never returns a value early. Measured: 20 000 iterations take about 0.8 s, so the cap is about 8 s real and 2 000 s fake. Advancing fake time inside `drive` cannot hide a second trigger: the timer count is taken when a timer is armed, and `runs.length` is asserted after the 60 s advance. Before `1523587` Jest's 5 s limit would have fired before the cap; now the cap fires first with its message.
+6. **Revert proof after the duration line** (`wo1/s36a.log`, `wo1/s36b.log`, `wo3/s35a.log`): accepted. The duration line closes the command's output, and the lines after it are the separate revert commands' output, which the order asked to log.
+
+**Can WO-3's change alter M2-AC6's pass/fail?** No, as far as reading and four green runs show:
+- `writeSearchTimeline` catches every error, and S-35a proves the verdict survives a throwing recorder. A failure inside the `try` propagates unchanged, because the `finally` neither returns nor throws. Its cost is milliseconds.
+- `onAttempt` runs inside `searchUntilFound`'s `try`, so a throwing callback would turn a found attempt into a retry. The only callback is `Array.push`, which does not throw. A future caller must keep it non-throwing.
+- The NEG step's extra `count()` is read-only, after `toHaveCount(0)` passed. It could only throw if the page were already gone, and then the next assertion fails anyway.
+
+**What the first `main` CI run must show** (e2e.yml on `ubuntu-26.04` and `ubuntu-26.04-arm`; ci.yml on `ubuntu-24.04` and `ubuntu-24.04-arm`):
+1. ci.yml unit job, both runners: `corepack yarn test` green, including S1-36-I01 to I06 (the **first x64 evidence of AC36**: the lib and its `sqlite3` binding load on x64) and S1-35-U01 to U08. `test-results-ci-<runner>` holds `test-results/search-1/ac36-results.json` with the four Pi rows exactly (defect F/T, control1 T/T, control2 F/T, plain F/T).
+2. e2e.yml, both runners: in `test-results-e2e-<runner>`, `test-results/e2e/output/m2-s3-search-…-chromium/search-index-timeline.json`. On a retry, also the `-retry1` folder's file, one per attempt. The upload gate step must succeed, and it must not redact or remove that file.
+3. Each timeline parses, has exactly the D3 keys, a 32-hex `target`, at least one run, and a verdict in {`overlap`, `no-overlap`, `undetermined`}. `passed` must match the JUnit result of that attempt, and `headlessCycleMs` must equal the JUnit `cycle` annotation. No JUnit `search-timeline-error` annotation.
+4. WO-T: the tally tool on the downloaded artifacts prints `N timeline(s)`, one row per runner × verdict, and both D8 counts. P1 predicts that `overlap` attempts appear only where the headless cycle is near 8 to 10 s. **Any M2-AC6 failure with `no-overlap` is reported at once.**
+
+Until that run is recorded, M2-AC35 and M2-AC36 count as PASS on arm64 with x64 pending, under the definition of done. WO-4 needs no further gate from part 1.

@@ -1039,17 +1039,21 @@ export class SearchScreen {
 
 	// Upstream runs a query only when its text changes, and indexes a synced note about 10 s after it changes
 	// (docs/test-plans/M2-S3.md D3): clear and retype the word, as a user would, until the result shows.
-	public async searchUntilFound(word: string, title: string, opts: { timeoutMs?: number; attemptMs?: number } = {}): Promise<{ attempts: number; ms: number }> {
+	public async searchUntilFound(word: string, title: string, opts: { timeoutMs?: number; attemptMs?: number; onAttempt?: (attempt: { t: number; listed: number }) => void } = {}): Promise<{ attempts: number; ms: number }> {
 		const started = Date.now();
 		let attempts = 0;
 		await waitFor(`the search to list the note titled "${title}"`, async () => {
 			attempts++;
 			await clearLikeUser(this.field());
 			await typeLikeUser(this.field(), word);
+			// SEARCH-1 (M2-AC35): the optional callback only observes the attempt (time of the query, whether the title was listed).
+			const queriedAt = Date.now();
 			try {
 				await this.result(title).waitFor({ timeout: opts.attemptMs ?? 5_000 });
+				opts.onAttempt?.({ t: queriedAt, listed: 1 });
 				return true;
 			} catch {
+				opts.onAttempt?.({ t: queriedAt, listed: 0 });
 				return undefined;
 			}
 		}, { timeoutMs: opts.timeoutMs ?? 180_000, intervalMs: 250 });
