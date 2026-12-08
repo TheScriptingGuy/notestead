@@ -475,3 +475,31 @@ All 25 attempts have verdict `overlap` (the run read the burst; `runInserted` = 
 All 25 attempts: verdict `no-overlap`, outcome `indexed` (durations 85 to 129 s; rows in `wo6/bulkctl-attempts.json`).
 - Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_BULKCTL_ATTEMPTS=25 S1_37_TEST_TIMEOUT_MIN=90 T=100m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-BULKCTL`. **PASS**, 2538 s (test 42.2 min), exit 0.
 - 0 invalid, **0 defects (0/25, Wilson 0.0 to 13.3 %)**, 0 `against`, no `heal-failed`. The bulk negative control holds. No SQLite failure. Only `byparr` remains.
+
+#### Part 3 summary (WO-6 and WO-7)
+| Variant | Run | n (valid) | invalid | defects k | k/n | Wilson 95 % | `against` | Duration | Log |
+|---|---|---|---|---|---|---|---|---|---|
+| HELD | 1 | 25 | 0 | 8 | 8/25 | 17.2 to 51.6 % | 0 | 2940 s, exit 0 | `wo6/held.log` |
+| NEG | 2 | 25 | 0 | 0 | 0/25 | 0.0 to 13.3 % | 0 | 2683 s, exit 0 | `wo6/neg.log` |
+| BULK | 3 | 24 | 1 | 0 | 0/24 | 0.0 to 13.8 % | 0 | 3711 s, exit 1 (L20) | `wo6/bulk.log` |
+| BULKCTL | 4 | 25 | 0 | 0 | 0/25 | 0.0 to 13.3 % | 0 | 2538 s, exit 0 | `wo6/bulkctl.log` |
+
+- **HELD per cell:** 9.6 s 1/5, 9.8 s 2/5, 10.0 s 4/5, 10.2 s 1/5, 10.4 s 0/5 (per-cell intervals in the run 1 table). Every defect has verdict `overlap`, `runInserted: 0`, the decryption start 0.5 to 1.2 s inside a 1.4 to 2.5 s run. Every `no-overlap` attempt (17) was `indexed`. **D7: reproduced in the browser (8 attempts); consistent with the hypothesis for the HELD, NEG and BULKCTL variants** (no defect with `no-overlap` or `undetermined`, none in NEG or BULKCTL, no `heal-failed`; every defect healed with one notebook change).
+- **BULK:** 24 of 24 valid attempts `overlap`/`indexed` (the run read the burst, `runInserted` = N): D8's "overlap, indexed in the same run", as the planner predicted. 0 of 24 is a valid result.
+- **Invalid attempts:** 1 in 100 (BULK attempt 10, N = 30, `invalid:not-in-web-list`, caused by the run's L20 SQLITE_IOERR on `SELECT notes`; stale check 10/10, not a masked miss; would-be defects: 0). Upper bound for BULK with it: (0 + 0)/(24 + 0) = 0.
+- **Stop rules:** none hit in any run. L20: 1 qualifying occurrence in the whole campaign (BULK), recorded, not re-run. L22 and L25: none.
+- **Durations (Playwright test time):** HELD 46.6 min, NEG 42.3, BULK 53.3, BULKCTL 42.2; all well below their caps (65, 74, 90, 90). Per attempt: HELD 89 to 134 s, NEG 92 to 132 s, BULK 115 to 155 s, BULKCTL 85 to 129 s.
+- The first defect attempt of HELD (attempt 3) and its AC35 timeline are in `wo6/held-attempts.json`; the BULK failure's full attachments (redacted by the fixture) are in `wo6/bulk-evidence/`.
+
+#### RU-16 (WO-7), at the head `988c4a6` (`wo7/`)
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn lint` | exit 0 | 101 s | `wo7/lint.log` |
+| `corepack yarn jest tests/unit/harness tests/integration/harness tests/integration/search-1` | 62 suites, 613 tests passed | 40 s | `wo7/jest.log` |
+| `corepack yarn test:acceptance` (run 1) | 328 of 329 passed, 2 failures: CI-T-03 and M1-AC1 NEG | 883 s, exit 1 | `wo7/acceptance.log` |
+| `corepack yarn test:acceptance` (run 2, clean tree) | 328 of 329 passed, 1 failure: CI-T-03 | 870 s, exit 1 | `wo7/acceptance-2.log` |
+
+## Findings (executor)
+1. **CI-T-03 fails, and has since the AC37 spec was added (`43c7f8c`).** `tests/acceptance/ci-m2-s2/timeouts.test.mts:114` reads every `.setTimeout(...)` in `tests/e2e/**` and can only evaluate numbers, `longSpecTimeoutMs`, and sums and products of them. The spec's `test.setTimeout(cells.length * 4 * 60_000 + 10 * 60_000)` (and, since `51b0602`, `numbers('S1_37_TEST_TIMEOUT_MIN', [...]) * 60_000`) cannot be evaluated (`cannot evaluate the timeout expression`). Even if it could, the test also requires every timeout at or below `longSpecTimeoutMs` (25 min), and the campaign needs 65 to 90 min. **Not fixed by me:** it needs a planner decision (an allow-list for `@characterisation @search-1` specs in the acceptance test, or a different timeout mechanism); the AC37 spec never runs in CI (D9: opt-in on the Pi), but the acceptance suite does, so `main` would be red on it. The harness-module rule of WO-6/G2 asked for these acceptance suites to pass; I did not run them before WO-6 because the order did not ask for it, which is why it shows only now.
+2. **M1-AC1 NEG failed in the first RU-16 acceptance run because of my own working tree:** I edited `docs/testing/strategy.md` while the run was in progress, and the test asserts a clean tree after its lint fixtures. The second run, started with a clean tree after the commit, passes it. Both logs are kept.
+3. **L20 in BULK (qualifying, `SELECT notes`, SQLITE_IOERR)** made the run's Playwright exit code 1 after all 25 attempts had finished, and invalidated attempt 10. See run 3.
