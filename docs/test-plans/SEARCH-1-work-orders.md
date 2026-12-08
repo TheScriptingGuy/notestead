@@ -15,13 +15,13 @@ The cheap, decisive evidence comes first: AC36 in Node (minutes), then AC35's re
 | 4 | WO-4 RED: AC37 harness unit (S1-37-U01, U02) and the spec | `test(harness)`, `test(e2e)` | 10 min | fails for the stated reasons only |
 | 5 | WO-5 GREEN: harness, S1-37-CAL, S-37a | `test(harness)`, `test(e2e)` | 10 min unit, 60 min CAL | CAL recorded; hold proven; S-37a as stated |
 | G2 | **HARD STOP**: CAL numbers to the planner; the planner writes the campaign grid and the per-variant `T` into the plan | (planner) `docs(test-plans)` | | grid committed; A1 answered |
-| 6 | WO-6 campaign: HELD, NEG, BULK, BULKCTL (one run each, one at a time) | none | from G2 (provisional caps below) | each run recorded; stop rules |
+| 6 | WO-6 campaign: HELD, NEG, BULK, BULKCTL (one run each, one at a time) | none | G2 grid: 75, 84, 100, 100 min | each run recorded; stop rules |
 | 7 | WO-7 record, RU-16, strategy entry | `docs(test-plans)`, `docs(testing)` | 20 min per RU-16 command | planner writes the finding (AC38) |
 | T | WO-T the CI tally (planner) | `docs(test-plans)` | | after A4 |
 
 ## Rules
 Part A's rules of `docs/test-plans/M2-S7-work-orders.md` apply (trailers, commit subjects, paths, RED-first, no sleeps, no `.only`/skip/`fixme`/`waitForTimeout`, never weaken an assertion, one heavy job at a time, 1 worker, never download a browser, keep the test images). In addition, or instead:
-- **Branch:** `feat/SEARCH-1-e2ee-search-index`. WO-0 checks it. Never switch, never push.
+- **Branch:** `feat/SEARCH-1-e2ee-search-index` for WO-0 to G1 (merged); `feat/SEARCH-1-ac37-browser` from WO-4 on (G2 ruling 1). Never switch, never push.
 - **Trailers**, at the end of every commit message:
   ```
   Agent: qa-specialist
@@ -128,22 +128,50 @@ Append `## Results` part 1 to `docs/test-plans/SEARCH-1.md`: per test ID, PASS/F
 ## G2 HARD STOP
 Append CAL's numbers to `## Results` part 2 and stop. **The planner** then writes `## Campaign grid` into the plan: HELD's five offsets (centred on 10 s + λ − Δ, so the decryption starts inside the run, ± 0.2 s steps), BULK's N₀ (D6) and its five values, and each variant's `T` = ⌈1.5 × CAL's minutes per attempt × attempts⌉ + 15 min, never over 150 min. Provisional caps until then: HELD 75 min, NEG 75 min, BULK 110 min, BULKCTL 45 min. The architect's answer to A1 is needed before WO-6.
 
+## G2 ruling (planner, 2026-12-08)
+G2 is passed. The details are in `SEARCH-1.md`: "G2 planner check" under Results, `## Campaign grid`, and D5's and D7's amendments of 2026-12-08. In short:
+- The calibration is accepted: the hold is proven and the defect was seen once at 10.0 s.
+- D5 is amended to the press-Synchronise flow.
+- The eight deviations of part 2 are ruled on (1 to 3, 7 and 8 accepted; 4 to 6 accepted with a planner change already committed in the spec).
+- The grid below replaces the provisional caps.
+- A1 is answered (M2-AC37 amended), so WO-6 may start.
+
+The planner's spec changes, committed with the ruling (`tests/e2e/search-1/search-index-overlap.spec.ts`):
+1. `plainBody()` guards every `POST /notes` body.
+2. `decrypt-end` counts as an arming event in the quiescence rule.
+3. `attempts.json` is written after every attempt.
+4. `S1_37_TEST_TIMEOUT_MIN` sets Playwright's timeout.
+
 ## WO-6 campaign
-One command per variant, in this order, each in the background with the grid's `T`, the next only after the previous exited and its stack is gone (`podman ps -a`):
+One command per run, in this order, each in the background with its `T`. Start the next only after the previous one has exited and its stack is gone (`podman ps -a`; the exited `byparr` container is not a test stack). Before each run, write its env to `$V/wo6/<run>-env.log` (`env | grep -E '^(S1_37_|NOTESTEAD_)' | grep -v TOKEN`), because `run` truncates the log.
 ```sh
-e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 T=<grid> run $V/wo6/held.log    corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-HELD
-e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 T=<grid> run $V/wo6/neg.log     corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-NEG
-e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 T=<grid> run $V/wo6/bulk.log    corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep "S1-37-BULK "
-e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 T=<grid> run $V/wo6/bulkctl.log corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-BULKCTL
+e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_HELD_OFFSETS=9.6,9.8,10.0,10.2,10.4 S1_37_HELD_REPS=5 S1_37_TEST_TIMEOUT_MIN=65 T=75m  run $V/wo6/held.log    corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-HELD
+e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_NEG_ATTEMPTS=25                                S1_37_TEST_TIMEOUT_MIN=74 T=84m  run $V/wo6/neg.log     corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-NEG
+e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_BULK_NS=20,23,25,28,30 S1_37_BULK_REPS=5       S1_37_TEST_TIMEOUT_MIN=90 T=100m run $V/wo6/bulk.log    corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep "S1-37-BULK "
+e2e_pre; NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_BULKCTL_ATTEMPTS=25                            S1_37_TEST_TIMEOUT_MIN=90 T=100m run $V/wo6/bulkctl.log corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-BULKCTL
 ```
-After each, copy `attempts.json` to `$V/wo6/<variant>-attempts.json`, and keep the first `defect` attempt's trace and console (redacted, as the fixture attaches them).
+After each run:
+- Copy `attempts.json` to `$V/wo6/<run>-attempts.json`. It is written after every attempt, so it also exists after a timeout.
+- Keep the first `defect` attempt's trace and console, redacted, as the fixture attaches them.
+- Record the run's line under Results part 3 (attempts, k/n per cell, invalid count, duration) before starting the next run.
 
 **Stop rules (stop the campaign, record, report):**
-- D7's "against the hypothesis" events: a `defect` with `no-overlap` or `undetermined`; any `defect` in NEG or BULKCTL; any `heal-failed`.
-- More than 4 `invalid` attempts in one variant (the forcing is not working as planned).
-- A run hits its `T`.
+- D7's "against the hypothesis" events, that is, any row whose `against` is not `null`:
+  - a `defect` with `no-overlap` or `undetermined`;
+  - any `defect` in NEG or BULKCTL;
+  - any `heal-failed`.
+- More than 4 `invalid` attempts in one run.
+- A **masked miss**: an `invalid` attempt whose stale check listed fewer notes than it expected (`stale.listed < stale.expected`), when **any** of these holds:
+  - the attempt is in NEG or BULKCTL;
+  - its verdict is not `overlap`;
+  - its heal did not list every note.
+
+  Every other masked miss (HELD or BULK, `overlap`, healed) is not a stop. It is counted apart as "invalid, would-be defect", **never** added to k, and reported with the rate as an upper bound (k + masked)/(n + masked).
+- A run hits its `T` or its Playwright timeout.
 - The L20 tie's third occurrence; a leftover stack you did not start.
-HELD with 0 defects is **not** a stop: run the other variants and record it (D7, A5).
+- A harness failure in an attempt (a thrown step, not an outcome): stop; do not re-run.
+
+HELD with 0 defects is **not** a stop: run the other variants and record it (D7, A5). Never re-run an attempt, a cell or a run, and never change an env value, without the planner.
 
 ## WO-7 record, RU-16, strategy
 1. **RU-16** at the head, each with `T=20m`, logs `$V/wo7/`: `corepack yarn lint`; `corepack yarn jest tests/unit/harness tests/integration/harness tests/integration/search-1`; `corepack yarn test:acceptance`.

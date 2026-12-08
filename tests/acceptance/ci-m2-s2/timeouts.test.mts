@@ -6,7 +6,9 @@
 // ends Playwright at least four minutes before the E2E step does.
 // CI-T-01: playwright.config.ts uses the constants of tests/e2e/support/timeouts.ts. CI-T-02: the global timeout fits the
 // step limit of e2e.yml. CI-T-03: no spec sets a timeout above longSpecTimeoutMs (a describe's, a `setTimeout`'s, and also a per-test
-// `{ timeout }` option, review CI-M2-S2-r1 C4); the M2-S2 specs use it. CI-T-04: two
+// `{ timeout }` option, review CI-M2-S2-r1 C4); the M2-S2 specs use it. Only an exact (file, expression) pair of a spec that CI never
+// runs may exceed it (tests/acceptance/support/characterisationTimeouts.mts, conditions E1 to E4; CI-T-03a checks them on the repo,
+// CI-T-03b shows each one withdraws the exemption; docs/test-plans/SEARCH-1.md, "CI-T-03 ruling"). CI-T-04: two
 // attempts of the longest spec fit the global timeout.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -14,6 +16,8 @@ import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
+import { declaredTests, exemptionProblems, findExemption, timeoutExemptions } from '../support/characterisationTimeouts.mts';
+import type { ExemptionInputs, TimeoutExemption } from '../support/characterisationTimeouts.mts';
 import { repoRoot } from '../support/repo.mts';
 
 const plan = 'docs/test-plans/CI-M2-S2-x64-arm64.md';
@@ -31,19 +35,23 @@ const loadTimeouts = async (): Promise<Timeouts> => {
 	return (await import(pathToFileURL(path).href)) as Timeouts;
 };
 
-interface LoadedConfig { globalTimeout?: number; use?: { actionTimeout?: number; navigationTimeout?: number } }
+interface LoadedConfig { globalTimeout?: number; grepInvert?: unknown; use?: { actionTimeout?: number; navigationTimeout?: number } }
 
-// The config as Playwright would see it, evaluated with CI set or not (it reads process.env.CI when it is loaded).
+// The config as Playwright would see it, evaluated with CI set or not (it reads process.env.CI when it is loaded), and with
+// NOTESTEAD_CHARACTERISATION_TESTS unset, as every CI run has it (CI-T-03a, E4), whatever the shell running this suite has.
 const loadConfig = async (ci: boolean): Promise<LoadedConfig> => {
 	const saved = process.env.CI;
+	const savedCharacterisation = process.env.NOTESTEAD_CHARACTERISATION_TESTS;
 	if (ci) process.env.CI = '1';
 	else delete process.env.CI;
+	delete process.env.NOTESTEAD_CHARACTERISATION_TESTS;
 	try {
 		const module = (await import(`${pathToFileURL(configPath).href}?ci=${ci}`)) as { default: LoadedConfig };
 		return module.default;
 	} finally {
 		if (saved === undefined) delete process.env.CI;
 		else process.env.CI = saved;
+		if (savedCharacterisation !== undefined) process.env.NOTESTEAD_CHARACTERISATION_TESTS = savedCharacterisation;
 	}
 };
 
@@ -70,21 +78,60 @@ const evaluate = (expression: string, file: string, longSpecTimeoutMs: number): 
 	return text.split('+').reduce((sum, term) => sum + term.split('*').reduce((product, factor) => product * Number(factor.trim()), 1), 0);
 };
 
-const specTimeouts = (longSpecTimeoutMs: number): { file: string; expression: string; ms: number }[] => specFiles(e2eDir).flatMap(path => {
-	const file = relative(repoRoot, path);
-	const source = readFileSync(path, 'utf8');
-	assert.doesNotMatch(source, /\bslow\(\)/, `${file}: test.slow() would triple the timeout`);
-	const found: { file: string; expression: string; ms: number }[] = [];
-	for (const m of source.matchAll(/describe\.configure\(\{[^}]*?\btimeout:\s*([^,}]+?)\s*[,}]/g)) found.push({ file, expression: m[1], ms: evaluate(m[1], file, longSpecTimeoutMs) });
-	for (const m of source.matchAll(/\.setTimeout\(\s*([^)]+?)\s*\)/g)) found.push({ file, expression: m[1], ms: evaluate(m[1], file, longSpecTimeoutMs) });
-	// A per-test options object after a string title. The title may contain commas, so the literal is matched.
-	const titled = /\btest(?:\.\w+)?\(\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)\s*,\s*\{([^}]*)\}/g;
-	for (const m of source.matchAll(titled)) {
-		const t = /\btimeout:\s*([^,}]+?)\s*(?:,|$)/.exec(m[1]);
-		if (t) found.push({ file, expression: t[1], ms: evaluate(t[1], file, longSpecTimeoutMs) });
+// The argument of each `.setTimeout(` call, up to its matching parenthesis (an argument may itself contain calls, SEARCH-1).
+const setTimeoutArguments = (source: string): string[] => [...source.matchAll(/\.setTimeout\(/g)].map(m => {
+	const start = (m.index ?? 0) + m[0].length;
+	let depth = 1;
+	let i = start;
+	for (; i < source.length && depth > 0; i++) {
+		if (source[i] === '(') depth++;
+		else if (source[i] === ')') depth--;
 	}
-	return found;
+	return source.slice(start, i - 1).trim();
 });
+
+// The inputs of an exemption's conditions, read from the repo (CI-T-03, CI-T-03a).
+const githubFiles = (dir: string): string[] => existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? githubFiles(join(dir, e.name)) : [join(dir, e.name)]) : [];
+const exemptionInputs = async (exemption: TimeoutExemption): Promise<ExemptionInputs> => {
+	const path = join(repoRoot, exemption.file);
+	const scripts = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }).scripts ?? {};
+	return {
+		exemption,
+		source: existsSync(path) ? readFileSync(path, 'utf8') : undefined,
+		grepInvertLocal: (await loadConfig(false)).grepInvert,
+		grepInvertCi: (await loadConfig(true)).grepInvert,
+		ciTexts: [
+			...githubFiles(join(repoRoot, '.github')).map((f): [string, string] => [relative(repoRoot, f), readFileSync(f, 'utf8')]),
+			...Object.entries(scripts).map(([name, text]): [string, string] => [`package.json scripts.${name}`, text]),
+		],
+	};
+};
+
+// Every timeout a spec sets. A listed exemption whose conditions all hold is reported apart and not evaluated.
+const specTimeouts = async (longSpecTimeoutMs: number): Promise<{ checked: { file: string; expression: string; ms: number }[]; exempt: { file: string; expression: string }[] }> => {
+	const checked: { file: string; expression: string; ms: number }[] = [];
+	const exempt: { file: string; expression: string }[] = [];
+	for (const path of specFiles(e2eDir)) {
+		const file = relative(repoRoot, path).split('\\').join('/');
+		const source = readFileSync(path, 'utf8');
+		assert.doesNotMatch(source, /\bslow\(\)/, `${file}: test.slow() would triple the timeout`);
+		const expressions: string[] = [];
+		for (const m of source.matchAll(/describe\.configure\(\{[^}]*?\btimeout:\s*([^,}]+?)\s*[,}]/g)) expressions.push(m[1]);
+		expressions.push(...setTimeoutArguments(source));
+		// A per-test options object after a string title. The title may contain commas, so the literal is matched.
+		const titled = /\btest(?:\.\w+)?\(\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)\s*,\s*\{([^}]*)\}/g;
+		for (const m of source.matchAll(titled)) {
+			const t = /\btimeout:\s*([^,}]+?)\s*(?:,|$)/.exec(m[1]);
+			if (t) expressions.push(t[1]);
+		}
+		for (const expression of expressions) {
+			const exemption = findExemption(file, expression);
+			if (exemption && exemptionProblems(await exemptionInputs(exemption)).length === 0) exempt.push({ file, expression });
+			else checked.push({ file, expression, ms: evaluate(expression, file, longSpecTimeoutMs) });
+		}
+	}
+	return { checked, exempt };
+};
 
 describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => {
 	it('CI-T-01 playwright.config.ts bounds every action and navigation, and the CI run', async () => {
@@ -113,12 +160,61 @@ describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => 
 
 	it('CI-T-03 no spec sets a timeout above longSpecTimeoutMs, and the three M2-S2 specs use it', async () => {
 		const t = await loadTimeouts();
-		const all = specTimeouts(t.longSpecTimeoutMs);
+		const { checked: all } = await specTimeouts(t.longSpecTimeoutMs);
 		for (const e of all) assert.ok(e.ms <= t.longSpecTimeoutMs, `${e.file}: timeout ${e.expression} = ${e.ms / 60_000} min is above longSpecTimeoutMs (${t.longSpecTimeoutMs / 60_000} min)`);
 		for (const spec of ['notes.spec.ts', 'notebooks-tags.spec.ts', 'todos.spec.ts']) {
 			const source = readFileSync(join(e2eDir, 'm2-s2', spec), 'utf8');
 			assert.match(source, /describe\.configure\(\{ timeout: longSpecTimeoutMs \}\)/, `tests/e2e/m2-s2/${spec} sets test.describe.configure({ timeout: longSpecTimeoutMs })`);
 		}
+	});
+
+	it('CI-T-03a every timeout exemption is used, and holds: exact expression, only @characterisation tests, excluded by default, never enabled on CI', async () => {
+		for (const e of timeoutExemptions) {
+			const problems = exemptionProblems(await exemptionInputs(e));
+			assert.deepEqual(problems, [], `${e.file}: the CI-T-03 exemption (${e.reason}) does not hold:\n${problems.join('\n')}`);
+		}
+		const t = await loadTimeouts();
+		const { exempt } = await specTimeouts(t.longSpecTimeoutMs);
+		for (const e of timeoutExemptions) {
+			assert.ok(exempt.some(x => x.file === e.file && x.expression === e.expression), `${e.file}: the exemption for ${e.expression} is listed but CI-T-03 never met that timeout; remove it`);
+		}
+		assert.equal(exempt.length, timeoutExemptions.length, 'each listed exemption covers exactly one timeout');
+	});
+
+	// CI-T-03b: the negative controls of the exemption (docs/test-plans/SEARCH-1.md, "CI-T-03 ruling"). Synthetic inputs,
+	// so each condition is shown to withdraw the exemption without editing the repo.
+	it('CI-T-03b a characterisation timeout exemption is withdrawn when any of its conditions fails (negative controls)', () => {
+		const exemption: TimeoutExemption = { file: 'tests/e2e/x/long.spec.ts', expression: 'longMs()', reason: 'control' };
+		const tagged = (title: string): string => `test('${title}, with a comma', { tag: ['@characterisation', '@x'] }, run);`;
+		const good = `const run = async () => { test.setTimeout(longMs()); };\ntest.describe('d', () => {\n${tagged('A')}\n${tagged('B')}\n});\n`;
+		const base: ExemptionInputs = { exemption, source: good, grepInvertLocal: /@network|@characterisation/, grepInvertCi: /@characterisation/, ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test']] };
+		assert.deepEqual(exemptionProblems(base), [], 'the control case itself holds');
+		assert.deepEqual(declaredTests(good), { total: 2, characterisation: 2 });
+		const cases: [string, Partial<ExemptionInputs>, RegExp][] = [
+			['the spec is gone', { source: undefined }, /^E1 .* does not exist/],
+			['the expression was edited', { source: good.replace('longMs()', 'longMs() * 2') }, /^E1 .* no longer sets/],
+			['a CI-run test in the file (no tag)', { source: `${good}test('C', async () => {});\n` }, /^E2 .*1 of 3 tests are not tagged @characterisation/],
+			['a CI-run test in the file (another tag)', { source: `${good}test('C', { tag: '@network' }, run);\n` }, /^E2 .*1 of 3 tests/],
+			['a test.only without the tag', { source: `${good}test.only('C', run);\n` }, /^E2 .*1 of 3 tests/],
+			['no test at all', { source: 'test.setTimeout(longMs());\n' }, /^E2 .* declares no test/],
+			['the config runs characterisation tests locally', { grepInvertLocal: /@network/ }, /^E3 .*\(locally\)/],
+			['the config has no exclusion with CI set', { grepInvertCi: undefined }, /^E3 .*\(with CI set\)/],
+			['a workflow enables them', { ciTexts: [['.github/workflows/nightly.yml', "env:\n  NOTESTEAD_CHARACTERISATION_TESTS: '1'"]] }, /^E4 \.github\/workflows\/nightly\.yml mentions NOTESTEAD_CHARACTERISATION_TESTS/],
+			['a workflow replaces the exclusion', { ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test --grep-invert @network']] }, /^E4 .* mentions --grep-invert/],
+			['a package.json script enables them', { ciTexts: [['package.json scripts.e2e', 'NOTESTEAD_CHARACTERISATION_TESTS=1 playwright test']] }, /^E4 package\.json/],
+		];
+		for (const [name, change, expected] of cases) {
+			const problems = exemptionProblems({ ...base, ...change });
+			assert.ok(problems.some(p => expected.test(p)), `${name}: expected a problem matching ${expected}, got ${JSON.stringify(problems)}`);
+		}
+		// The exemption is an exact (file, expression) pair: the same expression elsewhere, or another expression in the
+		// exempt file, is not exempt (CI-T-03 then evaluates it as usual and rejects it).
+		const real = timeoutExemptions[0];
+		assert.ok(findExemption(real.file, real.expression), 'the listed pair is found');
+		assert.equal(findExemption('tests/e2e/m2-s3/search.spec.ts', real.expression), undefined, 'the same expression in another spec is not exempt');
+		assert.equal(findExemption(real.file, '90 * 60_000'), undefined, 'another expression in the exempt spec is not exempt');
+		assert.ok(evaluate('90 * 60_000', real.file, 25 * 60_000) > 25 * 60_000, 'an unlisted long number in the exempt spec is evaluated and is over the bound');
+		assert.throws(() => evaluate("numbers('X', [1])[0] * 60_000", real.file, 25 * 60_000), /cannot evaluate/, 'an unlisted expression that cannot be evaluated still fails');
 	});
 
 	it('CI-T-04 a test and its CI retry fit inside the global timeout', async () => {
