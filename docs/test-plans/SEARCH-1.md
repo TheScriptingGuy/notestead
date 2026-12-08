@@ -62,12 +62,14 @@ The CI tally ("every M2-AC6 attempt in the e2e runs on `main` while SEARCH-1 is 
   3. **Heal:** one unrelated web-UI change (a new notebook, `createNotebook`), no other action; wait for a `SearchEngine/syncTables: End` whose start is after the change (bound: 10 s + **15 s margin** = 25 s from the click; the margin covers λ, the Pi's run length and console delivery); then retype `W` once; every note must be listed within 5 s.
   4. A heal that does not list the note is recorded `heal-failed` (a finding: stop rule), never retried.
 - **D5 Forcing the overlap in the browser: a held download (AC37).** On the web, every note or folder dispatch schedules a sync **1 s** later (`registry.ts:72-78`, `syncAsYouTypeInterval` = 1000 off Electron, from the same middleware), so a target already on the server is downloaded about 1 s after any arming change, long before the run. The spec therefore holds the **target's content GET** (`…/items/root:/<id>.md:/content`) with `context.route` until a chosen release time after the arming click, then lets it through unchanged. Only the delivery time of one response is shaped: the app, proxy, server and data are real (a slow network does the same). The `held` variant sweeps the release offset; the `neg` variant is the same flow with the release after the arming run has ended (the index idle). The network recorder already sees the worker's fetch of that path (47704875993's `network.log` lists the target's content GET twice, `page` then `sw`); WO-5 proves the hold works on it before any campaign run.
+  - *Amended 2026-12-08 (G2; found by CAL run 1, `wo5/cal-run1-flow-defect.log`):* the change does **not** download anything. The middleware schedules the sync after a note or folder dispatch with `{ syncSteps: Synchronizer.partialSyncSteps }` (`upstream:packages/app-mobile/root.tsx:164`), and `partialSyncSteps = ['update_remote', 'delete_remote']` (`upstream:packages/lib/Synchronizer.ts:85`), with no `delta`. So a target already on the server waits for the next **full** sync: the periodic one (about 75 to 80 s on the Pi) or a press of Synchronise. The forcing is therefore: (1) the hold is installed on the target's content path; (2) the headless creates and uploads the target; (3) the arming change (`createNotebook`, stamped `arm` just before Save); (4) **at once, a press of Synchronise** (`syncWebOnce`, started without awaiting it), whose content GET for the target is held; (5) the release at the cell's offset after `arm` (HELD) or 2 s after the arming run's `End` (NEG); (6) the sync completes and the attempt continues. The held request is the **service worker's** GET (`sw`); no `page` request for the target's content was seen in the five CAL attempts. The arming run starts λ = 0.41 to 0.64 s after 10 s, the held GET arrives 2.6 to 4.7 s after `arm` (so offsets below about 5 s cannot be held), and the decryption starts Δ = 1.25 to 1.61 s after the release. The earlier text ("a target already on the server is downloaded about 1 s after any arming change") is wrong for app-mobile at `v3.7.21` and is kept above only as the plan's history.
 - **D6 Bulk variant (AC37).** No hold. The headless creates N notes in a fresh notebook, each with the shared word `W` and its own word `W_i`, uploads them, and the web downloads them in one sync (sync button). The first `createLocal` arms the timer; the burst's decryption tail must end inside the run that starts 10 s later. N is set from a calibration attempt (WO-5): N₀ = ⌈(10 s + ½ · run length) / (per-note download + per-note decryption)⌉, swept over {0.8, 0.9, 1.0, 1.1, 1.2} · N₀, four attempts each. The stale check queries `W_i` for the last 10 notes in download order and for the first 2 (controls), which avoids counting rows in a virtualised list.
 - **D7 What counts as reproduced (AC37).**
   - **Reproduced in the browser:** at least one attempt with verdict `overlap`, field control passed, stale check missing a note that REST holds and the web note list shows decrypted, and the heal listing it.
   - **Consistent with the hypothesis:** every defect attempt is `overlap`, and `neg` (20 attempts) and `bulk-control` (10 attempts) have **0** defects.
   - **Against the hypothesis (stop and report):** a defect with `no-overlap` or `undetermined`, a defect in `neg` or `bulk-control`, or a `heal-failed`.
   - Rates are reported as k/n per variant and per sweep cell, with a Wilson 95 % interval. 0 of 20 is a valid result (the story says so).
+  - *Amended 2026-12-08 (G2):* every variant runs **25** attempts (NEG was 20, BULKCTL 10). The stop rule allows at most 4 `invalid` per variant, so a completed run keeps at least 21 valid attempts, above the story's 20. `n` in a rate is the number of valid attempts. Invalid attempts are reported, never replaced, and never re-run (G2 ruling 5).
 - **D8 The tally's refutation rule (AC35; Asks A2).** The story says a **pass** with `overlap` and no later run refutes the hypothesis. By AC36's control S1-36-I02, a pass with `overlap` is expected whenever the decrypted save's change row is read before the run's last read, and the console cannot see that boundary. The plan reports the literal rule's count, and applies this rule for the finding: **a failure with `no-overlap`** refutes the hypothesis; a pass with `overlap` is counted and reported as "overlap, indexed in the same run" with its decryption offsets.
 - **D9 Not gating, and where each test runs.**
   - AC35 unit and AC36 integration run in `corepack yarn test` (both CI runners, ci.yml). AC36 is meant to fail at the bump that fixes or moves upstream's code: that is the "loud" signal the story asks for.
@@ -126,12 +128,39 @@ Every E2E and integration test asserts on data (REST or the DB through upstream'
 - AC37 on CI (A5) and Firefox.
 
 ## Asks for the architect and the orchestrator
-- **A1 (architect): AC37's heal probe.** P2 shows that an untouched query cannot re-run. The plan uses D4 (a retyped stale check after quiescence, a field control, then the heal and one retype). Please amend M2-AC37's "no retyping of the query" accordingly, or rule otherwise before WO-6.
+- **A1 (architect): AC37's heal probe.** P2 shows that an untouched query cannot re-run. The plan uses D4 (a retyped stale check after quiescence, a field control, then the heal and one retype). Please amend M2-AC37's "no retyping of the query" accordingly, or rule otherwise before WO-6. *Answered 2026-12-08: the architect amended M2-AC37 to the retype protocol (`docs/backlog/M2.md`, M2-AC37, "Amended 2026-12-08 (A1; plan D4)"). WO-6 may start.*
 - **A2 (architect): AC35's refutation rule.** D8. Please confirm or amend before the finding (WO-8).
 - **A3 (architect, at AC38): how AC39 is proven.** AC36 runs the CLI's `@joplin/lib`, not the web bundle, so a patch on `packages/web-build` (AC39 option 2) would not change AC36's outcome. S-36a shows the shape of a proof (the fixed trigger makes I01 fail); for a real patch the proof must run the patched code: either the same patch applied to a test-only copy for the Node test, or S1-37-HELD as the browser proof. To be written with AC39's own criteria.
 - **A4 (orchestrator): the CI tally needs the recorder on `main`.** Options: (a) after WO-3, merge an AC35 + AC36 increment (lead review of that part; the story stays open), so `main`'s e2e runs collect timelines while AC37 runs on the Pi; (b) start the tally after SEARCH-1 merges and let the finding rest on the three failure consoles, the Pi's passes and AC36/AC37. **The planner recommends (a).**
 - **A5 (orchestrator, only if needed): AC37 on CI.** Not planned. If HELD gives 0 of 20 on the Pi, a `workflow_dispatch`-only, `continue-on-error` step running `--grep @search-1` with `NOTESTEAD_CHARACTERISATION_TESTS=1` and `NOTESTEAD_E2E_OUT=test-results/e2e-search-1` would be the ci-cd specialist's (`.github/**`). Side finding: `playwright.config.ts` says `@characterisation` tests run "nightly in CI", but no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS` (grep of `.github/workflows/`, 2026-12-08); H-SWU-01 and FL1-C01 have therefore never run on CI.
 - **No dependency approval is needed** (D1).
+
+## Campaign grid
+Set by the planner at G2, 2026-12-08, from S1-37-CAL run 2 (`test-results/verify/search-1/wo5/cal-2/calibration.json`). It replaces the provisional caps of the work orders. WO-6 runs it one run at a time, in this order.
+
+**Inputs from CAL.** λ mean 491 ms (409 to 635), Δ mean 1 360 ms (1 246 to 1 605), release to `createLocal` 46 to 127 ms, minutes per attempt: held 1.5746, bulk 2.2469. Per-note download 596 and 598 ms, per-note decryption 8 and 7 ms. Run length 6.76 s at N = 20 and 20.18 s at N = 40.
+
+**HELD offsets: {9.6, 9.8, 10.0, 10.2, 10.4} s after `arm`.** The work orders' formula centres the grid on 10 s + λ − Δ = 9.13 s, where the decryption **starts** as the run starts. CAL shows that this centre is the wrong boundary:
+- At 8.5 and 9.0 s the decryption started 460 and 156 ms **before** the run. Its save was read in the same run (`Inserted: 1`, indexed): AC36's control 1.
+- At 9.5 s it started 205 ms into a 290 ms run that ended before the save. A new timer was armed and a run 10 s later indexed it: control 2.
+- At 10.0 s it started 934 ms into a 2 074 ms run (the press's sync was still open when the run started) and was never indexed: the defect.
+
+The defect needs the decrypted **save** after the run's last read and before its end. So the grid places the decryption start inside the run: by the means, offset − 9.13 s gives +0.47, +0.67, +0.87, +1.07 and +1.27 s into the run. That brackets the CAL defect (+0.93 s), keeps 9.6 s next to the short-run case, and puts 10.4 s on the late edge. The ±0.2 s steps follow the work orders. The λ + Δ jitter (about ±0.3 s) blurs neighbouring cells, which the per-cell k/n shows. All offsets are well after the held GET's arrival (at most 4.7 s).
+
+**BULK N: {20, 23, 25, 28, 30}.** D6's N₀ = ⌈(10 s + ½ · L(N₀)) / (597 + 7.5 ms)⌉, with the run length L interpolated linearly between CAL's two points (L(N) = 6.759 + 0.6709 · (N − 20) s). The fixed point is N = 24.8, so N₀ = 25. The sweep is {0.8, 0.9, 1.0, 1.1, 1.2} · N₀, rounded half up. **Prediction, recorded before the run:** both CAL runs gave N = 20 and N = 40 as `overlap`, indexed in the same run (4 of 4, including CAL run 1's bulk attempts). On the Pi the run indexes the burst more slowly than the burst arrives, so the run reads the tail. A 0 of 25 here is a valid result (the story) and is expected to be D8's "overlap, indexed in the same run" category.
+
+**NEG and BULKCTL.** NEG releases 2 s after the arming run's `End` (D5). BULKCTL uses N = 3: three downloads within about 2 s, decrypted long before the run 10.8 s later.
+
+**Caps.** T = ⌈1.5 × minutes per attempt × attempts⌉ + 15 min, never over 150. NEG's minutes per attempt are CAL's held mean plus 0.25 min: the release comes about 4 s later and the target's own index run is a separate run about 10 s later (CAL attempt 4, with a second run, took 91 s against 79 to 80 s). BULKCTL uses the bulk mean, a conservative value for N = 3. `S1_37_TEST_TIMEOUT_MIN` = T − 10, so that Playwright's own timeout ends a slow run with its teardown and logs before the shell's `timeout` kills it. `attempts.json` is written after every attempt, so a capped run keeps what it finished.
+
+| Run | Order | Attempts | Env | Basis (min/attempt) | Expected | `T` | `S1_37_TEST_TIMEOUT_MIN` |
+|---|---|---|---|---|---|---|---|
+| HELD | 1 | 25 (5 offsets × 5) | `S1_37_HELD_OFFSETS=9.6,9.8,10.0,10.2,10.4 S1_37_HELD_REPS=5` | 1.5746 | about 45 min | `75m` | 65 |
+| NEG | 2 | 25 | `S1_37_NEG_ATTEMPTS=25` | 1.8246 | about 50 min | `84m` | 74 |
+| BULK | 3 | 25 (5 N × 5) | `S1_37_BULK_NS=20,23,25,28,30 S1_37_BULK_REPS=5` | 2.2469 | about 60 min | `100m` | 90 |
+| BULKCTL | 4 | 25 (N = 3) | `S1_37_BULKCTL_ATTEMPTS=25` | 2.2469 | about 45 to 60 min | `100m` | 90 |
+
+Cells run in round-robin order (offset 1 to 5, then again), so drift over a run (a growing profile, a warmer Pi) spreads over every cell.
 
 ## Disputes
 *(none)*
@@ -285,3 +314,72 @@ Deviations from the orders:
 7. S-37a's sensitivity edit changed `PLANS.CAL` and `holdEnabled` (two lines, both marked), not a route removal inside `attempt`.
 
 Readiness for G2: the harness is green and the hold is proven; the stale check, the heal and the verdict work end to end (one browser defect already seen). Waiting for the planner's campaign grid and the architect's A1 answer (given in `docs/backlog/M2.md`, amended 2026-12-08) before WO-6.
+
+### G2 planner check, QA specialist (Opus), 2026-12-08, Pi arm64
+**Verdict: G2 passed. WO-6 may start with the `## Campaign grid`.** The calibration is accepted, the hold is proven, and the defect was seen in the real bundle once (CAL attempt 5). D5 and D7 are amended (2026-12-08), and A1 is answered.
+
+**Evidence checked by the planner** (logs under `test-results/verify/search-1/`; the planner's under `g2/`):
+- Every WO-4/WO-5 log ends with its `# duration …; exit N` line. `wo5/cal.log` (1029 s, exit 0), `wo5/unit.log` (exit 0), `wo5/tsc*.log` and `wo5/lint*.log` (exit 0) all do. `wo5/s37a.log` ends `415 s; exit 1` (the intended control failure, below), followed by the revert proof.
+- **Test-first order.** `005ad5f` and `43c7f8c` are RED. `c98f915` is GREEN and adds only the two modules: `git diff 005ad5f c98f915 -- tests/unit` is empty. `5774834` changes the spec's flow (the press of Synchronise, one more recorded field) and **no assertion**. `createNotebook`'s `onSave` (`43c7f8c`) only stamps a time before the Save click. `main..HEAD` touches only `tests/**` and this file; no config, dependency or production path.
+- **Recomputed from `wo5/cal-2/attempts.json`'s events** (times relative to `arm`):
+  - λ is 416, 576, 409, 635 and 420 ms; Δ is 1 289, 1 605, 1 246, 1 327 and 1 335 ms. Both match `calibration.json` and part 2.
+  - The hold records show `sw held` in all five attempts and no `page` entry. `continue()` follows `release()` by 4 to 12 ms, and the GET arrives 2.6 to 4.7 s after `arm`.
+- **The defect attempt (5, offset 10.0 s), read event by event:**
+  - release 10.019 s, `createLocal` 10.065;
+  - run 10.420 → 12.494, `Inserted: 0`;
+  - decryption 11.354 → 11.833 (inside the run);
+  - no later run before the stale query at 45.499 (listed 0);
+  - field control at 44.355 (listed 1);
+  - REST: 1 note with the word; the web list shows it;
+  - heal `{ listed: 1, runSeen: true }`.
+
+  The verdict `overlap` is correct under D3, and `classifyAttempt`'s `defect` with `reproduced: true` is correct under D7. **This meets D7's "reproduced in the browser"**; the rate comes from WO-6.
+- **The other held attempts** are consistent with AC36's controls:
+  - 8.5 s and 9.0 s: the decryption starts before the run and is indexed in the same run (control 1, D8's category);
+  - 9.5 s: the decryption ends after a 290 ms run, and a run 10.9 s later indexes it (control 2);
+  - 8.0 s: decrypted before the run.
+- **S-37a:** `wo5/s37a-attempts.json` has one row, `hold: null`, `no-overlap`, `indexed`, as required. **CAL run 1:** all five held rows are `undetermined` (`no target download`) with empty hold records, so no request reached the hold. Its two bulk rows are `overlap`/`indexed`, like run 2.
+- **The upstream claim behind the plan correction** is checked at `v3.7.21`: `root.tsx:164` schedules `{ syncSteps: Synchronizer.partialSyncSteps }`, and `Synchronizer.ts:85` defines `partialSyncSteps = ['update_remote', 'delete_remote']`. D5 is amended.
+
+**Rulings on the deviations of part 2** (the eighth is the env-var grid, named in the dispatch):
+1. **Branch `feat/SEARCH-1-ac37-browser`: accepted.** The orchestrator named it after the AC35 + AC36 increment merged. The work orders' rules now name it.
+2. **CAL run twice: accepted. It is not a re-run to get green.** Run 1 could calibrate nothing: no request reached the hold (empty hold records, every held target `no target download`), so the "hold does not hold" HARD STOP did not apply, and the cause is a wrong premise in D5, now amended. Run 2 is the calibration. Run 1 stays as evidence, and its two bulk attempts count as calibration data (4 of 4 bulk `overlap`/`indexed`).
+3. **The heal only after a stale miss: accepted.** In M2-AC37 as amended, the heal is the follow-up that shows a miss heals. On an indexed attempt every note is already listed, so the heal cannot add information. It cannot hide a miss: `classifyAttempt` turns a miss without a heal into `heal-failed` (a stop rule).
+4. **One quiescence rule for "idle before" and "quiescent after": accepted, with one planner change.**
+   - The rule is stricter than the story's ("no `syncTables` start for 30 s"), because it also requires that no run is open and that no arming event is less than 15 s old.
+   - **The gap:** a decrypted save arms a run, but the rule counted only `decrypt-start`. A decryption pass longer than about 5 s (the bulk passes took 12 and 22 s in CAL) could save a note after its start marker. That note's run could then still be due when the stale check runs, which would show a false miss.
+   - **The fix:** `decrypt-end` now counts as an arming event. Every decrypted save of a pass comes before the pass's end marker, and a run is due at most 10 s + λ (≤ 0.64 s) + console delay (≤ 0.6 s) = 11.3 s later, inside the 15 s settle.
+   - **Cost:** in CAL the stale checks ran about 30 s after the last `decrypt-end`, so no CAL outcome would change.
+5. **Extra outcomes `invalid:not-quiescent`, `invalid:not-in-web-list` and the `against` label: accepted, under these conditions.**
+   - **What I checked in the code:**
+     - All five invalid outcomes are preconditions measured apart from the search result (console, REST, note list, field control).
+     - The stale check and the heal **still run and are recorded** on an invalid attempt.
+     - The attempt list is fixed, and the spec asserts `rows.length === cells.length`, so no attempt is replaced or added.
+     - `against` is D7's list word for word, and a non-null `against` is a stop rule.
+   - **The risk:** the invalid checks come before the stale check in `classifyAttempt`, so an invalid label could hide a miss.
+   - **How it is closed:** WO-6 now has a **masked-miss** stop rule. An invalid attempt with a stale miss stops the campaign if it is in a control variant, is not `overlap`, or did not heal. Otherwise it is counted apart, never in k, and reported as an upper bound. The >4-invalid stop rule stays, and with 25 attempts it leaves at least 21 valid ones.
+   - **Labels:** `invalid:not-quiescent` (the 120 s bound expired) cannot come from the defect, which is the **absence** of a run. `invalid:not-in-web-list` uses the note list (the database, not FTS).
+6. **The test-chosen id through `POST /notes`: accepted, with a guard now in the spec.**
+   - **The risk in the route:** `POST /notes` downloads media for every image or PDF URL in the body (`upstream:packages/lib/services/rest/routes/notes.ts`: `extractMediaUrls` → `downloadMediaFiles`, protocols `http:`, `https:`, `file:`, `data:`). That is why the security rule forbids it for **MCP writes with untrusted bodies**.
+   - **Why it is safe here:** this is a test, and the bodies are test-made: `Attempt word nstword<hex> of SEARCH-1 <hex>-<k>.` and its bulk form.
+   - **The guard:** the planner added `plainBody()`, which throws unless a body is only letters, digits, spaces, dots and hyphens. A link, an image, a tag or a URL scheme therefore cannot reach the route, and the route has nothing to download.
+   - **Why not another route:** `POST /notes` is the Data API's only route that creates a note. M1-S7, M2-AC6 and M2-S4 already use it, and M2-AC6 is the test whose failures this story explains, so AC37 creates the target the same way.
+   - **The id:** a caller-chosen id is a documented feature (`readme/api/references/rest_api.md`, "Creating a note with a specific ID": 32 hex characters, unique). The spec uses `randomBytes(16)` and asserts the id was kept.
+   - **If the orchestrator reads the rule strictly** ("no route that downloads images", whatever the body), the fallback is upstream's MCP `create_note`. It saves through `Note.save` and has no `id` input. The hold would then be installed after the create returns and before `syncHeadlessOnce`, which is equally safe, because the web cannot see the note before the headless uploads it. That would need the `mcpClient` fixture in this spec and a re-calibration. The planner does not recommend it.
+7. **S-37a's edit form (`PLANS.CAL` cut to one attempt, `holdEnabled = false`): accepted.** With `holdEnabled` false the route is never installed, which is the same as removing it. The row's `hold: null` shows it. The run's exit 1 comes from CAL's own control "CAL has held attempts" failing without a hold, which shows that the control works.
+8. **The campaign grid through env vars (`S1_37_HELD_OFFSETS`, `S1_37_HELD_REPS`, `S1_37_NEG_ATTEMPTS`, `S1_37_BULK_NS`, `S1_37_BULK_REPS`, `S1_37_BULKCTL_ATTEMPTS`): accepted.**
+   - The defaults are the plan's earlier grid, and a bad value throws at load (planner check: `S1_37_HELD_OFFSETS=9.6,x` fails `--list` with the message, `g2/list-g2.log`).
+   - The planner added `S1_37_TEST_TIMEOUT_MIN` (Playwright's timeout = cap − 10 min) and an `attempts.json` write after every attempt, so a capped run keeps its data and its teardown.
+   - Each WO-6 run logs its env first, because the values are not in the command's output.
+
+**Planner changes, checked before the commit:**
+- `corepack yarn eslint --max-warnings 0` on the spec and `corepack yarn tsc -p tsconfig.json`: clean (`g2/lint-g2.log`).
+- `--list` with the grid's env: 5 tests, and `--grep "S1-37-BULK "` matches BULK only (`g2/list-g2.log`).
+- **Planner smoke of the changed spec**, one HELD attempt at 10.0 s, not counted in any WO-6 rate: `S1_37_HELD_OFFSETS=10.0 S1_37_HELD_REPS=1 S1_37_TEST_TIMEOUT_MIN=10 T=20m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-HELD`. Result: PASS, 427 s (test 4.9 min), `g2/smoke-held1.log`, `g2/smoke-held1-attempts.json`, no leftover stack.
+  - The guard passed, and `quiescent` came out true under the new rule. `attempts.json` was written, and the timeout env was accepted.
+  - **The defect reproduced a second time at 10.0 s:**
+    - λ 416 ms, Δ 1 391 ms;
+    - run 10.416 → 12.225 (`Inserted: 0`), decryption 11.407 → 11.848 inside it;
+    - `overlap`, stale check 0 of 1, field control 1 of 1, heal 1 of 1 (run seen);
+    - `against: null`, attempt 148 s (the first attempt of a run includes the stack's first quiet wait).
+  - So far the defect has appeared in 2 of 2 attempts at 10.0 s. WO-6 gives the rate.
