@@ -49,4 +49,23 @@ describe('raw access requests', () => {
 		expect(parseAccessRequests('')).toEqual([]);
 		expect(parseAccessRequests(JSON.stringify({ logger: 'http.log.access.log0' }))).toEqual([]);
 	});
+
+	// FLAKE-2 minor (FL1-U05): a query key is matched after percent-decoding and without case, the way a server reads it; the key is kept as written.
+	test('ar-07 a token key in any case or percent-encoding has its value replaced, the key stays as written', () => {
+		const cases: [string, string][] = [
+			['/api/ping?TOKEN=secretvalue', '/api/ping?TOKEN=***'],
+			['/api/ping?Token=secretvalue&y=2', '/api/ping?Token=***&y=2'],
+			['/api/ping?%74oken=secretvalue', '/api/ping?%74oken=***'],
+			['/api/ping?x=1&to%6Ben=secretvalue', '/api/ping?x=1&to%6Ben=***'],
+			['/api/ping?%54%4F%4B%45%4E=secretvalue', '/api/ping?%54%4F%4B%45%4E=***'],
+		];
+		const parsed = parseAccessRequests(cases.map(([uri]) => access({ uri })).join('\n'));
+		expect(parsed.map(e => e.uri)).toEqual(cases.map(([, expected]) => expected));
+		expect(JSON.stringify(parsed)).not.toContain('secretvalue');
+	});
+
+	test('ar-08 NEG: keys that only look like token stay verbatim, and a malformed key neither throws nor is decoded', () => {
+		const uris = ['/api/ping?tokens=a', '/api/ping?x_token=b', '/api/ping?notatoken=c', '/api/ping?%74okens=d', '/api/ping?token', '/api/ping?%E0%A4%A=e'];
+		expect(parseAccessRequests(uris.map(uri => access({ uri })).join('\n')).map(e => e.uri)).toEqual(uris);
+	});
 });

@@ -35,7 +35,7 @@ export interface PodmanResult {
 }
 
 export const podman = (args: string[], { allowFail = false, timeoutMs = 5 * 60_000 } = {}): PodmanResult => {
-	const r = spawnSync('podman', args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+	const r = spawnSync('podman', args, { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
 	const result = { code: r.status, stdout: r.stdout ?? '', stderr: `${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}` };
 	if (!allowFail && result.code !== 0) {
 		throw new Error(`podman ${args.join(' ')} exited ${result.code}: ${redact(result.stderr.trim()).slice(-2000)}`);

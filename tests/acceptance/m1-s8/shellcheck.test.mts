@@ -34,7 +34,7 @@ let shellcheck = '';
 const temps: string[] = [];
 
 const runShellcheck = (files: string[]): { code: number | null; output: string } => {
-	const r = spawnSync(shellcheck, ['--format=gcc', ...files], { cwd: repoRoot, encoding: 'utf8', timeout: 2 * minute });
+	const r = spawnSync(shellcheck, ['--format=gcc', ...files], { cwd: repoRoot, encoding: 'utf8', timeout: 2 * minute, killSignal: 'SIGKILL' });
 	return { code: r.status, output: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}` };
 };
 

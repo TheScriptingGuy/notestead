@@ -65,7 +65,7 @@ const runInner = async (mode: 'kill' | 'finish'): Promise<Inner> => {
 const leaks = (inner: Inner): string[] => filesUnder(inner.out).filter(f => textViews(f, readFileSync(f)).some(v => v.text.includes(inner.secret))).map(f => relative(inner.out, f));
 
 const gate = (inner: Inner): { code: number | null; output: string } => {
-	const r = spawnSync(process.execPath, ['tests/harness/upload-gate.ts', '--root', inner.out, '--secrets-dir', inner.secretsBase], { cwd: repoRoot, encoding: 'utf8', timeout: 2 * minute });
+	const r = spawnSync(process.execPath, ['tests/harness/upload-gate.ts', '--root', inner.out, '--secrets-dir', inner.secretsBase], { cwd: repoRoot, encoding: 'utf8', timeout: 2 * minute, killSignal: 'SIGKILL' });
 	return { code: r.status, output: `${r.stdout}${r.stderr}` };
 };
 

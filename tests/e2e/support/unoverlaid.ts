@@ -105,7 +105,7 @@ export const checkUnoverlaid = (dirs: UnoverlaidDirs): string[] => {
 
 	const root = findRepoRoot();
 	const r = spawnSync('corepack', ['yarn', 'workspace', 'web-build', 'verify', '--pin', join(root, 'upstream', 'joplin-version.json'), '--upstream', upstreamGitDir(), dirs.unoverlaid],
-		{ cwd: root, encoding: 'utf8', timeout: verifyBound, env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', FORCE_COLOR: '0' } });
+		{ cwd: root, encoding: 'utf8', timeout: verifyBound, killSignal: 'SIGKILL', env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', FORCE_COLOR: '0' } });
 	const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
 	if (r.error) problems.push(`web-build verify could not run: ${r.error.message}`);
 	else if (r.status === 0) problems.push('web-build verify passed on the un-overlaid bundle: it is not un-overlaid');

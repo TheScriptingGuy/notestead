@@ -18,7 +18,7 @@ export interface SwEvent {
 	main?: boolean;
 }
 
-export interface LogEntry { method: string; path: string; status: number; ts: number }
+export interface LogEntry { method: string; path: string; status: number; ts: number; updateCheck?: boolean; navigate?: boolean }
 
 export const updatedWorkerLine = 'Reloading page to make use of updated COOP/COEP Service Worker.';
 
@@ -52,7 +52,8 @@ const slack = 100;
 export type SelfReloadOutcome = 'committed' | 'race' | 'updated-at-navigation' | 'missed-at-load' | 'unknown';
 
 // What happened to upstream's self-reload after one online load, from the page's CDP timeline and the container's access log
-// (RU-12, RU-17, RU-24). `lineTime` is the time of the updated-worker reload line when it was seen; it is recorded evidence, not
+// (RU-12, RU-17, RU-24). Every `SwEvent.t` is a receipt time and the access log's `ts` is the container's clock, so the reload's `GET /` is also
+// recognised inside the access log alone (R9, C'). `lineTime` is the time of the updated-worker reload line when it was seen; it is recorded evidence, not
 // required: the timeline proves a committed reload by itself (a console message can reach the recorder after the commit). `load` is the
 // load's start and the worker version active before it. Every outcome needs its full signature, anything else is `unknown`:
 //   committed (C)          a page-requested reload with a new version installing at most 100 ms before it, a main-frame commit and a GET /
@@ -71,8 +72,15 @@ export const classifySelfReload = (events: SwEvent[], accessEntries: LogEntry[],
 	// (C): from the timeline, or (with the line) a main-frame commit and a GET / after it
 	const navigations = inWindow.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= (request?.t ?? base));
 	const rootRequests = accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= (request?.t ?? base) - slack && e.ts <= end);
+	// R9 (C'): the request's stamp is a receipt time and can lag the container's clock by hundreds of ms, so a `GET /` can precede it. The reload's own
+	// navigation `GET /` is anchored in the access log: a `navigate` `GET /` at or after the last update check that came at or before the request's stamp.
+	const check = request ? [...accessEntries].filter(e => e.updateCheck === true && e.ts <= request.t).pop() : undefined;
+	const navRoots = check ? accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.navigate === true && e.ts >= check.ts && e.ts <= end) : [];
+	const rootEntries = new Set([...rootRequests, ...navRoots]);
 	const installingBefore = request ? inWindow.some(e => e.kind === 'workerVersionUpdated' && e.status === 'installing' && e.t >= request.t - 100 && e.t <= request.t + slack) : false;
-	if (request && installingBefore && navigations.length > 0 && rootRequests.length > 0) return { outcome: 'committed', parts: ['page-requested reload with a new version installing', 'main-frame navigation committed', 'GET / after it', lineNote] };
+	if (request && installingBefore && navigations.length > 0 && (rootRequests.length > 0 || navRoots.length > 0)) {
+		return { outcome: 'committed', parts: ['page-requested reload with a new version installing', 'main-frame navigation committed', rootRequests.length > 0 ? 'GET / after it' : 'a navigation GET / after the browser\'s update check (container clock)', lineNote] };
+	}
 	if (lineTime !== undefined && navigations.length > 0 && rootRequests.length > 0) return { outcome: 'committed', parts: ['main-frame navigation committed after the line', 'GET / after the line', lineNote] };
 
 	// (R): the L22 race, relative to the line (or the load)
@@ -83,9 +91,9 @@ export const classifySelfReload = (events: SwEvent[], accessEntries: LogEntry[],
 		`(i) a reload navigation was requested after the line: ${request ? 'seen' : 'missing'}`,
 		`(ii) afterwards the old version went redundant and the new one activating or activated: ${redundant && taking ? 'seen' : 'missing'}`,
 		`(iii) no main-frame navigation committed within ${windowMs} ms: ${navigations.length === 0 ? 'seen' : `missing (${navigations.length} committed)`}`,
-		`(iv) no GET / reached the container after the line: ${rootRequests.length === 0 ? 'seen' : `missing (${rootRequests.length} requests)`}`,
+		`(iv) no GET / reached the container after the line: ${rootEntries.size === 0 ? 'seen' : `missing (${rootEntries.size} requests)`}`,
 	];
-	if (request && redundant && taking && navigations.length === 0 && rootRequests.length === 0) return { outcome: 'race', parts: raceParts };
+	if (request && redundant && taking && navigations.length === 0 && rootEntries.size === 0) return { outcome: 'race', parts: raceParts };
 
 	if (load) {
 		const sinceLoad = events.filter(e => e.t >= load.t - slack && e.t <= load.t + windowMs);
@@ -126,11 +134,87 @@ export const classifyLateSelfReload = (events: SwEvent[], accessEntries: LogEntr
 	const at = late[0];
 	const end = at + windowMs;
 	const navigations = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= at - slack && e.t <= end);
-	const rootRequests = accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= at - slack && e.ts <= end);
+	// R9 (C'): the line's stamp is a receipt time. Its own reload's navigation `GET /` is anchored at the last update check at or before it, in the access log.
+	const check = [...accessEntries].filter(e => e.updateCheck === true && e.ts <= at).pop();
+	const rootRequests = [...new Set([
+		...accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.ts >= at - slack && e.ts <= end),
+		...(check ? accessEntries.filter(e => e.method === 'GET' && e.path === '/' && e.navigate === true && e.ts >= check.ts && e.ts <= end) : []),
+	])];
 	const parts = [`1 updated-worker line ${at - classifiedAt} ms after the classification`, `main-frame navigations committed within ${windowMs} ms: ${navigations.length}`, `GET / within ${windowMs} ms: ${rootRequests.length}`];
 	if (navigations.length > 0 && rootRequests.length > 0) return { outcome: 'late-committed', parts };
 	if (navigations.length === 0 && rootRequests.length === 0) return { outcome: 'late-race', parts };
 	return { outcome: 'late-unknown', parts };
+};
+
+// FLAKE-1 F-f (docs/test-plans/FLAKE-1.md, D5 and D5', FL1-U03): when can the page no longer self-reload? Upstream's page script reloads on `updatefound`,
+// which the browser fires when its own update check (seconds after the load) finds a new worker; F-f's reload line came 1.8 s after the app start,
+// after the Sidebar showed. The page is safe once upstream's worker update is over. All four, from the CDP timeline and the page's console lines
+// (each starts with an ISO time, `[level]`, then the text):
+//   (i)   the current document registered: a "COOP/COEP Service Worker registered" line at or after the last main-frame commit
+//   (ii)  no self-reload pending (D5', ruling R5): every line starting "Reloading page to" is followed, LATER IN THE ARRAY, by a later document's
+//         "registered" line: one for the updated-worker and not-controlling lines, two for the degrade-COEP line. Console order only, no time
+//         filter. A window around the commit lost on fast reloads: the line is logged before the reload it requests commits (repeat4: 53 ms
+//         before), or is stamped a few ms after it (delivery lag), and the two streams have different clocks. Upstream (serviceWorker.ts:233-286
+//         at v3.7.21) logs the updated-worker and not-controlling lines AFTER its own document's "registered" line, so any later "registered" line
+//         is a later document's. It logs the degrade line BEFORE its own "registered" line, so the first one after it may be the same document's:
+//         hence two. Known loud edge: a degrade document that unloads before its `register` resolves leaves one, (ii) stays missing and the step
+//         times out with the parts (never a false pass).
+//   (iii) a version new since the load (first reported `new`, `installing` or `installed`, at or after the load) has reached `activated`;
+//         a version first reported `activated` (the old worker, reported by `ServiceWorker.enable` possibly after the load) never counts
+//   (iv)  nothing else pending: every other version's latest status is `redundant`
+export const selfReloadSettled = (input: { events: SwEvent[]; lines: string[]; loadT: number }): { settled: boolean; parts: string[] } => {
+	const { events, loadT } = input;
+	const commits = events.filter(e => e.kind === 'frameNavigated' && e.main === true && e.path !== 'blank' && e.t >= loadT - slack);
+	const lastCommit = commits.length > 0 ? commits[commits.length - 1].t : loadT;
+	const all = input.lines.map(l => ({ t: Date.parse(l.split(' ')[0]), text: l.replace(/^\S+ \[[^\]]*\] /, '') })).filter(l => Number.isFinite(l.t));
+	const registered = all.some(l => l.t >= lastCommit - slack && l.text.includes('COOP/COEP Service Worker registered'));
+	const pending = all.filter((l, i) => {
+		if (!l.text.startsWith('Reloading page to')) return false;
+		const need = l.text.startsWith('Reloading page to degrade COEP') ? 2 : 1;
+		return all.slice(i + 1).filter(x => x.text.includes('COOP/COEP Service Worker registered')).length < need;
+	});
+
+	const versions = new Map<string, { first: string; latest: string; activated: boolean; firstT: number }>();
+	for (const e of events) {
+		if (e.kind !== 'workerVersionUpdated' || e.versionId === undefined || e.status === undefined) continue;
+		const v = versions.get(e.versionId);
+		if (v) {
+			v.latest = e.status;
+			if (e.status === 'activated') v.activated = true;
+		} else versions.set(e.versionId, { first: e.status, latest: e.status, activated: e.status === 'activated', firstT: e.t });
+	}
+	const isNew = (v: { first: string; firstT: number }): boolean => v.firstT >= loadT - slack && ['new', 'installing', 'installed'].includes(v.first);
+	const newOnes = [...versions.entries()].filter(([, v]) => isNew(v));
+	const active = newOnes.filter(([, v]) => v.activated);
+	const others = [...versions.entries()].filter(([id]) => !active.some(([a]) => a === id));
+	const notRedundant = others.filter(([, v]) => v.latest !== 'redundant');
+
+	const parts = [
+		`(i) the current document registered (a "registered" line after the last commit): ${registered ? 'seen' : 'missing'}`,
+		`(ii) no self-reload pending (every "Reloading page to" line is followed by a later document's "registered" line): ${pending.length === 0 ? 'seen' : `missing (${pending.length})`}`,
+		`(iii) a version new since the load is active: ${active.length > 0 ? `seen (${active.map(([id]) => id).join(', ')})` : `missing (${newOnes.length === 0 ? 'no version new since the load' : `${newOnes.map(([id, v]) => `${id} ${v.latest}`).join(', ')}`})`}`,
+		`(iv) every other version is redundant: ${notRedundant.length === 0 ? 'seen' : `missing (${notRedundant.map(([id, v]) => `${id} ${v.latest}`).join(', ')})`}`,
+	];
+	return { settled: registered && pending.length === 0 && active.length > 0 && notRedundant.length === 0, parts };
+};
+
+// FLAKE-1 F-g (docs/test-plans/FLAKE-1.md, R11, FL1-U09): has the self-reloaded document started the app? After upstream's self-reload commits, the new
+// document can register its worker and then never start the app (CI x64 main e2e 47911660958; F-b and F-e had the same shape): the tab shows `Loading...`.
+// Console order only, like D5' (no cross-stream time): `pending` is true when there is an updated-worker line, the LAST "registered" line comes after it
+// and no "Starting application" line comes after that registered line. `registered` is that line (the key the watch times the stall from). Only the
+// updated-worker line counts: the not-controlling and degrade lines were never seen in this shape.
+export const newDocumentStart = (lines: string[]): { pending: boolean; registered: string | null; parts: string[] } => {
+	const texts = lines.map(l => l.replace(/^\S+ \[[^\]]*\] /, ''));
+	const lastUpdated = texts.map((t, i) => (t.endsWith(updatedWorkerLine) ? i : -1)).filter(i => i >= 0).pop() ?? -1;
+	const lastRegistered = texts.map((t, i) => (t.includes('COOP/COEP Service Worker registered') ? i : -1)).filter(i => i >= 0).pop() ?? -1;
+	const afterUpdated = lastUpdated >= 0 && lastRegistered > lastUpdated;
+	const started = afterUpdated && texts.slice(lastRegistered + 1).some(t => t.includes('Starting application'));
+	const parts = [
+		`updated-worker line: ${lastUpdated >= 0 ? 'seen' : 'none'}`,
+		`a registered line after it: ${afterUpdated ? 'seen' : 'missing'}`,
+		`Starting application after it: ${started ? 'seen' : 'missing'}`,
+	];
+	return { pending: afterUpdated && !started, registered: afterUpdated ? lines[lastRegistered] : null, parts };
 };
 
 export type FirstVisitOutcome = 'first-visit-claim' | 'worker-served' | 'other';

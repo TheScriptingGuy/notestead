@@ -31,8 +31,8 @@ describe('web sync press', () => {
 
 	// The poll body of syncWebOnce, with its dependencies faked (review CI-M2-S2-r1 C5).
 	const deps = (o: { delta?: boolean; idle?: boolean; report?: string; now: () => number }) => {
-		const calls = { press: 0, mark: 0 };
-		return { calls, d: { deltaSinceMark: () => o.delta ?? false, idle: async () => o.idle ?? true, press: async () => { calls.press++; }, setMark: () => { calls.mark++; }, report: async () => o.report ?? '', now: o.now } };
+		const calls = { press: 0, mark: 0, report: 0 };
+		return { calls, d: { deltaSinceMark: () => o.delta ?? false, idle: async () => o.idle ?? true, press: async () => { calls.press++; }, setMark: () => { calls.mark++; }, report: async () => { calls.report++; return o.report ?? ''; }, now: o.now } };
 	};
 	const fresh = () => ({ presses: 1, pressedAt: 0, report: '' });
 
@@ -77,6 +77,31 @@ describe('web sync press', () => {
 			expect(await syncProbe(fresh(), error.d)).toMatch(/^the sync reported an error: /);
 			const early = deps({ delta: true, report: 'Created local items: 1', now: () => pressSettleMs });
 			expect(await syncProbe(fresh(), early.d)).toMatch(/^no completed report yet: /);
+		});
+
+		// FLAKE-1 FU-S9-1: when the press produced no sync and none will be made, the app's own report says why (CI x64 M2-S9: `Last error: TypeError: Failed to fetch`
+		// while the probe only said "no delta request since the press").
+		test('press-09 no delta, no re-press and the app\'s report holds an error: the result names it', async () => {
+			const state = { presses: maxPresses, pressedAt: 0, report: '' };
+			const { calls, d } = deps({ report: 'Completed: 07/12/2026 12:00 (1s)\nLast error: TypeError: Failed to fetch', now: () => 10 * pressSettleMs });
+			const result = await syncProbe(state, d);
+			expect(result).toMatch(/^no delta request since the press; the app's sync report: /);
+			expect(result).toContain('Last error: TypeError: Failed to fetch');
+			expect(calls.press).toBe(0);
+		});
+
+		test('press-10 NEG: the same with a report without an error is today\'s message', async () => {
+			const { d } = deps({ report: 'Completed: 07/12/2026 12:00 (1s)', now: () => 10 * pressSettleMs });
+			expect(await syncProbe({ presses: maxPresses, pressedAt: 0, report: '' }, d)).toBe('no delta request since the press');
+		});
+
+		test('press-11 NEG: a press that is not settled, or a button that is not idle, never reads the report', async () => {
+			const young = deps({ report: 'Last error: boom', now: () => pressSettleMs - 1 });
+			expect(await syncProbe({ presses: 1, pressedAt: 0, report: '' }, young.d)).toBe('no delta request since the press');
+			expect(young.calls.report).toBe(0);
+			const running = deps({ idle: false, report: 'Last error: boom', now: () => 10 * pressSettleMs });
+			expect(await syncProbe({ presses: 1, pressedAt: 0, report: '' }, running.d)).toBe('no delta request since the press');
+			expect(running.calls.report).toBe(0);
 		});
 	});
 });

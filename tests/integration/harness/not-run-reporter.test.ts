@@ -31,7 +31,7 @@ const runInner = (p1Passes: boolean, extraArgs: string[] = []): { code: number |
 `);
 	const env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: '0', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' };
 	for (const key of ['CI', 'JEST_WORKER_ID', 'NODE_OPTIONS', 'NOTESTEAD_E2E_STACK']) delete env[key];
-	const r = spawnSync(join(repoRoot, 'node_modules', '.bin', 'playwright'), ['test', '-c', join(dir, 'playwright.config.ts'), ...extraArgs], { cwd: repoRoot, env, encoding: 'utf8', timeout: 120_000 });
+	const r = spawnSync(join(repoRoot, 'node_modules', '.bin', 'playwright'), ['test', '-c', join(dir, 'playwright.config.ts'), ...extraArgs], { cwd: repoRoot, env, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
 	const output = `${r.stdout}${r.stderr}`;
 	if (extraArgs.includes('--list')) return { code: r.status, output, notRun: { count: existsSync(outputFile) ? -1 : 0, tests: [] } };
 	if (!existsSync(outputFile)) throw new Error(`the run wrote no not-run.json (exit ${r.status}); its output ends: ${output.slice(-600)}`);

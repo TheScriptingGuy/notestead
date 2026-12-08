@@ -234,3 +234,604 @@ No SQLite failure, no hang, and no L20 occurrence in any run of this part.
   - the "at most one updated-worker reload line over the whole test" rule stays;
   - the same order removes the `.catch(() => undefined)` on the wait at `upgrade.spec.ts:148` (M2-S10 CO-1: a wait that may time out is not a wait);
   - the FL1-U01 unit cases gain F-f's timeline (Sidebar at +0.4 s, the line at +1.8 s).
+
+## Reopened plan: F-f (planner, 2026-12-07)
+**Branch:** `feat/FLAKE-1-late-reload-watch`, cut from `main` at `790c0ec`. Work orders: `docs/test-plans/FLAKE-1-work-orders.md`, section "Reopened: F-f (2026-12-07)". The lead predicted this gap in `FLAKE-1-r1` (minor on the late-L22 watch: "the watch ends once the Sidebar is visible").
+
+### New evidence: the browser's worker update check comes seconds after the load, and the line follows it within 40 ms
+Read in place from the B2 container's access log (`web-extra-aeee57b8-2.log` in each M2-AC16-03 output directory, the `Service-Worker` request header) and `browser-console-up.log`:
+
+| Occurrence | Run | Load (`GET /`, network) | Update check: `GET /serviceWorker.bundle.js` with `Service-Worker: script` (304) | Updated-worker line | Check after the load | Line after the check |
+|---|---|---|---|---|---|---|
+| F-b | 47067901271 | 09:16:10.011 | 09:16:14.833 | 09:16:14.853 | 4.82 s | 20 ms |
+| F-e | 47513283579 | 11:53:49.706 | 11:53:55.166 | 11:53:55.203 | 5.46 s | 37 ms |
+| F-f | 47813167089 | 12:21:35.201 | 12:21:39.000 | 12:21:39.007 | 3.80 s | 7 ms |
+
+- In all three, the only earlier fetch of the worker script after the load is the **page's** `<script>` fetch (`Sec-Fetch-Dest: empty`, through the old worker, 200) about 80 to 110 ms after the load. The **browser's** update check for the registration comes seconds later, and upstream's `updatefound` handler (`packages/app-mobile/web/serviceWorker.ts:275-279` at `v3.7.21`) logs the line at once.
+- So the late self-reload is not tied to the app's UI state (Sidebar, sync). It is tied to when the browser checks for the update. The delay fits Chromium postponing the navigation's soft update while the old worker is still handling the page's fetches (a hypothesis about Chromium internals, not needed for the fix).
+- Until that check has found B2's worker and B2's worker is active, the page **can** still self-reload. After it, with nothing installing or waiting, it **cannot**: the container serves B2's script unchanged for the rest of the test, so a later check finds identical bytes and installs nothing, and upstream's other self-reloads (not-controlling, COEP degrade, `serviceWorker.ts:233-286`) happen only before the page's `COOP/COEP Service Worker registered` line.
+- **Gap in the evidence (fixed by WO-FF3):** attempt 1's CDP timeline (`sw-timeline.json`) and annotations are not in the CI artifact. The JSON was attached by body, which the uploaded output directory does not keep, and `junit.xml` holds only the final attempt's annotations. So F-f's early verdict (most likely `updated-at-navigation`, since no line came before the Sidebar) cannot be checked. FU-F1-1 below.
+
+### D5. The chosen signal: "upstream's worker update is over" (registration state), not a guard before each action
+The B2 phase watches for a late updated-worker line **until the page can no longer self-reload**. That is when all of the following hold, judged by a new pure function `selfReloadSettled` (FL1-U03) and cross-checked in the page:
+1. **(i) The current document registered.** A console line containing `COOP/COEP Service Worker registered` at or after the last main-frame commit (minus `slack`). The not-registered lines contain `Service Worker not registered` and do not match.
+2. **(ii) No self-reload pending.** No line starting `Reloading page to` (updated-worker, not-controlling, degrade COEP) at or after the last main-frame commit. *(Superseded by R5, D5′ (ii): judged by console order, not by a time window around the commit.)*
+3. **(iii) A version new since the load is active.** A version first seen at or after the load (minus `slack`), with a first status of `new`, `installing` or `installed`, has reached `activated`. A version first reported as `activated` (the old worker reported by `ServiceWorker.enable`, possibly after the load) never counts.
+4. **(iv) Nothing else is pending.** Every other version's latest status is `redundant`.
+5. **In the page** (`swRegistrationState`, `swState.ts`): `navigator.serviceWorker.controller` is set, and `getRegistration()` has `active.state === 'activated'`, `installing === null` and `waiting === null`.
+
+**Why this signal:**
+- **It is the state that ends the cause.** `updatefound` needs a new installing worker. (iii) to (v) say the update has been found and applied, and none can follow. (i) and (ii) say the page script's other reload paths are behind it.
+- **It is proven on F-f's timeline** (FL1-U03, synthetic from the table above). At the Sidebar (+2.4 s after the load), (iii) is missing, so the watch goes on. At +3.82 s, (ii) is missing (the line), so the late branch runs. After the user's reload commits and the new document registers, all hold.
+- **The page alone cannot tell A's worker from B2's.** Both have the script URL `/serviceWorker.bundle.js`. So the version identity comes from CDP, and the page read is a cross-check.
+- **(iii) is worded so that it is immune to a hazard of the early classifier.** `activeVersionBefore` returns `''` when `ServiceWorker.enable`'s initial `activated` event for A arrives after `loadT`. Then any activation counts as "new". See FU-F1-1.
+
+**Why not the per-action guard** (the other candidate):
+- F-f's line came at 12:21:39.007, **0.4 s after** the test pressed Synchronise (about 12:21:38.6). It came during an action, not before one. A guard before each action would have passed, and the sync step would still have failed.
+- Guards would have to go into shared flows (`syncWebThenHeadless`, `typeIntoNote`, the page objects) and would still leave a window after the last guard.
+
+### D6. The late branch is kept, and its waits decide instead of swallowing
+- The late handling of `a89b86d` stays: `classifyLateSelfReload`, `late-committed` or `late-race` with the documented user reload once, `late-twice` fails. It moves into the new watch step, which ends only on (i) to (v), never on the Sidebar.
+- After a late reload, the watch waits for the signal again. A second updated-worker line fails at once (`failFast`).
+- The rule "at most one updated-worker reload line" is asserted **over the whole test**: after the data step, not at the end of the profile step.
+- **Waits that decide.** `.catch(() => undefined)` is removed from the late wait (`upgrade.spec.ts:148`) and from the early wait (`:117`), which has the same shape (M2-S10 CO-1). Each wait now returns when its classifier has a verdict: a commit, or the classification window has elapsed. A timeout is a failure.
+- `sw.stop()` goes in a `finally` (lead nit, `FLAKE-1-r1`). The timeline JSONs are written to the output directory and attached by path, so the CI artifact keeps them for every attempt.
+
+### D7. Folded-in QA follow-ups (each RED first, separate commits)
+- **FU-S9-1** (`docs/test-plans/M2-S9.md`, Part C §2): when the press has settled, the button is idle and no delta came, `syncProbe` reads the app's sync report. If it has `Last error:`, the probe's message carries it, for example `no delta request since the press; the app's sync report: … Last error: TypeError: Failed to fetch`. Message only: no pass/fail decision changes, and no extra press.
+- **FLAKE-2 lead minor** (`FLAKE-2-r1` item 4): `redactToken` in `tests/contract/support/accessRequests.ts` replaces the value of any query parameter whose key, percent-decoded and lower-cased, is `token` (`TOKEN=`, `Token=`, `%74oken=`, `to%6Ben=`). Other keys stay verbatim.
+- **S1 hang hardening** (R4, WO-F3 item 2): every `spawnSync` call under `tests/**` that passes `timeout` also passes `killSignal: 'SIGKILL'`. At planning time there are 16 call sites (`tests/stack/stack.ts` 113, 166, 453; `tests/stack/images.ts` 39; `tests/contract/support/{podman,headless,globalSetup,selftest}.ts`; `tests/e2e/support/{fixtures,unoverlaid}.ts`; three integration tests; three acceptance files). A guard test keeps it so. A mechanism test shows on this Node that a SIGTERM-ignoring child keeps `spawnSync` blocked past its timeout under SIGTERM, and not under SIGKILL. That tests the hypothesis's premise; it does not show that the S1 hang had this cause.
+
+### Tests and work items (reopened)
+| ID | What | Layer | Negative control | Order |
+|---|---|---|---|---|
+| **FL1-U01** (extended) | `classifyLateSelfReload` on F-f's timeline: the early classification just before the Sidebar (+2.2 s after the load), the line at +3.82 s (the app start +1.8 s), no commit and no `GET /` → `late-race` | unit | the same with a commit and a `GET /` after the line → `late-committed`; every existing case unchanged | WO-FF1 |
+| **FL1-U03** | `selfReloadSettled({ events, lines, loadT })` → `{ settled, parts }` with (i) to (iv) named | unit | F-f at the Sidebar and at the line → not settled; after the user's reload → settled; C and N paths → settled; the enable-time `activated` after the load, another version pending, the old version not redundant, a not-controlling or degrade line after the last commit, or no `registered` line after the last commit → not settled | WO-FF1/FF2 |
+| **FL1-U07** | `parseAccessLog` marks the browser's update check (`Service-Worker: script`) as `updateCheck: true`. It is evidence in the parts, never a condition | unit (`accessLog.test.ts` al-05) | without the header, the entry is unchanged (al-01 to al-04 unchanged) | WO-FF1/FF2 |
+| **FL1-E01′** | M2-AC16-03 (B2): a new step "the page can no longer self-reload" watches until D5 holds; a late line takes the late branch and is then watched again; `sw-settled` annotation and JSON; whole-test "at most one line"; no `.catch` on a wait | E2E | S-f2: the signal forced false → fails at the new step after 180 s, with the parts in the message | WO-FF3 |
+| **FL1-U04** | `syncProbe` names the app's `Last error:` when no delta came and the press has settled | unit (`syncPress.test.ts` press-09 to press-11) | no `Last error:` → today's exact message; not settled or not idle → the report is not read; press-01 to press-08 unchanged | WO-FF4/FF5 |
+| **FL1-U05** | `parseAccessRequests` redacts the value of a `token` key in any case or percent-encoding | unit (`accessRequests.test.ts` ar-07, ar-08) | `tokens=`, `x_token=`, `notatoken=`, `%74okens=` stay verbatim; ar-01 to ar-06 unchanged | WO-FF6/FF7 |
+| **FL1-U06** | sk-01: no `spawnSync` call in `tests/**` with a `timeout` and without `killSignal: 'SIGKILL'` (TypeScript AST). sk-02: the mechanism, SIGTERM vs SIGKILL on a SIGTERM-ignoring child | unit (`tests/unit/harness/spawnKill.test.ts`) | sensitivity S-f5: one `killSignal` removed → sk-01 names that file and line | WO-FF8/FF9 |
+| **FL1-U03′** (R5) | D5′ (ii) by console order: fl1-u03-11 (repeat4, line 53 ms before its commit) and fl1-u03-14 (line stamped after its commit) → settled | unit | fl1-u03-12 (commit without a later `registered`), fl1-u03-13 (degrade order) → not settled; S-f1b: the old time window → -11 and -14 fail | WO-FF3a/FF3b |
+| **FL1-U08** (R7) | `watchSelfReload(deps)` on a virtual clock: early settled, F-f stuck tab → `late-race` plus one user reload, `late-committed` with no user reload, the late wait decides at the line + 60 s | unit (`tests/unit/harness/selfReloadWatch.test.ts`) | a second line → fails fast; never settled → timeout with the parts; a user reload that does not commit → fails; S-f6: the user reload call removed → wo-02 fails | WO-FF3c/FF3d |
+
+### Follow-ups recorded, not in this order
+- **FU-F1-1 (planner, after WO-FF3):** the early classifier's `updated-at-navigation` (N) may be a false verdict when `ServiceWorker.enable`'s initial `activated` event arrives after `loadT` (then `previousVersionId` is `''`, and A's own activation looks new). WO-FF3 has the executor record, from the Pi's `sw-timeline.json`, when A's first event arrived relative to `loadT`. If it arrives after the load, the planner orders a `classifySelfReload` change with its own unit RED. D5's watch is immune either way.
+- **FU-F1-2:** lead minor `FLAKE-1-r1` on `offline.spec.ts` (`firstVisitState` must never throw or replace the original error). It is a diagnostic-only change, eligible under R1, and is left out here to keep this branch to M2-AC16-03 and the harness.
+- **FU-F1-3:** `tests/support/redact.ts` (line 216) and `tests/contract/support/podman.ts` (line 28) match `token=` case-insensitively, but not a percent-encoded key. The central redactor has its own tests and many callers, so it gets its own order.
+
+### CI proof and reopen trigger
+- **The proof is the first `main` e2e run that contains this branch** (no feature-branch push). M2-AC16-03 passes at attempt 1 on `ubuntu-26.04-arm` and `ubuntu-26.04`, with an `sw-settled` annotation (and `late-L22` if a late line came). The output directory holds `sw-timeline.json` and `sw-settled.json`.
+- *(Second bullet superseded by R7's reopen trigger, 2026-12-07.)* **Reopen trigger, worded on the cause:** FLAKE-1 reopens if M2-AC16-03 fails at the first attempt **after an updated-worker line that the watch did not handle, wherever the failure shows**, or fails at the new step without a `late-race` or `late-committed` verdict.
+
+## Findings (executor)
+
+### F-f WO-FF3 stop: `selfReloadSettled` condition (ii) counts the line that caused the commit (QA executor, Pi arm64, 2026-12-07)
+**Stop rule hit:** WO-FF3 R2 (`M2-AC16-03 --repeat-each 5`): 4 passed, **1 failed** (repeat4, attempt 1, 439 s) at the new step, "the page can no longer self-reload, or a late updated-worker reload line", after 180 s. WO-FF3 items 10 (S-f2) and WO-FF4 to WO-FF10 were **not run**. Commits so far: `e32fe9c` (RED), `ed9aea3` (WO-FF2), `28e7026` (WO-FF3 test change).
+
+**Message:** `timed out after 180000 ms waiting for … | settled: (i) … seen; (ii) no self-reload pending … missing (1); (iii) a version new since the load is active: seen (1); (iv) every other version is redundant: seen; registration: not read`.
+
+**Cause, from the failing attempt's own evidence (`test-results/verify/flake-1/f-f/ff3/r2-out/…-repeat4/`: `sw-timeline.json`, `browser-console-up.log`, `web-extra-aeee57b8-2.log`):** the signal is wrong, not the page. This is an early C path (the self-reload committed by itself), and nothing was left pending:
+- `loadT` is about 21:27:24.985Z. The browser's update check (`Service-Worker: script`, 304) is at 21:27:40.186 (+15201 ms).
+- The updated-worker line is stamped 21:27:40.233 (+15248 ms). The reload was requested at +15249 and the new document **committed at +15301 ms**, so the line is **53 ms before the commit that it caused**.
+- The new document logged `registered` at 21:27:42.183 and the app started again. Version 1 is activated, version 0 is redundant, no second line.
+- `selfReloadSettled` takes "the last commit" as +15301 ms and counts a `Reloading page to` line at or after `lastCommit - slack` (slack 100 ms) as pending. The line is inside that window, so (ii) stays `missing (1)` forever, and the early step's own classification (`committed`) and the late watch (`lateLines()` only counts lines after `classifiedAt`) do not catch it. Wait 1 therefore runs into its 180 s bound.
+- fl1-u03-5 (the C path) did not catch this because its synthetic gap between the line (+300) and the commit (+500) is 200 ms. The other 5 B2 runs passed, so their line-to-commit gaps were probably over 100 ms. Not measured: the console lines carry the arrival time of the recorder, which may be before or after the commit by a few tens of milliseconds.
+
+**For the planner (not implemented, per the stop rule):** D5 (ii) must not use a time window around the commit. Two candidates:
+1. Compare by order in the console array instead of by time: a `Reloading page to` line is pending only when it comes **after the last `registered` line** (the new document's `registered` line is the proof that the reload finished). Check against the existing cases: fl1-u03-2, -3, -5, -9 and the F-f timeline keep their verdicts.
+2. Or use `lastCommit` itself without the `- slack` for (ii) only, and accept lines up to `slack` after the commit as belonging to the old document. This loses the same race the other way (a line stamped after the commit by delivery lag), so (1) is the sounder one.
+
+Add the synthetic case "the line 53 ms before the commit, then `registered`" to FL1-U03 (the RED for the fix).
+
+**Data of the 6 B2 runs** (R1: `ff3/r1-junit.xml`, `r1-out/`; R2: `ff3/r2-junit.xml`, `r2-out/`; all early path C, no `late-L22`, no `user-reload`; none had the F-f shape, so the late branch was not exercised on the Pi):
+
+| Run | self-reload | `sw-settled` after the load | update check after the load | A's first event vs `loadT` (FU-F1-1) |
+|---|---|---|---|---|
+| R1 | C, committed at +17237 ms | 19027 ms | +15669 ms | -2 ms |
+| R2 repeat0 | C, +16723 ms | 18537 ms | +15494 ms | 0 ms |
+| R2 repeat1 | C, +17792 ms | 24255 ms | +15980 ms | -1 ms |
+| R2 repeat2 | C, +16907 ms | 19167 ms | +15266 ms | -1 ms |
+| R2 repeat3 | C, +15244 ms | 17520 ms | +15031 ms | -1 ms |
+| R2 repeat4 | C, +15301 ms | never (the stop above) | +15201 ms | 0 ms |
+
+- FU-F1-1: A's first event arrived at or just before `loadT` (-2 to 0 ms) in all 6 runs, never after it. The hazard (an enable-time `activated` after the load) did not occur on the Pi.
+- The Pi's update check comes about 15 s after the load (CI arm64: 3.8 to 5.5 s). So on the Pi the early wait always ends on the commit, and the Sidebar never shows before the line; the F-f shape cannot be reproduced locally with this timing.
+- R1: both tests passed (974 s). M2-AC16-01 5.1 min. R2: 1921 s, 4 passed and 1 failed.
+- Two small deviations: (a) fl1-u03-8's second input ("the old version never redundant") in WO-FF1 dropped version 0 entirely, which cannot be judged not-redundant; corrected in `ed9aea3` to keep it `activated`. (b) S-f1 was reverted by restoring the file from a copy (the implementation was not yet committed), not by `git checkout`; `git status` was clean afterwards.
+- The drafted but uncommitted RED tests for WO-FF4, WO-FF6 and WO-FF8 were taken out of the tree (copies in the executor's scratch) so the branch is clean at the stop.
+
+### WO-FF3e R1 stop: the early classifier returned `unknown` on a C path with no `GET /` after the reload (QA executor, Pi arm64, 2026-12-07)
+**State:** WO-FF3a to WO-FF3d are done and committed (see the commit list in the report below). R1 (`ff3e/r1.log`, 798 s, `T=35m`): M2-AC16-01 **passed** (5.1 min); M2-AC16-03 **failed** at attempt 1 (320 s) in the **early** step ("the worker was updated…", `upgrade.spec.ts:131`), so the new watch step never ran. R2, S-f2 and WO-FF4 to WO-FF10 were **not run** (gate: R1 green). Evidence: `ff3e/r1-out/…-chromium/attachments/` (`sw-timeline.json`, `browser-console-up.log`, `web-extra-aeee57b8-2.log`) and `ff3e/r1-junit.xml`.
+
+**Message:** `the worker update: unknown, (i) a reload navigation was requested after the line: seen; (ii) … old version went redundant and the new one activating or activated: seen; (iii) no main-frame navigation committed within 60000 ms: missing (1 committed); (iv) no GET / reached the container after the line: seen; (N) a version other than 0 reached activated: seen; (N/M) no reload requested after the load: missing (1); … (M) no new version installing: missing (1)`.
+
+**Cause, from the attempt's own timeline (relative to `loadT`):** a normal C path (the self-reload committed by itself), but with **no network `GET /` after the reload request**:
+- update check (`Service-Worker: script`, 304) +15330; `GET /` 304 at +15389; version 1 `installing` +15639; reload requested +15640; commit +15649; version 0 redundant and version 1 activated at +22611/+22941; one updated-worker line; the new document logged `registered` (22:00:48.727Z) and the app started again.
+- `GET /` appears only at +15389, which is 251 ms **before** the request. `classifySelfReload` rule (C) needs a `GET /` at or after `request.t - slack` (+15540), and the line-based rule (C) needs the same. The container's access log has **no `GET /` after +15389** for the rest of the attempt (only the `serviceWorker.bundle.js` 304 at +15672), so the new document was served from the worker's cache and never reached the network.
+- It is not the race (R): a main-frame commit happened (iii), so (R) correctly says no, and the verdict falls to `unknown`.
+- Previous Pi runs (6 of 6 in WO-FF3 R1/R2) all had a `GET /` after the request, so this is the first observed C path served from cache.
+
+**Not a failure of the F-f signal or of `watchSelfReload`:** the page was healthy and the watch was never reached. The early step's `expect(['committed','race','updated-at-navigation']).toContain(outcome)` is the old classifier's strictness (`a89b86d`-era, RU-12/RU-24), not part of this branch's changes. Whether the page is the same on CI (the worker serving `/` from cache after the update check) is not known.
+
+**For the planner (not implemented, per the stop rule):** the early classifier's (C) should accept the reload committed **without** a `GET /` when the timeline itself proves it: a page-requested reload with a new version `installing` within 100 ms before it, a main-frame commit after the request, and the new version later `activated` (the console line is then optional, as RU-24 already says for the timeline). The race stays excluded by its (iii): no commit. Needs its own unit RED (a synthetic of this run's timeline; the existing swu cases unchanged).
+
+**Other deviations in this round:**
+- **Lint fix as its own commit (`6cb08e1`).** WO-FF3d's lint run failed on two errors in `tests/unit/harness/swTimeline.test.ts` that came from the RED commit `e32fe9c` (a second top-level `describe`, and an upper-case title `F-f timeline`); WO-FF1/FF2 never ran lint. "Lint is not clean" is a listed stop for WO-FF3d. I judged it a defect of an earlier commit and not of the extraction, and fixed it structurally (nested the describe, lower-cased the title; no case changed name, body or outcome) in a separate commit before the two GREEN commits, per R6. Say so if you want it handled otherwise.
+- **S-f1b first attempt.** My first S-f1b edit added the time filter on top of the resolution check (more lenient), so all 53 cases passed. I discarded it, redid it as ordered (today's filter replaces the check), and the log holds only the valid run: fl1-u03-11 and -14 fail, nothing else.
+- **A stray `git stash`.** I stashed all of `tests/` once by mistake while committing the lint fix and restored it at once (`git stash pop`); nothing was lost.
+
+## Planner rulings on the WO-FF3 stop (2026-12-07)
+Read with the executor's finding above. Evidence re-read in place: `test-results/verify/flake-1/f-f/ff3/r2-out/…-repeat4/` (`sw-timeline.json`, `browser-console-up.log`, `web-extra-aeee57b8-2.log`), and the `sw-timeline.json` of the other five B2 runs.
+
+### R5. The executor's diagnosis holds; D5 (ii) is judged by console order (D5′)
+**Diagnosis checked.** In repeat4, relative to `loadT`:
+- update check (`updateCheck: true`, 304) at +15201;
+- version 1 `installing` at +15238; the updated-worker line stamped +15248; `frameRequestedNavigation` (reason `reload`) at +15249;
+- the new document committed at +15301, and its `registered` line followed (21:27:42.183, about +17.2 s), then a new `Starting application`. Version 1 activated, version 0 redundant, one updated-worker line.
+- `selfReloadSettled` takes +15301 as the last commit and counts lines from +15201. The line at +15248 is inside, so (ii) stayed `missing (1)` while the page was in fact settled. The page was fine; the signal was wrong.
+
+**The line-to-reload gap is not small by chance; it varies widely.** From each run's `frameRequestedNavigation` (1 ms after the line in repeat4) to its commit:
+
+| Run | request → commit |
+|---|---|
+| R1 | 969 ms |
+| R2 repeat0 | 1044 ms |
+| R2 repeat1 | 1006 ms |
+| R2 repeat2 | 975 ms |
+| R2 repeat3 | **116 ms** (16 ms clear of the slack) |
+| R2 repeat4 | **52 ms** (failed) |
+
+The gap is the reload's own navigation time. Any fixed window around the commit loses on fast reloads, and faster runners (CI) are likely to have shorter gaps. So the executor's option 2 (`lastCommit` without slack) is rejected too: it keeps a cross-stream time comparison (console arrival time against CDP event time), and a line delivered a few ms after the commit it caused would again stay pending forever.
+
+**D5′ (ii), the rule.** It uses the console stream only, no time:
+- Take every line in `lines` (the B2 slice since `consoleMark`, **no time filter**) whose text after the `[log] ` prefix starts with `Reloading page to`.
+- A line is **resolved** when at least `need` lines containing `COOP/COEP Service Worker registered` come **after it in the array**. `need` is 2 for a line starting `Reloading page to degrade COEP`, and 1 for every other reload line.
+- (ii) is `seen` when every reload line is resolved. Otherwise it is `missing (<n>)`, n = the unresolved lines. The part's label becomes `(ii) no self-reload pending (every "Reloading page to" line is followed by a later document's "registered" line)`. It holds no `;`.
+
+**Why it is sound** (upstream `packages/app-mobile/web/serviceWorker.ts:233-286` at `v3.7.21`):
+- A document logs `registered` at most once, after `await register(…)`.
+- The updated-worker line (`updatefound`) and the not-controlling line come **after** that document's own `registered` line. So any `registered` line after them belongs to a later document: the reload happened, or another navigation replaced the document that asked for it. Either way that request is over.
+- The degrade line comes **before** the document's own `registered` line (the script logs it, calls `doReload()` and carries on to `register`). So the first `registered` after it may be the same document's; two are needed.
+- A reload line from the new document (a second update) comes after the new document's `registered`, so it stays pending. That is correct.
+- Console order is the order the page logged in, and it needs no cross-stream clock. Delivery lag can't flip it.
+- **Known edge, failing loudly:** a degrade document that unloads before its `register` resolves leaves only one `registered` after the line. Then (ii) stays `missing` and the step times out with the parts. That is a visible failure, never a false pass. The degrade line has appeared in **no** recorded browser console (grep over `test-results/` and `ci-evidence/`: only in bundles and unit logs).
+- **(i), (iii), (iv) and the page cross-check are unchanged.** (i) keeps its time window. An old document's `registered` line that falls inside it cannot settle the page early, because that document's reload line comes after it and stays unresolved until the next document registers.
+
+**New unit cases (FL1-U03, RED first):**
+- **fl1-u03-11:** repeat4's timeline (the line 53 ms before the commit it caused, then `registered`) → settled. RED today.
+- **fl1-u03-12 NEG:** the same, cut between the commit and the new `registered` → not settled, (i) and (ii) missing. A commit alone does not resolve a line. Green at RED (it pins the rule).
+- **fl1-u03-13 NEG:** the degrade order, the line and then the same document's `registered` with no commit → not settled, (ii) missing. Then a commit and a second `registered` → settled. Green at RED.
+- **fl1-u03-14:** the delivery-lag inversion: the updated-worker line stamped 20 ms **after** the commit, then the new `registered` → settled. RED today; option 2 would also fail it.
+
+### R6. The two deviations are accepted
+- **(a) fl1-u03-8's input, corrected in the GREEN commit `ed9aea3`.** The defect was the planner's. WO-FF1 wrote the N path with version 0's only event as `redundant`, so "version 0 never redundant", read literally, removed version 0 altogether, and a version that is absent cannot be judged not-redundant. The executor kept version 0 `activated`, which is the intent, and named the change in the commit body. Accepted, and no history rewrite. **Rule from now on:** a test-input correction found while going GREEN is its own `test(harness)` commit, before the GREEN commit, naming the defect, so the RED-to-GREEN diff holds no test edits.
+- **(b) S-f1 reverted from a saved copy.** The order was wrong: it ran the sensitivity before the GREEN commit, and `git checkout` would have thrown away the uncommitted implementation. The executor's restore was the safe choice, and `git status` was clean after it. Accepted. **Rule from now on:** a sensitivity run happens **after** its GREEN commit. It is reverted with `git checkout -- <file>`, then `git diff --quiet` and an empty `git status --porcelain` are recorded.
+
+### R7. How the late branch is proven: deterministic control flow on the Pi; real components on CI only
+**The constraint.** On the Pi the browser's update check comes 15 to 16 s after the load (6 of 6 runs). On CI arm64 it comes at 3.8 to 5.5 s. On the Pi the early wait always ends on the self-reload's commit, so the late branch (`a89b86d`, moved into the new step) has never run, on any machine, since it was written. F-b and F-e came before it, and in F-f it did not run.
+
+**Options weighed.**
+- **A delay proxy that holds back the browser's update check** (`Service-Worker: script`) in the B2 phase. It would make F-f's shape on real components. Two premises are unverified: that only the soft-update fetch is delayed (the page's `register()` must still resolve), and that a proxy in front of both the A and the B2 containers keeps one origin across the swap. Proving them takes a spike plus new harness surface, and every e2e run would pay about 90 s more on each runner. **Not now:** recorded as FU-F1-4, with a trigger.
+- **CI as the only proof** leaves the branch's control flow unproven until a natural late line. A wiring bug in it (a wrong `lateAt`, a wait that does not decide, a missed user reload, the second-line `failFast`) would surface as an attempt-1 failure on CI, one full cycle later.
+- **Chosen: both layers, split by what each can prove.**
+  1. **FL1-U08 (new, unit, deterministic, on the Pi).** The step's body moves out of `upgrade.spec.ts` into a harness function, `watchSelfReload(deps)` in `tests/e2e/support/selfReloadWatch.ts`. Its clock, its wait, the event and line sources, the access log, the registration read and the user reload are all injected. Unit cases drive it on a virtual clock with F-f's timeline: the stuck tab (late-race, one user reload), late-committed, a second line, never settled, and a user reload that does not commit. This proves the late branch's **control flow** without a browser. The spec calls the function with real deps, so R1 and R2 prove its **wiring** on real components, on the early path.
+  2. **The late branch on real components: CI only.** The first `main` e2e run with a `late-L22` annotation and M2-AC16-03 passing at attempt 1 is the end-to-end proof. Until then, FLAKE-1's F-f status reads **"fixed; late branch proven by unit (FL1-U08) only, not yet end to end"**.
+
+**Reopen trigger (replaces "CI proof and reopen trigger", second bullet).** FLAKE-1 reopens if M2-AC16-03 fails at attempt 1 on any runner:
+- after an updated-worker line, wherever the failure shows;
+- at the new step, with any message (a timeout there is either a missed late line or a wrong signal, as the WO-FF3 stop was); or
+- inside the late branch (`late-unknown`, `late-twice`, a user reload that does not commit).
+
+**FU-F1-4 (delay-proxy E2E of the late branch), with a trigger.** The planner orders a spike, and then the E2E if the spike holds, when either:
+- the first natural late branch on CI fails in the late branch; or
+- 15 `main` e2e runs after the merge show no `late-L22` annotation on either runner (the natural proof is then too rare to wait for).
+
+### R8. Resume point and time limits
+- **Resume at the new WO-FF3a** (`FLAKE-1-work-orders.md`, "Resume after the WO-FF3 stop"). Order: FF3a RED (FL1-U03 additions) → FF3b GREEN (D5′) → FF3c RED (FL1-U08) → FF3d GREEN (the extraction and the wiring) → **WO-FF3 items 7 to 10 re-run** (R1, R2, the record, S-f2) → WO-FF4 to WO-FF10 as written.
+- **`28e7026` stays** (the step in the spec). FF3d replaces the step's body with the call. No revert, no history rewrite.
+- **The drafted RED tests** for FF4, FF6 and FF8 in the executor's scratch may be reused. Before each RED commit the executor checks them against its order as written. The order wins.
+- **Time limits are unchanged.** Measured this round: R1 974 s (`T=35m`, estimate 1150 s); R2 1921 s for 5 tests including the 439 s failure (`T=70m`, estimate 2500 s). FL1-U08 runs on a virtual clock, under 1 min (`T=10m`). The R2 stop rule stays: a timeout at the new step is a STOP, with the output directory kept.
+
+## Planner rulings on the WO-FF3e stop (2026-12-07)
+Read with the executor's finding "WO-FF3e R1 stop" above. Evidence re-read in place: `test-results/verify/flake-1/f-f/ff3e/r1-out/…-chromium/` (`sw-timeline.json`, `web-extra-aeee57b8-2.log` with its request headers, `browser-console-up.log`), and the `sw-timeline.json` of the six WO-FF3 B2 runs (`ff3/r1-out/`, `ff3/r2-out/`).
+
+### R9. The diagnosis is refuted: the reload's `GET /` did reach the container. The fault is a cross-stream time comparison
+**What the access log shows.** The `GET /` at +15389 is the self-reload's own document request, not an earlier one:
+- it is a navigation (`Sec-Fetch-Mode: navigate`) with `Cache-Control: max-age=0`, which is what a reload sends;
+- it comes 59 ms after the browser's update check (+15330). In repeat4 the same causal gap (update check → `updatefound` → line → reload → `GET /`) was 57 ms (+15201 → +15258);
+- it is followed by the new document's sub-resources: `/environment.js` at +15647, `/serviceWorker.bundle.js` at +15672 (the page's `<script>` fetch), then `/index.css` and `/app.bundle.js`;
+- there is no other navigation in that phase. The worker is network-first (`serviceWorker.ts:166-194` at `v3.7.21`: `fetch(request)` first, the cache only on a network error or a non-OK answer), so a document "served from the worker's cache" would also have needed a network error, and none is logged.
+
+**What is late is the test process's stamps, not the network.** Every `SwEvent.t` and every console line's time is `Date.now()` **when the test process handled the message** (`recordSwTimeline`, `ctx.console`). The access log's `ts` is Caddy's own clock. In R1:
+- the CDP events and the console line arrived in one burst: version 1 `installing` +15639, the updated-worker line +15639, the reload request +15640, the commit +15649. Before it, nothing from +15363 on;
+- a sub-resource of the new document (`/environment.js`) reached the container at +15647, **before** the commit's stamp (+15649). A document cannot request sub-resources before it commits, so the stamps are late;
+- the update check → `installing` gap was 309 ms here and 37 ms in repeat4, while the server-side gap check → `GET /` was the same (59 and 57 ms). So the CDP stream was about 250 ms behind the server.
+- **Likely mechanism (not needed for the fix):** the access log is read with a **synchronous** `podman logs` (`podmanSync`, `fixtures.ts:671`), every 500 ms during the early wait. That blocks the worker process's event loop, including Playwright's in-process connection, and messages that arrive meanwhile are stamped when the block ends. `podman logs` of an idle, tiny container takes 124 to 152 ms on this Pi (measured today, 5 runs); under the e2e load more is plausible. On x64 run 47911660958 the same kind of burst is visible in the trace (the worker's `Service worker: cached …` lines for requests the container logged at 21:23:59.9 reached the test at 21:24:00.74).
+
+**Correction to the executor's record.** All 7 Pi B2 runs had the reload's `GET /`. R1 is the first in which the reload request was stamped **after** it, by more than the 100 ms slack. In the other six, `GET /` came 9 to 834 ms after the request's stamp (R1 −251 ms).
+
+**This is R5's lesson again:** (C) compares a server timestamp (`GET /`.ts) with a receipt timestamp (`request.t - slack`). Only an order **within one stream** is safe.
+
+**The executor's proposal (accept C without any `GET /`) is rejected.** It would drop the server-side check because of a clock artefact, and it would not fix the same comparison in `classifyLateSelfReload` and in (R)'s part (iv).
+
+**The rule (C′, a same-stream anchor):**
+- **`parseAccessLog`** marks a request whose `Sec-Fetch-Mode` header is `navigate` with `navigate: true` (only then, like `updateCheck`). `AccessEntry` and `LogEntry` gain `navigate?: boolean`.
+- **In `classifySelfReload`**, when a reload request exists:
+  - `check` is the **last** access entry with `updateCheck: true` and `ts <= request.t`. Receipt lag only makes `request.t` later, so this still finds the update check that caused the reload.
+  - `navRoots` are the `GET /` entries with `navigate: true` and `check.ts <= ts <= end`. Both are server times.
+  - **(C) by the timeline** holds when the reload request, the new version `installing` before it and the main-frame commit after it are as today, **and** `rootRequests.length > 0 || navRoots.length > 0`. When only `navRoots` matched, its third part reads `a navigation GET / after the browser's update check (container clock)`.
+  - **(R)'s part (iv)** holds only when `rootRequests` **and** `navRoots` are both empty. The count in its text is the number of distinct entries in the two; the label text stays as it is. A reload whose `GET /` reached the server is no race.
+  - Nothing else changes: the line-based (C) rule, (N), (M) and every part's label.
+- **In `classifyLateSelfReload`:** `check` is the last `updateCheck` entry with `ts <= at` (`at` is the late line's stamp). The late `GET /` count is the union of today's window and the `navigate` `GET /` entries at or after `check.ts`, up to the window's end. `late-committed`, `late-race` and `late-unknown` use that count.
+- **`judgeUserReload` is unchanged.** Its `t0` is `Date.now()` taken directly before `page.reload`, not a receipt stamp, so a server `GET /` can't come before it.
+
+**RED cases** (WO-FF3f): swu-18 to swu-23, fl1-u01-10 to -12, and al-06. FL1-U01″ and FL1-U07′ in the table below.
+
+**FU-F1-5 (follow-up, not this branch):** read the access log with an asynchronous `podman logs`, so that a poll no longer blocks the event loop. That shrinks the receipt lag for every stamp in the harness. It touches a shared fixture used by many specs, so it gets its own order. The C′ rule is still needed, because receipt stamps can lag for other reasons too.
+
+### R10. The deviations
+- **(a) `6cb08e1`, the lint fix in its own commit: accepted.** Checked with `git show -w 6cb08e1`: the only non-whitespace changes are the title `F-f timeline` → `f-f timeline` and one closing brace. No case changed. That is the R6 rule applied correctly: an input or structure correction to an earlier commit, in its own commit before GREEN, naming the defect.
+  - The defect was the planner's: the WO-FF1 RED order didn't ask for lint.
+  - **Rule from now on:** every RED order runs `corepack yarn lint` before its commit, and the RED commit must be lint-clean.
+- **(b) The discarded first S-f1b attempt: accepted.** A sensitivity that turns out more lenient than ordered isn't a result. It was thrown away, redone as ordered, and the log holds only the valid run. Say so in Results part 3 (WO-FF10), with the two failing case names.
+- **(c) The stray `git stash`: accepted, no harm.** `git stash list` is empty today and the tree is clean.
+  - **Rule from now on:** no `git stash` on this branch. Commits stage named paths only (`git add <path>…`).
+- **The FF6 draft lacking ar-08:** WO-FF6 as written has ar-08 (the NEG list). Per R8 the order wins: the RED commit has ar-07 **and** ar-08, and its RED run shows ar-07 failing and ar-08 passing.
+
+### Tests and work items added by R9
+| ID | What | Layer | Negative control | Order |
+|---|---|---|---|---|
+| **FL1-U07′** | al-06: `Sec-Fetch-Mode: navigate` → `navigate: true`; any other value or no header → no `navigate` key | unit (`accessLog.test.ts`) | al-01 to al-05 unchanged | WO-FF3f/FF3g |
+| **FL1-U01″** | C′: swu-18 (R1's timeline: the reload's `navigate` `GET /` 251 ms before the request's stamp, after the update check) → `committed`; fl1-u01-10 (the late form of the same lag) → `late-committed` | unit (`swTimeline.test.ts`) | swu-19 (no such `GET /`), swu-20 (not `navigate`), swu-21 (`GET /` before the update check) → `unknown`; swu-22 (a race with that `GET /`) → `unknown`, naming (iv), and swu-23 (the same without it) → `race`; fl1-u01-11 (stuck tab with that `GET /`) → `late-unknown`, fl1-u01-12 (fl1-u01-10 without it) → `late-unknown`; S-f7 | WO-FF3f/FF3g |
+
+## main e2e 47911660958 (planner, 2026-12-07): F-g, a committed self-reload whose new document never started (x64)
+**Run:** `e2e` 47911660958 at `790c0ec` (the M2-S9 merge; this branch is not in it). Evidence is read in place under `~/joplin-web-app-work/ci-evidence/47911660958/`:
+- `run.log`;
+- `test-results-e2e-ubuntu-26.04/test-results/e2e/output/m2-s5-upgrade-…-changes-the-service-worker-chromium/`: attempt 1, with `browser-console-up.log`, `web-extra-aeee57b8-2.log` with its request headers, `trace-up.zip` and `error-context.md`;
+- both runners' `junit.xml` and `l20-scan.json`.
+
+### F-g: what happened
+- **The failure:** M2-AC16-03 on `ubuntu-26.04` (x64), attempt 1, 288 s: `timed out after 180000 ms waiting for the Sidebar, or a late updated-worker reload line` (`upgrade.spec.ts:145`, the wait of `a89b86d`). Page snapshot: the `Loading...` progress bar.
+- **The retry passed** (2.2 m, annotation `self-reload` `C committed in 7507 ms after the load`). CI arm64 passed at attempt 1 (`C committed in 4585 ms`).
+- **Timeline, from the console, the container's access log and the trace:**
+  1. 21:23:53.577: the B2 load (`GET /`, navigate).
+  2. 21:23:53.768: the page's `registered` line. 21:23:58.2: `Starting application`; the app syncs.
+  3. 21:23:59.786: the browser's update check (`Service-Worker: script`, 304).
+  4. 21:23:59.811: `Reloading page to make use of updated COOP/COEP Service Worker.` (+6.2 s after the load).
+  5. 21:23:59.816: `GET /` 304, `navigate`, `max-age=0`: **the self-reload reached the container.** Then the new document's `/environment.js`, `/serviceWorker.bundle.js`, `/index.css`, `/notestead-overlay.css` and `/app.bundle.js` (59.905 to 59.925), and `/804.bundle.js` at 21:24:03.070.
+  6. 21:24:00.745: the new document's `registered` line.
+  7. **Then nothing, for 180 s:** no further request to the container (a normal start goes on with `/794.bundle.js`, `/665.bundle.js`, the `.wasm` and `/528.bundle.js`, as the first load did), no `Starting application`, no console line at all. The old document is gone (no `RevisionService` lines from it, unlike F-f).
+- **The early step judged C (committed), correctly, and the failure came after it.**
+  - The trace shows the early step's last action, the bundle-marker read, at 21:24:00.740, after the line. So the step ended after the line, with `classifiedAt` later than the line.
+  - Its verdict was `committed`. A `race` would have made the test reload (a second `navigate` `GET /`; there is none). `updated-at-navigation` would have ended the step within about a second, and then the line at +6.2 s would have been a late line, which the wait at `:145` would have returned on.
+  - So the line was not "late", and the old wait watched only for the Sidebar.
+
+### Classification
+- **Not R1's classifier gap (R9).** The classifier gave the right verdict here. On x64 the line and the `GET /` are 5 ms apart.
+- **Not F-f's shape** (an uncommitted reload, no `GET /`, the old page still running; L22 as written).
+- **Not L20:** `l20-scan.json` has 0 occurrences on both runners. Only the standing `spellfix1` line is in the console.
+- **Not L25:** M2-AC15-01 passed at attempt 1 on both runners, `first-visit` `worker-served`.
+- **Not a product defect of ours,** as far as the evidence goes: upstream's self-reload, upstream's worker.
+- **It is a third shape of upstream's self-reload, called C-stall here:** the self-reload **commits**, the new document registers and fetches its first files, and then it stops before the app starts. The tab shows `Loading...`. The user-facing symptom is L22's ("the tab can stay loading after its automatic reload"). The mechanism text of L22 ("no request reaches the server", "the page that started the reload has opened the profile and keeps syncing") does not hold for it.
+- **F-b and F-e were C-stall too.** I re-read their access logs today. Both had the reload's `navigate` `GET /` right after the line, the new document's first files, a `registered` line, and then nothing:
+  - F-b: `GET /` at 09:16:14.858, the last request `/804.bundle.js` at 16.495;
+  - F-e: `GET /` at 11:53:55.206, the last request `/app.bundle.js` at 55.285.
+
+  The F-b finding above read their `registered` line as part of a stuck reload. **Correction:** in F-b and F-e the reload committed and the new document stalled. Only F-f is the uncommitted race. The unit case fl1-u01-1 keeps its title ("the F-b timeline") but its input is the uncommitted shape: it stays valid as a `late-race` case. Its title is historical.
+- **Under the rules:**
+  - FLAKE-1 is open (reopened for F-f), and F-g is in its scope: M2-AC16-03, attempt 1, upstream's self-reload;
+  - strategy §6: M2-AC16-03 has failed at attempt 1 four times in a week;
+  - no HARD STOP: one runner, and the retry passed;
+  - it stays visible as flaky in that run's record.
+
+### Counts (CI, M2-AC16-03 attempt-1 failures from upstream's self-reload)
+| Shape | Occurrences | Runs |
+|---|---|---|
+| **C-stall** (committed, the new document never starts the app) | **3**: arm64 2, x64 1 | F-b 47067901271 (late line), F-e 47513283579 (late line), **F-g 47911660958 (early line, x64, the first on x64)** |
+| **R-late** (not committed, the old page runs on; L22 as written) | 1: arm64 | F-f 47813167089 |
+| Pi (this branch's 7 B2 runs and the earlier local runs) | 0 of either | — |
+
+This replaces "late L22 self-reload on CI arm64: 3 (F-b, F-e, F-f)" above. L20 in this run: 0 and 0. L25 in this run: 0.
+
+### Does this branch's design cover F-g? No
+- **On F-g's timing** (the early path): the early step says C. Then the watch waits for `selfReloadSettled` and the page cross-check:
+  - If the stall comes with version 1 never activating (plausible: the new document's fetches stop), (iii) never holds. The step times out after 180 s with the parts. That's a loud failure at the new step, and it meets R7's reopen trigger.
+  - If the worker does settle, the watch returns. Then "the local profile opens" times out on the Sidebar after 180 s.
+- **On F-b's and F-e's timing** (a late line): `late-committed`, so no user reload. Then the same as above.
+- In every case it fails, with better evidence than today (`sw-timeline.json` and `sw-settled.json` by path), but it doesn't recover. Nothing in D5/D6 handles "the reload committed and the new document never started the app".
+
+## Planner ruling R11 (2026-12-07): C-stall gets the documented user reload, strictly, and the architect amends L22 before the merge
+**Decision.** The watch also waits for **the self-reloaded document to start the app**. If it hasn't started 60 s after its `registered` line, the watch:
+1. records the state;
+2. applies the documented user reload **once**;
+3. requires that reload to commit;
+4. waits again for the worker to settle **and** the app to start.
+
+A second stall, or a reload that does not commit, fails, named.
+
+**Why this is not a weakening:**
+- The user-facing behaviour is the one L22 already tells users ("the tab can stay loading after its automatic reload. Reload the page once"), and M2-AC16-03's handling of L22 (RU-13, RU-15) is accepted.
+- The data step after it is unchanged. It proves that edit Y, made before the upgrade, syncs, and that nothing else changed. The old page was torn down mid-run in C-stall, so that check matters more here, not less.
+- The user reload is **not assumed to work.** It must commit (`judgeUserReload`), and the app must start and settle after it. If C-stall is something a reload doesn't cure, the next occurrence fails loudly, with `sw-stall.json`.
+
+**The signal (FL1-U09).** Console order only, like D5′, with no cross-stream time:
+- A new pure function `newDocumentStart(lines)` → `{ pending, registered, parts }`.
+- `pending` is true when the array has an updated-worker line, the **last** `COOP/COEP Service Worker registered` line comes after it, and no line containing `Starting application` comes after that `registered` line. `registered` is that line (the key the watch times from).
+- Only the updated-worker line counts. The not-controlling and degrade lines are out of scope (never seen in this shape).
+- The watch times the stall on its own clock (`deps.now()`), from the first probe that saw `pending` for that `registered` line. `stallMs` is 60 000: a normal start after `registered` takes about 4.5 s on x64 and about 12 s on the Pi.
+- The watch's success becomes `selfReloadSettled` **and** the page cross-check **and** not `pending`.
+
+**Diagnostics first.** Before the user reload the watch attaches `sw-stall.json`: the settled parts, the registration state (read; a read error is recorded, not thrown), the timeline, and every access entry since the load relative to `loadT`, with `updateCheck` and `navigate`. The `C-stall` note is recorded before any throw.
+
+**For the architect (blocks this branch's merge, as L3 did for M2-S9).** Amend L22's mechanism text:
+- There are two shapes, and the user-facing advice is the same for both:
+  - (a) the automatic reload never reaches the server, and the old page keeps running (F-f);
+  - (b) the reload reaches the server, and the new page stops loading before the app starts, while the old page is gone (F-b, F-e, F-g: 3 on CI, arm64 and x64).
+- Shape (b) was not shown to be fixed by one manual reload until a CI run records a `C-stall` annotation with M2-AC16-03 passing. Say "expected to complete it" until then.
+- Check whether U21 (reload on `controllerchange`) still claims to address (b).
+
+Docs only. The test change does not wait for it, but the merge does.
+
+**Cause (FU-F1-6, characterise, not this branch's order).** Unknown. A working hypothesis: the new document's fetches wait on version 1's activation, which waits on the old version. The first `sw-stall.json` from CI decides whether a spike is needed.
+
+### Reopen trigger and CI proof (extends R7)
+- **FLAKE-1 also reopens** if M2-AC16-03 fails at attempt 1:
+  - inside the C-stall handling (the user reload does not commit, or a second stall);
+  - or at "the local profile opens" after the watch has returned.
+- **End-to-end proof of the C-stall handling:** the first `main` run with a `C-stall` annotation and M2-AC16-03 passing at attempt 1. Until then the status line reads **"F-f: fixed; late branch and C-stall handling proven by unit (FL1-U08, FL1-U09) only, not yet end to end"**.
+- FU-F1-4's trigger (15 `main` runs without `late-L22`) is unchanged and does not count `C-stall`.
+
+### Tests and work items added by R11
+| ID | What | Layer | Negative control | Order |
+|---|---|---|---|---|
+| **FL1-U09** | `newDocumentStart` (fl1-u09-1 to -5); `watchSelfReload` with `stallMs`: wo-08 (F-g: early C, the new document never starts → one user reload at ≥ `registered` + 60 s, then settled), wo-09 (F-b/F-e: `late-committed`, then the stall → one user reload) | unit (`swTimeline.test.ts`, `selfReloadWatch.test.ts`) | wo-10 (the user reload does not commit → fails, named, diagnostics kept), wo-11 (a second stall → fails, named), wo-12 (the app starts 59 s after `registered` → no user reload, the watch waits for it); wo-01 to wo-07 keep their outcomes; S-f8 | WO-FF3h/FF3i |
+| **FL1-E01″** | M2-AC16-03 passes `stallMs: 60_000`; a `C-stall` annotation and `sw-stall.json` on a stall | E2E | S-f2 unchanged (the signal forced false still fails at the new step) | WO-FF3i, WO-FF3j |
+
+## Results part 3 (QA executor, Pi arm64, 2026-12-07 to 2026-12-08): F-f, F-g and the folded-in follow-ups
+Environment as part 1 (Node 24, Playwright 1.61.1 with chromium-1228, 1 worker, `NOTESTEAD_KEEP_IMAGE=1`). Logs under `test-results/verify/flake-1/f-f/<order>/` (git-ignored). No `.only`, no skip, no fixed sleep; every RED commit is lint-clean (R10); no `git stash`; every sensitivity was reverted with `git checkout -- <file>` and the clean state recorded in its log.
+
+**Status line (R11, verbatim): F-f: fixed; late branch and C-stall handling proven by unit (FL1-U08, FL1-U09) only, not yet end to end.**
+
+### Per order
+| Order | What | Commit(s) | Result | Logs |
+|---|---|---|---|---|
+| FF1 / FF2 | `selfReloadSettled`, `swRegistrationState`, `updateCheck` (earlier part of the branch) | `e32fe9c` RED, `ed9aea3` | RED 11 failed / 38 passed; GREEN 49 passed; S-f1 failed fl1-u03-1, -5 and -7 and was reverted | `ff1/red.log`, `ff2/unit.log`, `ff2/S-f1.log` |
+| FF3 (stopped) | first E2E; R2 repeat4 timed out at the new step | `28e7026` | stop recorded in "Findings (executor)"; ruling R5 | `ff3/` |
+| FF3a RED | FL1-U03′, (ii) by console order | `f271b4e` | only fl1-u03-11 and -14 failed, 2 failed / 46 passed | `ff3a/red.log` |
+| FF3b GREEN | D5′ (ii) | `3a7f42e` | 53 passed. **S-f1b**: fl1-u03-11 and -14 failed, nothing else (2 failed / 51 passed). **The first S-f1b attempt was discarded:** its edit added the time filter on top of the resolution check (more lenient than ordered) and all 53 cases passed, so it proved nothing. It was redone as ordered; the log holds only the valid run | `ff3b/unit.log`, `ff3b/S-f1b.log` |
+| FF3c RED | FL1-U08, `watchSelfReload` | `39db737` | wo-01 to wo-07 all failed on the stub, 7 failed / 7 | `ff3c/red.log` |
+| FF3d GREEN | the extraction, wired into M2-AC16-03; lint fix in its own commit first | `6cb08e1`, `85b5e6a`, `bc5628b` | 60 unit passed, lint clean. **S-f6**: wo-02, wo-04 and wo-06 failed (3 failed / 4 passed) and was reverted | `ff3d/unit.log`, `ff3d/lint.log`, `ff3d/S-f6.log` |
+| FF3e | R1 re-run | none | **stop**: M2-AC16-03 failed in the early step (classifier `unknown`); refuted by R9 (a cross-stream time comparison, not a missing `GET /`) | `ff3e/` |
+| FF3f RED | C′: al-06, swu-18 to -23, fl1-u01-10 to -12 | `137ae5a` | exactly al-06, swu-18, swu-22, fl1-u01-10 and fl1-u01-11 failed (5 failed / 58 passed); swu-19 to -21, -23 and fl1-u01-12 green at RED; lint clean | `ff3f/red.log`, `ff3f/lint.log` |
+| FF3g GREEN | C′ in `parseAccessLog`, `classifySelfReload`, `classifyLateSelfReload` | `8ff63c6` | 99 passed (`swTimeline`, `accessLog`, `selfReloadWatch`, `singleTab`), lint clean. **S-f7** (drop `|| navRoots.length > 0` from (C)): only swu-18 failed (1 failed / 98 passed) | `ff3g/unit.log`, `ff3g/lint.log`, `ff3g/S-f7.log` |
+| FF3h RED | FL1-U09: `newDocumentStart` (stub), wo-08 to wo-12 | `5a51b4f` | fl1-u09-1 to -5 failed on `not implemented (FL1-U09 RED)`, wo-08 to wo-12 failed on their assertions (10 failed / 64 passed); wo-01 to wo-07 kept every assertion; lint clean | `ff3h/red.log`, `ff3h/lint.log` |
+| FF3i GREEN | `newDocumentStart`, stall handling in `watchSelfReload` | `83f4b37` (the spec needed no change beyond FF3h) | 80 passed, lint clean. **S-f8** (drop `stalled()` from the first wait): wo-08, wo-10 and wo-11 failed (3 failed / 77 passed); wo-12 stayed green | `ff3i/unit.log`, `ff3i/lint.log`, `ff3i/S-f8.log` |
+| FF3j | E2E re-run | none | R1 2 passed (793 s); R2 5 of 5 passed (1828 s); **S-f2** failed at the new step after 180 s, as stated (603 s, below). No SQLite or L20 line in any of the three logs | `ff3j/r1.log`, `r2.log`, `S-f2.log`, `*-junit.xml`, `*-out/`, `r2-data.txt` |
+| FF4 / FF5 | FU-S9-1 | `8a2909e` RED, `c50dcce` | RED only press-09 failed (1 failed / 10 passed); GREEN 11 passed, lint clean | `ff4/`, `ff5/` |
+| FF6 / FF7 | `redactToken` | `f16374e` RED, `10ef7fd` | RED only ar-07 failed (ar-08 and ar-01 to -06 passed); GREEN 8 passed, lint clean | `ff6/`, `ff7/` |
+| FF8 / FF9 | `spawnSync` SIGKILL | `2346363` RED, `ded98b8` | RED sk-01 failed listing **16** call sites (the count D7 planned), sk-02 passed (SIGTERM returned after about 6 s, SIGKILL under 5 s); GREEN both pass. **S-f5** (remove `killSignal` from `podmanSync`): sk-01 failed naming only `tests/stack/stack.ts:113` | `ff8/`, `ff9/` |
+
+**S-f2** (`selfReloadSettled` forced to `{ settled: false, parts: ['S-f2'] }`, M2-AC16-03 alone): failed once at the new step, `timed out after 180000 ms waiting for the page can no longer self-reload, or a late updated-worker reload line | settled: S-f2; registration: not read` (`selfReloadWatch.ts:63`). Reverted with `git checkout`; `grep -rn S-f2 tests` finds nothing; clean state.
+
+**The 16 call sites of FF8** (changed in FF9): `tests/acceptance/m1-s8/shellcheck.test.mts:37`, `tests/acceptance/m2-s4/network-tag.test.mts:13`, `tests/acceptance/support/repo.mts:62`, `tests/contract/support/globalSetup.ts:22`, `headless.ts:66`, `podman.ts:38`, `selftest.ts:76`, `tests/e2e/support/fixtures.ts:275`, `unoverlaid.ts:107`, `tests/integration/harness/c1r2-killed-run.test.ts:68`, `cn3-builtin-fixtures.test.ts:41`, `not-run-reporter.test.ts:34`, `tests/stack/images.ts:39`, `tests/stack/stack.ts:113`, `:166`, `:453`.
+
+### The 6 B2 runs of FF3j (R1, R2 repeat0 to repeat4)
+Times are ms after `loadT` unless marked. A passing run keeps only `sw-timeline.json` and `sw-settled.json` (no console log), so the new document's `registered` to `Starting application` time is not recoverable from a passing run; the last column bounds it from above.
+
+| Run | self-reload annotation | `sw-settled` | update check | update check to the reload's navigation `GET /` | request to commit | A's first event (FU-F1-1) | last commit to settled |
+|---|---|---|---|---|---|---|---|
+| R1 | C, committed at +16275 | 24690 | +15333 | 206 ms | 763 ms | -2 | 8415 ms |
+| R2 repeat0 | C, +18325 | 25880 | +16140 | 1531 ms | 1666 ms | -1 | 7555 ms |
+| R2 repeat1 | **R, L22 race; the user's reload committed in 1336 ms** | 84617 | +15912 (later checks at +44170 and +52756) | no `GET /` at all | no commit (request +15978) | 0 | 7573 ms after the user reload's commit (+77044) |
+| R2 repeat2 | C, +15809 | 24612 | +15669 | 63 ms | 82 ms | -1 | 8803 ms |
+| R2 repeat3 | C, +15559 | 24058 | +15430 | 58 ms | 83 ms | -1 | 8499 ms |
+| R2 repeat4 | C, +18227 | 25797 | +16283 | 1304 ms | 1101 ms | -6 | 7570 ms |
+
+- **No `late-L22` and no `C-stall` annotation in any of the 6 runs** (and none in the S-f2 run). The late branch and the stall handling were not exercised on the Pi. On the Pi the browser's update check comes 15 to 16 s after the load, so the early wait always ends on the commit or the race.
+- **R2 repeat1 is the first early L22 race (R) observed locally** (previously 0 of either on the Pi). It is the early path, so the existing handling ran as designed: the classifier said `race` with all four parts (no commit, no `GET /` after the line), the documented user reload was applied (+76.9 s, the window's end), it committed in 1336 ms (`ERR_ABORTED`, a main-frame navigation and a `GET /`), the watch settled 7.6 s after it, and the test passed in 368 s. The access log shows two more update checks (+44170, +52756) with no reload. Not a stop; recorded with `r2-out/…-repeat1/sw-timeline.json` and `sw-settled.json`.
+- **The Pi's start margin under `stallMs`.** The only console log of a self-reloaded document is the S-f2 run's (`S-f2-out/…/browser-console-up.log`): `registered` 23:19:03.911, `Starting application` 23:19:12.445, **8.5 s**. Document A's start in the same run took 12.1 s (23:16:01.493 to 23:16:13.591). Both are far under `stallMs` (60 s). The "last commit to settled" column (7.6 to 8.8 s) agrees.
+- **FU-F1-1:** A's first event arrived between -6 ms and 0 ms of `loadT` in all 6 runs, never after it.
+- **R9 in practice:** in all six runs the reload's navigation `GET /` is at or after the update check (206, 1531, 63, 58 and 1304 ms) and, in the five C runs, the request's receipt stamp came 27 ms (R1: stamp +15512, `GET /` +15539) or more before or after it; the gaps from update check to `GET /` and from request to commit vary by a factor of 20 between runs (58 to 1531 ms; 82 to 1666 ms) on the same machine, which is why C′ compares inside the access log.
+
+### RU-16 at the head `ded98b8`, one job at a time (`ru16/`)
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn test:acceptance` | 329 tests, 329 pass, 0 fail, 0 skipped (327 at part 2) | 875 s | `ru16/acceptance.log` |
+| `corepack yarn lint` (eslint, tsc x3) | clean | 100 s | `ru16/lint.log` |
+| `corepack yarn jest tests/unit/harness tests/integration/harness` | 57 suites, 578 tests pass (49 suites, 436 tests at part 2) | 36 s | `ru16/jest-harness.log` |
+| `corepack yarn check:workflows` | OK | 4 s | `ru16/check-workflows.log` |
+
+**Test history** (`git log --format='%h %s%n%b' main..HEAD -- tests/`): 19 commits, every one `Agent: qa-specialist`. No other agent touched `tests/**`.
+
+### Occurrences under the ties
+L20: none. L22 (early R path, handled): 1 (R2 repeat1). L25: none (M2-AC15 was not run in this part). `late-L22`: none. `C-stall`: none. SQLite failures: none. No hang and no run reached its `T`.
+
+### Deviations
+1. FF3j's R1 and S-f2 were run with the commands as written; R1 additionally got `--workers=1` (the config already sets 1 worker locally, so no difference).
+2. FF3i's `ready()` also refreshes the settled parts when the page is still pending (a pure call, no registration read), so a timeout message carries current parts instead of stale ones. wo-05 and wo-07 keep their assertions.
+3. FF3i: after a stall's user reload the watch deletes the stall clock entry of the old `registered` line, so a reload whose new document never logs a `registered` line gets a fresh 60 s before it counts as a second stall (otherwise the old line's elapsed time would fail it at once).
+4. FF8's sk-02 passes its SIGTERM options by name (a variable), because sk-01 reads object-literal arguments only and that call is the control, not a call site.
+5. The scratch `*.done` marker files of earlier sessions were present; one of them (`ru16.done`) made my first poll return early. I deleted it and re-polled; the run itself was not affected.
+
+### Per criterion
+| Criterion | Status |
+|---|---|
+| FL1-U01 (F-f), FL1-U01″ (C′) | PASS (fl1-u01-8 to -12, swu-18 to -23; S-f7) |
+| FL1-U03, FL1-U03′ | PASS (fl1-u03-1 to -14; S-f1, S-f1b) |
+| FL1-U04 (FU-S9-1) | PASS (press-09 to -11) |
+| FL1-U05 (`redactToken`) | PASS (ar-07, ar-08) |
+| FL1-U06 (`spawnSync` SIGKILL) | PASS (sk-01, sk-02; S-f5) |
+| FL1-U07, FL1-U07′ (`updateCheck`, `navigate`) | PASS (al-05, al-06) |
+| FL1-U08 (`watchSelfReload`) | PASS (wo-01 to wo-07; S-f6) |
+| FL1-U09 (`newDocumentStart`, C-stall) | PASS by unit (fl1-u09-1 to -5, wo-08 to wo-14; S-f8, S-f9). **Not exercised end to end.** Redo 1 (below): wo-13 and wo-14 pin the fresh stall clock after the user reload |
+| FL1-E01′, FL1-E01″ (M2-AC16-03 on the Pi) | PASS: R1 and R2 5 of 5 on the new step; S-f2 failed at it as stated. Late branch and C-stall handling not exercised (no `late-L22` or `C-stall` on the Pi) |
+| M2-AC16-01 | PASS (R1) |
+| RU-16 | PASS |
+
+## Planner check of Results part 3 (2026-12-08): CHANGES before the lead, redo items 1 and 2
+**Verdict (2026-12-08): not yet PASS-to-lead.** The executor's record holds against the evidence. Two redo items remain: one untested decision branch in the watch (item 1), and three L22 claims that go beyond the evidence (item 2). Both are small. The planner re-checks only these, and then the branch goes to the lead.
+
+**Status line (R11, unchanged): F-f: fixed; late branch and C-stall handling proven by unit (FL1-U08, FL1-U09) only, not yet end to end.**
+
+### What I checked
+- **Ownership by path** (`main..HEAD`, 30 commits):
+  - every commit under `tests/**` and `docs/test-plans/**` is `Agent: qa-specialist`;
+  - the three architect commits (`6771993`, `fc869c7`, `4771ae7`) touch only `docs/architecture/**`, `docs/adr/**` and `docs/backlog/**`;
+  - no other agent touched `tests/**`.
+- **Test-first order:** every GREEN follows its RED (`137ae5a`→`8ff63c6`, `5a51b4f`→`83f4b37`, `8a2909e`→`c50dcce`, `f16374e`→`10ef7fd`, `2346363`→`ded98b8`).
+  - The RED commits' non-test changes are what the orders allowed: `navigate?: boolean` on two types in `137ae5a`; in `5a51b4f`, the `newDocumentStart` stub, `stallMs`, `stall: null` and the spec's `stallMs: 60_000`.
+  - In `5a51b4f`, the removed lines of `selfReloadWatch.test.ts` are only the input changes the order listed. No assertion was removed.
+  - `ded98b8` removes 16 lines and adds 16. Each changed call gains only `killSignal: 'SIGKILL'`.
+- **Hygiene:** the diff of `main..HEAD -- tests/` adds no `.only`, `.skip`, `fixme`, `waitForTimeout` or sleep. The one `setTimeout` is inside sk-02's child process, which bounds its own life; the test does not wait on a timer.
+- **Logs** (`test-results/verify/flake-1/f-f/`), read in place:
+  - `ff3j/r1.log`: 2 passed, 793 s. It started after `83f4b37` (23:27:50) and ended at 23:41:22, so it ran with the stall handling.
+  - `ff3j/r2.log`: 5 passed, 1828 s. `r2-junit.xml` holds five `self-reload` annotations: C at 18325, 15809, 15559 and 18227 ms, and repeat1 `R L22 race; manual reload committed in 1336 ms`. Each has a `sw-settled` annotation.
+  - `ff3j/S-f2.log`: failed at `selfReloadWatch.ts:63` with `… | settled: S-f2; registration: not read`.
+  - `ff3i/S-f8.log`: wo-08, wo-10 and wo-11 failed, 77 passed.
+  - `ff9/S-f5.log`: sk-01 failed with `[ "tests/stack/stack.ts:113" ]` only. sk-02 passed (8095 ms).
+  - `ru16/*.log`: acceptance 329 pass, 0 fail, 0 skipped (875 s); lint exit 0; harness jest 57 suites, 578 tests; `check:workflows` OK. All four ran one after the other, after `ded98b8` (00:35:12): they ended at 00:50:10, 00:51:50, 00:52:26 and 00:52:30.
+- **Not re-run end to end after the E2E runs:**
+  - `c50dcce` changes only a message;
+  - `10ef7fd` changes the redaction in contract support;
+  - `ded98b8` adds a kill signal that matters only when a timeout fires.
+
+  Unit, acceptance and lint cover them. The first `main` run exercises them on both runners. Accepted.
+
+### Rulings on the five deviations
+1. **The extra `--workers=1` on R1:** accepted. It is the configured local value, so the run is the same.
+2. **`ready()` refreshes the settled parts while pending:** accepted.
+   - It is a pure call, and `ready()` returns `undefined` on that path either way, so no decision changes. Only the timeout message becomes current.
+   - wo-05 and wo-07 keep their assertions.
+3. **The stall clock entry of the old `registered` line is deleted after a stall's user reload:** accepted as correct, and **necessary for a wider reason than recorded**. It is **not tested.** That is redo item 1.
+   - **Why it is needed.** The user-reloaded document's own `registered` line normally arrives after `deps.userReload()` returns. The order only requires the reload to commit, and on the Pi the page logs `registered` about 0.1 to 1 s after the commit.
+   - Until that line arrives, `newDocumentStart` still reports the old line as `pending`, and its clock entry is already 60 s old or more. Without the delete, the first probe of the final wait would therefore throw "a second stall" at once. That is a false failure in the ordinary case, not only when the new document never registers.
+   - **No hang.** The final wait has `stallMs` (60 s) on a fresh entry and `timeoutMs` (180 s) on top.
+   - **No false pass.** `ready()` needs `pending` false, **and** `selfReloadSettled` (i), a `registered` line after the last main-frame commit. A reloaded document that never registers cannot settle. It fails as a second stall 60 s after the reload.
+   - **Untested.** The unit fake pushes the new `registered` line inside `userReload()`, before the next probe, so the window is never exercised. A planner sensitivity, **S-f9**, removed the delete: all 12 `selfReloadWatch` cases still passed (`f-f/planner/S-f9-dev3.log`; reverted with `git checkout`, and the tree was clean afterwards).
+   - A decision branch that no test notices when it is removed does not meet the standard.
+4. **sk-02 passes its SIGTERM options through a variable:** accepted.
+   - That call is the control, not a call site, and the comment says so.
+   - **Recorded limit:** sk-01 sees object literals only. I grepped every `spawnSync(` under `tests/**`, and sk-02's `termOptions` is the only non-literal options argument that has a `timeout`.
+   - A new non-literal options object with a timeout is a review item until the guard reads it.
+5. **The stale `ru16.done` marker:** accepted. The run was not affected; the log times above are in order, after the head commit. In future orders the executor deletes its `*.done` marker before each launch.
+
+### The start margin under `stallMs`
+Accepted, on more evidence than the one direct reading.
+- In all six FF3j runs the watch could settle only after `newDocumentStart` stopped reporting `pending`, that is after `Starting application` followed the new `registered` line. The new `registered` line comes after the commit.
+- So "last commit to settled" (7.6 to 8.8 s) is an upper bound on `registered` → `Starting application` in **each of the six runs**.
+- With the direct reading (8.5 s in S-f2) and A's start (12.1 s), the Pi's worst case so far is at least 6.8 times below 60 s. CI x64 is about 4.5 s.
+- **Revisit trigger:** a CI `sw-stall.json` whose access entries show the new document still fetching its chunks (`/794`, `/665`, the `.wasm`, `/528`) in the last 10 s before the stall. That would be a slow start, not C-stall, so `stallMs` would be too tight.
+
+### L22, U21, ADR-0005 and M6-AC8 against R11
+- **M6-AC8 (`6771993`): matches R11.**
+  - It accepts a `C-stall` only when followed by one committed user reload after which the app starts.
+  - "The local profile opens, and the data synced under A is intact" still applies.
+  - "Anything else fails" covers a second stall and a reload that does not commit.
+- **ADR-0005's note: matches R11.** It says "proven" for the uncommitted case and "expected … not yet proven" for (b). It drops "the new bundle is already running".
+- **U21: matches R11.**
+  - It states the second shape, with its cause not established and recovery not confirmed.
+  - The fix claims only the first shape.
+  - Filing waits for the first `sw-stall.json`.
+- **L22: (a), (b), the cause of (b), the counts, Detection and Remedy match R11 and the evidence.** Three statements go beyond it (redo item 2):
+  1. **"Neither shape touches the server or what the browser has already stored."**
+     - For (a), M2-AC16-03's data step shows the data intact after the user reload (RU-13, RU-15, R2 repeat1).
+     - For (b), there is no such evidence. In F-b, F-e and F-g the attempt failed before the data step, and the retry ran in a fresh browser context. R11 says the old page is torn down mid-run in (b), which is why the data step matters more there.
+     - Until the end-to-end proof run below, this must be stated for (a) only, and for (b) as "expected, shown by the same run".
+  2. **"Signature of (b) (FL1-U09, `newDocumentStart`): the reload's navigation `GET /` …, the new page's first files and its `registered` line, then no `Starting application` for 60 s".**
+     - `newDocumentStart` reads console order only: an updated-worker line, a later `registered` line, and no `Starting application` after it. The watch times the 60 s on its own clock, from the first probe that saw it pending.
+     - The `GET /` and the first files are what the access logs of F-b, F-e and F-g showed. `sw-stall.json` records them, but nothing checks them.
+     - The text must keep "what the test checks" separate from "what the logs showed".
+  3. **"… and it is not specific to arm64"** and U21's version line "Linux arm64 and x64".
+     - (a) has been seen on arm64 only (CI F-f, the Pi's R2 repeat1, the M2-S5 runs). (b) has been seen on both.
+     - Say so per shape. The counts bullet is already exact.
+
+  Nothing else in the three architect commits claims more than the evidence. I did not re-review `fc869c7`'s or `4771ae7`'s other content; it does not come from R11.
+
+### Redo list
+1. **QA executor: wo-13 and wo-14 for deviation 3** (`tests/unit/harness/selfReloadWatch.test.ts` only).
+   - **`setup`:** gains `over.reloadRegisteredAfterMs?: number | null`. The default is 400, today's value, so wo-01 to wo-12 are unchanged. `null` means the reload's document never logs `registered`. When it is set, the `Starting application` line moves to that offset + 50 (unless `startAfterReload === false`).
+   - **wo-13, the reload's document registers after the reload returns:** `setup(r4Stall(), load + 15_400, { reloadRegisteredAfterMs: 3_000 })`.
+     - It resolves, and `r.stall?.userReload.committed` is `true`.
+     - `calls.userReload` has length 1, and there is exactly one `C-stall` note.
+     - `r.settledAfterMs` ≥ `calls.userReload[0] - load + 3_050`.
+   - **wo-14 NEG, the reload's document never registers:** `{ reloadRegisteredAfterMs: null, startAfterReload: false }`.
+     - It rejects with `/a second stall after the user's reload \(C-stall\)/`.
+     - Afterwards `h.clock.t` ≥ `calls.userReload[0] + 60_000`: the reloaded document got its fresh 60 s.
+   - **Run:** `selfReloadWatch.test.ts`: all 14 pass, then lint.
+   - **Sensitivity S-f9** (never committed): remove the `firstSeen.delete` line. **wo-13 and wo-14 must fail** (wo-13 rejects at once as a second stall; wo-14's clock check fails), and nothing else. Revert with `git checkout`, and check the tree is clean.
+   - **Logs** in `f-f/redo1/`.
+   - **Commit:** `test(harness): the stalled tab's reload gets a fresh stall clock (FLAKE-1 F-g)`. The body says the code exists since `83f4b37`, so these are pinning cases, proven by S-f9 instead of a RED.
+   - **Then:** `corepack yarn jest tests/unit/harness tests/integration/harness` (578 + 2) and record it in Results part 3's per-criterion table under FL1-U09.
+2. **Architect: L22 (and U21's version line), docs only.** Make the three corrections in the subsection above, with no other change.
+
+**After both,** the planner checks the two commits, then PASS-to-lead.
+
+### CI proof the first `main` e2e must show (consolidates R7, R11 and the work orders' "After the merge")
+- **The run:** the first `main` `e2e` run that contains this branch.
+- **On both runners** (`ubuntu-26.04-arm`, `ubuntu-26.04`), M2-AC16-03 passes at **attempt 1**, with:
+  - a `self-reload` annotation;
+  - an `sw-settled` annotation;
+  - `sw-timeline.json` and `sw-settled.json` in every attempt's output directory.
+- The contract and e2e jobs are otherwise green, because the folded-in changes (`syncProbe`, `redactToken`, the kill signal) run there for the first time end to end.
+- **If a `late-L22` annotation appears** with a pass at attempt 1, that is the late branch's end-to-end proof. Record it and its `sw-timeline-late.json`.
+- **If a `C-stall` annotation appears** with a pass at attempt 1, that is the end-to-end proof of the C-stall handling and of L22 (b)'s "one manual reload". Record its `sw-stall.json` for FU-F1-6. The architect then changes "expected" to "proven" in L22, ADR-0005 and U21, and states (b)'s data claim from that run's data step.
+- **The status line changes** only with those annotations. With both it reads "F-f: fixed; late branch and C-stall handling proven end to end". With one, the other stays "by unit only".
+- FU-F1-4's trigger (15 `main` runs without `late-L22`) is unchanged and does not count `C-stall`.
+
+### Reopen trigger (consolidates R7 and R11)
+FLAKE-1 reopens if M2-AC16-03 fails at attempt 1, on either runner, in any of these ways:
+1. after an updated-worker line that the watch did not handle, wherever the failure shows;
+2. at "the page can no longer self-reload" without a `late-race` or `late-committed` verdict (a timeout with parts);
+3. inside the C-stall handling (the user reload does not commit, or a second stall);
+4. at "the local profile opens" after the watch has returned;
+5. with `sw-timeline.json` or `sw-settled.json` missing from an attempt's output directory.
+
+**Also:**
+- Any harness hang (a run that reaches its job timeout with no output) is a HARD STOP under R4. R4's observation stays open: the kill signal hardens the suspected path but does not prove the cause.
+- The `stallMs` revisit trigger above reopens FLAKE-1 too.
+
+## Redo 1 record (QA executor, 2026-12-08): the stall clock after the user reload, wo-13 and wo-14
+- **Change:** `selfReloadWatch.test.ts` only. `setup` gains `reloadRegisteredAfterMs?: number | null` (default 400, so wo-01 to wo-12 are unchanged; `null` = the reload's document never logs `registered`; otherwise `Starting application` follows at that offset + 50 unless `startAfterReload === false`).
+  - **wo-13:** `reloadRegisteredAfterMs: 3_000`. Resolves, `userReload.committed` true, one user reload, one `C-stall` note, `settledAfterMs` >= reload offset + 3_050.
+  - **wo-14 NEG:** `reloadRegisteredAfterMs: null, startAfterReload: false`. Rejects with the second-stall message, and `clock.t` >= reload + 60_000.
+- **No RED:** the code exists since `83f4b37`; these are pinning cases, proven by S-f9 instead.
+- **S-f9** (deleted the `firstSeen.delete(start.registered)` line in `selfReloadWatch.ts`, never committed): exactly wo-13 and wo-14 failed, 12 passed (`f-f/redo1/S-f9.log`). Reverted with `git checkout --`; `git status --short` was empty of the support file (`f-f/redo1/S-f9-clean.txt` lists only the test file under edit).
+- **Runs:** `selfReloadWatch.test.ts` 14 passed (`f-f/redo1/u-14.log`); `corepack yarn lint` exit 0 (`f-f/redo1/lint.log`); `corepack yarn jest tests/unit/harness tests/integration/harness`: 57 suites, 580 tests passed (`f-f/redo1/harness-jest.log`).
+
+## Planner re-check of redo items 1 and 2 (2026-12-08): PASS-to-lead
+**Verdict: PASS-to-lead.** Both redo items match the order of `7dbd519`. The status line (R11) is unchanged. The CI proof and the reopen trigger above still apply.
+
+### Redo item 1 (QA executor: `841aad3` test, `2733108` record)
+- **The scope matches the order.** `841aad3` touches only `tests/unit/harness/selfReloadWatch.test.ts`, and `2733108` touches only this plan.
+  - `setup` gains `reloadRegisteredAfterMs`. Its default of 400 leaves wo-01 to wo-12 byte-identical in behaviour.
+  - wo-13 and wo-14 carry the ordered inputs and assertions.
+  - One extra: `null` also suppresses `Starting application`. This is accepted. A document that never registers cannot start the app, and wo-14 sets `startAfterReload: false` anyway.
+- **"Pinning cases proven by S-f9, not RED":** this is what the order asked for. The commit body says so.
+- **S-f9** (`f-f/redo1/S-f9.log`): exactly wo-13 and wo-14 failed, and 12 passed, in the two ways the order predicted.
+  - wo-13 rejected at once as "a second stall after the user's reload (C-stall)".
+  - wo-14's clock check fell about 59.5 s short (`…173100` against `≥ …232600`).
+  - `S-f9-clean.txt` lists only the test file that was being edited, so the support file was restored.
+- **Runs:**
+  - `u-14.log`: 14 passed.
+  - `harness-jest.log`: 57 suites, 580 tests (578 + 2).
+  - The table row for FL1-U09 is updated.
+- **The lint deviation is accepted.** The order said "all 14 pass, then lint", not "lint before each commit", and the second commit is docs-only.
+  - **Finding:** `redo1/lint.log` is empty and records no exit code, so it is not evidence on its own. I re-ran both checks at `964f17a`:
+    - `corepack yarn lint`: exit 0 (`f-f/planner/recheck/lint.log`);
+    - `selfReloadWatch.test.ts`: 14 passed, exit 0 (`f-f/planner/recheck/u-14.log`).
+  - Future orders: the executor appends `exit $?` to every log.
+- **Trailer:** the executor's commits name `Claude Sonnet 5.5` in `Co-Authored-By`. That is the model that actually ran them (the executor role), so no change is needed.
+
+### Redo item 2 (architect: `964f17a`)
+`964f17a` touches only `docs/architecture/ARCHITECTURE.md`, in four places, and nothing else.
+1. **Data claim:** stated for (a) only, with evidence RU-13, RU-15 and R2 repeat1.
+   - For (b) it reads "expected but not yet shown", and gives the reason: the attempts failed before the data step, and the retry ran in a fresh context.
+   - It names its proof: the first CI `C-stall` pass, through the same data step.
+2. **Signature of (b):** "what the test checks" (console order, and the watch's own clock from the first pending probe) is now separate from "what the access logs showed" (`GET /` and the first files: recorded in `sw-stall.json`, not checked).
+3. **Platforms per shape:** (a) arm64 only so far, (b) arm64 and x64.
+   - "Not specific to arm64" is gone from L22.
+   - U21's version line follows.
+   - The remaining "arm64 and x64" mentions are L20 (line 292), U21's second-shape paragraph (correct for (b)), U25 and U26. None of them comes from R11.
+
+**Next:** the lead's review of `feat/FLAKE-1-late-reload-watch`.
