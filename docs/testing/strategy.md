@@ -125,6 +125,13 @@ Mocks belong only in unit tests. Contract and E2E never mock a Joplin component.
   - Actions 60 s, navigations 120 s.
   - Each long spec 25 min (M2-AC7a's 100 MiB attachment, M2-S3 D7; a CI run of it over 12.5 min orders a split into its own job).
   - The CI run 55 min, inside the 60-minute E2E step, which ends Playwright at least 4 minutes before the E2E step limit, so reports and traces survive (`CI-T-01…04`, `tests/e2e/support/timeouts.ts`).
+  - The one exception (from SEARCH-1, "CI-T-03 ruling"): a spec that CI cannot run may exceed 25 min. The exception covers only an exact (file, expression) pair listed in `tests/acceptance/support/characterisationTimeouts.mts`, and only while its four conditions hold:
+    - every test in the file is `@characterisation`;
+    - the config excludes that tag by default;
+    - no workflow or `package.json` script sets `NOTESTEAD_CHARACTERISATION_TESTS` or `--grep-invert`;
+    - the expression is unchanged.
+
+    If any condition fails, `CI-T-03a` names it, and the timeout is bounded again. `CI-T-03b` holds the negative controls. A characterisation spec that CI is to run needs a CI budget, not an exemption.
 
   The redacting reporter prints each failure as it happens (`[notestead] FAILED …`), redacted, so a killed run keeps its errors.
 - **Readiness after a restart is read from the supervisor's own `/healthz` with a fresh `lastSync`;** podman's health status is used only to fail fast (it can lag after `podman restart`, CI-M2-S2 F).
