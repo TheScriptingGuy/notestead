@@ -188,8 +188,8 @@ M2-AC6 timelines on the Pi (P1 predicted `no-overlap`):
 | web cycle (annotation) | 3 691 ms | 3 761 ms |
 | the run armed by the previous sync's last `createLocal` (start minus 10 s) | run at +10.0 s of its armedAt, 69 ms long, `Inserted: 1` (the seed note) | 1.5 s, `Inserted: 1` |
 | target download to its decryption start | 1 423 ms | 1 423 ms |
-| the run that listed the target | starts 10 412 ms after the target's `createLocal`, so the target is indexed by the next run (the NEG case of D3) | starts 10 433 ms after |
-| page-to-receipt skew (offsets `receipt - page` of the 22 and 21 `Start at`/`End at` lines, relative to the smallest) | 0 to 35 ms for 21 lines; one 585 ms outlier (a `run-start` line) | 0 to 24 ms for most; three lines at 238, 246 and 609 ms |
+| the first run that starts after the target's download | starts 10 412 ms after the target's `createLocal`, so the target is indexed by the next run (the NEG case of D3) | starts 10 433 ms after |
+| page-to-receipt skew (offsets `receipt - page` of the 22 `Start at`/`End at` lines of each run, relative to the smallest) | 0 to 35 ms for 21 lines (median 6 ms); one 585 ms outlier (a `run-start` line) | 0 to 24 ms for 19 lines (median 9 ms); three lines at 238, 246 and 609 ms |
 
 The harness's receipt clock is good to a few tens of ms except for a few console lines that are delivered up to about 0.6 s late on the Pi; the verdict margins (runs about 10 s apart) do not depend on that. The `onAttempt` callback gives `listed` as 0 or 1 for the title; no stable role locator for a total row count was used (none recorded).
 
