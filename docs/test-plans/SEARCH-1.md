@@ -431,3 +431,17 @@ Branch `feat/SEARCH-1-ac37-browser`. Each run follows the `## Campaign grid` exa
 - Attempts 25 of 25, **0 invalid**, 8 defects, 0 would-be defects (no masked misses), every defect `overlap`, **0 `against`** events, no `heal-failed`. Defects: 9.6 s (1), 9.8 s (2), 10.0 s (4), 10.2 s (1), 10.4 s (0).
 - Stop rules: none hit. No SQLite failure (L20, L22, L25: none; `grep -ci sqlite wo6/held.log` is 0). `podman ps -a` shows only the exited `byparr` afterwards.
 - The first defect attempt is attempt 3 (10.0 s); its events (the AC35 timeline of the attempt, redacted by the fixture) are in `wo6/held-attempts.json` and the attached `attempts.json`.
+
+#### Run 2: NEG
+**NEG, 25 attempts (release 2 s after the arming run's End)**: log `wo6/neg.log`, env `wo6/neg-env.log`, data `wo6/neg-attempts.json`.
+
+| Cell | k/n (defects/valid) | Wilson 95 % | invalid |
+|---|---|---|---|
+| after the arming run | 0/25 | 0.0 to 13.3 % | 0 |
+| **all** | **0/25** | 0.0 to 13.3 % | 0 |
+
+| # | Cell | Verdict | Outcome | Reason | Stale (listed/expected) | Heal | Duration (s) |
+
+All 25 attempts: verdict `no-overlap`, outcome `indexed` (per-attempt rows in `wo6/neg-attempts.json`; durations 92 to 132 s).
+- Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_NEG_ATTEMPTS=25 S1_37_TEST_TIMEOUT_MIN=74 T=84m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-NEG`. **PASS**, 2683 s (test 42.3 min), exit 0.
+- 25 of 25 attempts, 0 invalid, **0 defects (0/25, Wilson 0.0 to 13.3 %)**, 0 `against`, no `heal-failed`, no masked miss. The negative control holds. No SQLite failure (none in `wo6/neg.log`). Only the exited `byparr` container remains.
