@@ -135,3 +135,71 @@ Every E2E and integration test asserts on data (REST or the DB through upstream'
 
 ## Disputes
 *(none)*
+
+## Results
+
+### Part 1: AC35 (recorder) and AC36 (Node characterisation), executor (Sonnet), 2026-12-08, Pi arm64
+Environment: Node 24.17.0, podman 5.4.2, Playwright 1.61.1, CLI `@joplin/lib` 3.7.1 (pin guard I06 green), web artifact `web-bundle-v3.7.21`. Logs under `test-results/verify/search-1/` (gitignored); every log ends with `# duration N s; exit N`.
+
+**M2-AC36** (`tests/integration/search-1/searchEngineTrigger.test.ts`, loader `upstreamLib.ts`; commit `e080fa1`)
+
+| Test | Result | Command | Duration | Log |
+|---|---|---|---|---|
+| S1-36-I01 defect | PASS | `corepack yarn jest tests/integration/search-1/searchEngineTrigger.test.ts` | 11 s (both runs; test 3.4 s) | `wo1/ac36-1.log`, `wo1/ac36-2.log` |
+| S1-36-I02 control 1 | PASS | same | | same |
+| S1-36-I03 control 2 | PASS | same | | same |
+| S1-36-I04 non-E2EE | PASS | same | | same |
+| S1-36-I05 hook shape | PASS | same | | same |
+| S1-36-I06 pin guard | PASS | same | | same |
+
+**The defect reproduces in Node (I01).** After the encrypted save and `scheduleSyncTables()` (one 10 s timer), the decrypted save inside the run (after the last `item_changes` read, in the `deleteProcessedChanges` hook) arms **no** new timer (count stays 1, the handle seen at the hook is the run's own); 60 s later `search(word)` is `[]`; one more `scheduleSyncTables()` plus 10 s finds the note. Control 1 (save before the first read) is found in the same run with the count at 1; control 2 (save after the run resolved and the handle cleared) arms a second timer and is found 10 s later. The non-E2EE variant (I04) has the same trigger loss (count stays 1) and is not found before the heal.
+
+`ac36-results.json` (identical in both runs: `wo1/ac36-results-1.json`, `wo1/ac36-results-2.json`, `cmp` equal):
+```
+{ variant: defect,   foundBeforeHeal: false, foundAfterHeal: true }
+{ variant: control1, foundBeforeHeal: true,  foundAfterHeal: true }
+{ variant: control2, foundBeforeHeal: false, foundAfterHeal: true }
+{ variant: plain,    foundBeforeHeal: false, foundAfterHeal: true }
+```
+(`control1`'s `foundAfterHeal` is a copy of `foundBeforeHeal`: it has no heal step.)
+
+Sensitivities (run on the committed test, reverted with `git checkout -- <file>`; each log ends with `grep -rn SEARCH1-SENS tests` printing nothing and a clean `git status`):
+- **S-36a** (`wo1/s36a.log`): a fixed `scheduleSyncTables` (a pending flag re-armed after the run): I01 FAILS, as required, because the fix re-arms the trigger. It fails at the shape helper's "handle is `null` after the run" check (`expect(handle).toEqual(null)`, received a live Timeout), which runs inside the first `fireAndFinish` and therefore **before** the "count still 1" assertion; the work order named the count assertion or the empty search. Same cause (a new timer armed during the run), different assertion line.
+- **S-36b** (`wo1/s36b.log`): the decrypted save moved to the `waitForAllSaved` hook: I01 FAILS at `expect(foundBeforeHeal).toBe(false)` (found = true), as required.
+
+**M2-AC35** (recorder, tally, M2-AC6 wired; commits `8e85344` RED, `5bb564d` GREEN, `007bb69` e2e)
+
+| Test | Result | Command | Duration | Log |
+|---|---|---|---|---|
+| S1-35-U01 to U07 | PASS (RED: modules missing, `wo2/red.log`, exit 1) | `corepack yarn jest tests/unit/harness/searchIndexTimeline.test.ts tests/unit/harness/searchTimelineTally.test.ts` | 7 s | `wo3/unit.log` |
+| S1-35-U08 | PASS | same | | same |
+| S1-35-E01 M2-AC6 run 1 | PASS, timeline written | `corepack yarn playwright test tests/e2e/m2-s3/search.spec.ts` | 570 s (test 3.3 min) | `wo3/ac6-1.log`, `wo3/ac6-1-timeline.json` |
+| S1-35-E01 M2-AC6 run 2 | PASS, timeline written | same | 325 s (test about 3.3 min) | `wo3/ac6-2.log`, `wo3/ac6-2-timeline.json` |
+| Upload gate on the e2e tree | PASS, timeline unchanged (`cmp`), no redaction, not removed | `node tests/harness/upload-gate.ts --root test-results/e2e --summary <file>` | 5 s | `wo3/gate.log` |
+| S-35a (recorder throws) | PASS as required: M2-AC6 green, annotation `search-timeline-error`, no timeline file | `corepack yarn playwright test tests/e2e/m2-s3/search.spec.ts` | 320 s | `wo3/s35a.log`, `wo3/s35a-junit.xml` |
+
+M2-AC6 timelines on the Pi (P1 predicted `no-overlap`):
+
+| Field | Run 1 | Run 2 |
+|---|---|---|
+| verdict | `no-overlap` | `no-overlap` |
+| gap: previous sync's first `createLocal` to the target's | 40 969 ms | 40 868 ms |
+| headless cycle (annotation) | 33 800 ms | 34 409 ms |
+| web cycle (annotation) | 3 691 ms | 3 761 ms |
+| the run armed by the previous sync's last `createLocal` (start minus 10 s) | run at +10.0 s of its armedAt, 69 ms long, `Inserted: 1` (the seed note) | 1.5 s, `Inserted: 1` |
+| target download to its decryption start | 1 423 ms | 1 423 ms |
+| the run that listed the target | starts 10 412 ms after the target's `createLocal`, so the target is indexed by the next run (the NEG case of D3) | starts 10 433 ms after |
+| page-to-receipt skew (offsets `receipt - page` of the 22 and 21 `Start at`/`End at` lines, relative to the smallest) | 0 to 35 ms for 21 lines; one 585 ms outlier (a `run-start` line) | 0 to 24 ms for most; three lines at 238, 246 and 609 ms |
+
+The harness's receipt clock is good to a few tens of ms except for a few console lines that are delivered up to about 0.6 s late on the Pi; the verdict margins (runs about 10 s apart) do not depend on that. The `onAttempt` callback gives `listed` as 0 or 1 for the title; no stable role locator for a total row count was used (none recorded).
+
+No L20, L22 or L25 occurrence in any run of this part (all four E2E runs passed; no SQLite failure).
+
+Deviations from the orders, all recorded here:
+1. **nanoid.** Jest cannot load `nanoid` 5 (ESM only), which `@joplin/lib/uuid` imports for `customAlphabet` (inbox-email ids; not on the search path). `upstreamLib.ts` registers a test-local `jest.doMock` of `nanoid` and `nanoid/non-secure` that throws if called. No config change, no dependency, nothing under `node_modules` touched. Plan P3 said the lib loads; it does under Node, and under Jest with this one mock.
+2. **`@joplin/utils` path.** `@joplin/utils/Logger` (the package's `exports` map), not `@joplin/utils/dist/Logger`.
+3. **Sensitivity order.** S-36a and S-36b ran on the committed test (after `e080fa1`), as the dispatch asked, instead of before the commit as WO-1 says. S-35a ran after the recorder commit `5bb564d` and before the e2e commit `007bb69` (the spec change is the part it exercises; reverted with `git checkout` of the one file it touched). The upload gate was run on `test-results/e2e` only (not the whole `test-results/`, which holds the verification logs).
+4. **S-36a** failed at the shape helper, not at the count line (above).
+5. `drive` caps at 200 000 iterations (the order said, for example, 20 000): fake-time-only turns spin while real SQLite callbacks complete.
+
+Readiness for G1: AC35 and AC36 are green; the defect mechanism reproduces in Node with its controls; the Pi M2-AC6 runs agree with P1's prediction. The browser campaign (WO-4 on) has not been started.
