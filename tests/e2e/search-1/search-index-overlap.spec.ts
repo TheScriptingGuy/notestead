@@ -89,7 +89,8 @@ const quietReason = (markers: Marker[], now: number): string | undefined => {
 			open = true;
 		} else if (m.kind === 'run-end') {
 			open = false;
-		} else if (m.kind === 'create-local' || m.kind === 'decrypt-start' || m.kind === 'arm' || m.kind === 'heal') {
+		} else if (m.kind === 'create-local' || m.kind === 'decrypt-start' || m.kind === 'decrypt-end' || m.kind === 'arm' || m.kind === 'heal') {
+			// decrypt-end (G2 ruling 4): every decrypted save of a pass is before its end marker, so a run it armed is due at most 10 s + λ after it
 			lastEvent = Math.max(lastEvent ?? 0, m.t);
 		}
 	}
@@ -162,6 +163,14 @@ const contentPath = (id: string): string => `/joplin-server/api/items/root:/${id
 
 const sorted = (ms: Marker[]): Marker[] => [...ms].sort((a, b) => a.t - b.t);
 
+// G2 ruling 6 (docs/test-plans/SEARCH-1.md): POST /notes downloads every image or PDF URL it finds in a body (upstream routes/notes.ts,
+// extractMediaUrls then downloadMediaFiles, protocols http:, https:, file:, data:). The bodies here are test-made plain words; this guard proves that
+// no body can carry a link, an image, an HTML tag or a URL scheme, so the route has nothing to download.
+const plainBody = (body: string): string => {
+	if (!/^[A-Za-z0-9 .-]+$/.test(body)) throw new Error('a SEARCH-1 note body must be plain words (letters, digits, spaces, dots, hyphens): POST /notes downloads media URLs');
+	return body;
+};
+
 const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 	const { stack, account, service, dataApi, webApp, network, app } = ctx;
 	const started = Date.now();
@@ -197,7 +206,7 @@ const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 			if (ctx.holdEnabled) hold = await holdRequest(webApp.context, (url: URL) => decodedPathOf(url.href) === contentPath(targetId));
 			webApp.context.on('response', onResponse);
 			const seedFolderId = String(ok(dataApi.get(`/notes/${seedNote.id}?fields=parent_id`), 'GET the seeded note').parent_id);
-			const body = `Attempt word ${W} of SEARCH-1 ${tag}.`;
+			const body = plainBody(`Attempt word ${W} of SEARCH-1 ${tag}.`);
 			// the id is chosen by the test so that the hold can name the target's content path before the note exists on any server
 			const created = ok(dataApi.request('POST', '/notes', { id: targetId, title: targetTitle, body, parent_id: seedFolderId }), 'POST /notes (the target)');
 			expect(String(created.id), 'the Data API kept the id the test chose for the target (the hold depends on it)').toBe(targetId);
@@ -215,7 +224,7 @@ const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 			for (let i = 1; i <= n; i++) {
 				const title = `SEARCH-1 bulk ${tag} note ${i}`;
 				const word = `${W}n${i}`;
-				const made = ok(dataApi.request('POST', '/notes', { title, body: `Shared ${W} and own ${word} of SEARCH-1 ${tag}.`, parent_id: folderId }), `POST /notes (bulk ${i})`);
+				const made = ok(dataApi.request('POST', '/notes', { title, body: plainBody(`Shared ${W} and own ${word} of SEARCH-1 ${tag}.`), parent_id: folderId }), `POST /notes (bulk ${i})`);
 				ids.push(String(made.id));
 				titles.set(String(made.id), title);
 				words.set(String(made.id), word);
@@ -434,18 +443,26 @@ const attempt = async (ctx: Ctx, cell: Cell, k: number): Promise<Row> => {
 
 // ---- the tests -----------------------------------------------------------------------------------------------------------------------------
 
-const attachRows = async (info: ReturnType<typeof test.info>, stack: StackState, name: string, value: unknown): Promise<void> => {
+// Written (redacted) after every attempt as well as attached at the end, so that a run stopped by its time cap keeps the attempts it finished (G2).
+const writeRows = (info: ReturnType<typeof test.info>, stack: StackState, name: string, value: unknown): string => {
 	const text = redactText(`${JSON.stringify(value, null, 2)}\n`, mergeSecrets(secretsFor(stack), registeredSecrets()));
 	const path = info.outputPath(name);
 	writeFileSync(path, text);
+	return path;
+};
+const attachRows = async (info: ReturnType<typeof test.info>, stack: StackState, name: string, value: unknown): Promise<void> => {
+	const path = writeRows(info, stack, name, value);
 	await info.attach(name, { path, contentType: 'application/json' });
 };
+const rowsForFile = (rows: Row[]): unknown[] => rows.map(r => ({ ...r, timeline: undefined, events: r.timeline?.events }));
 
 const campaign = (id: keyof typeof PLANS, opts: { calibration?: boolean } = {}) => async ({ stack, joplinServer, e2eeAccount, headlessService, dataApi, webApp, webNetwork }: {
 	stack: StackState; joplinServer: { proxiedUrl: string }; e2eeAccount: Account; headlessService: HeadlessService; dataApi: DataApi; webApp: WebApp; webNetwork: NetworkRecorder;
 }): Promise<void> => {
 	const cells = PLANS[id];
-	test.setTimeout(cells.length * 4 * 60_000 + 10 * 60_000);
+	// The campaign grid (G2) sets S1_37_TEST_TIMEOUT_MIN to the run's cap minus 10 min, so Playwright's timeout ends a slow run (with its teardown and
+	// logs) before the shell's `timeout` would kill it.
+	test.setTimeout(numbers('S1_37_TEST_TIMEOUT_MIN', [cells.length * 4 + 10])[0] * 60_000);
 	await requireUpstreamBundle(stack, 'SEARCH-1');
 	const app = new JoplinWebApp(webApp.page);
 	const ctx: Ctx = { stack, account: e2eeAccount, service: headlessService, dataApi, webApp, network: webNetwork, app, run: randomBytes(4).toString('hex'), holdEnabled: true };
@@ -455,10 +472,11 @@ const campaign = (id: keyof typeof PLANS, opts: { calibration?: boolean } = {}) 
 		for (const [i, cell] of cells.entries()) {
 			const row = await test.step(`attempt ${i + 1} of ${cells.length}: ${cell.variant} ${cell.label}`, () => attempt(ctx, cell, i + 1));
 			rows.push(row);
+			writeRows(test.info(), stack, 'attempts.json', rowsForFile(rows));
 			test.info().annotations.push({ type: 'attempt', description: `${i + 1}: ${cell.variant} ${cell.label}: ${row.verdict} ${row.outcome}, ${Math.round(row.durationMs / 1000)} s` });
 		}
 	} finally {
-		await attachRows(test.info(), stack, 'attempts.json', rows.map(r => ({ ...r, timeline: undefined, events: r.timeline?.events })));
+		await attachRows(test.info(), stack, 'attempts.json', rowsForFile(rows));
 		if (opts.calibration) {
 			const mean = (xs: number[]): number | null => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
 			const of = (v: AttemptVariant): Row[] => rows.filter(r => r.variant === v);
