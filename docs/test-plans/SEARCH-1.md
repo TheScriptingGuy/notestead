@@ -462,3 +462,16 @@ All 25 attempts have verdict `overlap` (the run read the burst; `runInserted` = 
 - **L20 occurrence 1 of this run (qualifying):** `sqlite3_step() rc= 10 SQLITE_IOERR`, `SELECT notes` (the folder's note list), db `main`, startup did not fail (`scan-l20.ts` on the copied evidence: `L20 occurrences (qualifying): 1; non-qualifying: 0`). Console time 12:37:41Z, inside attempt 10 (N=30, started 12:35:58Z, ended 12:38:30Z). Failed in the `webApp` teardown with WEB-SQLITE-1 (`support/fixtures.ts:402`). Per the L20 tie it is recorded and the run is not re-run. Evidence copied out: `wo6/bulk-evidence/` (`attachments/web-sqlite-json-*.json`, browser console, trace, `attempts.json`, supervisor and server logs, `error-context.md`).
 - **The one invalid attempt (10, N=30) is that SQLite failure's effect:** the note list query failed with SQLITE_IOERR, so the target was not in the web list (`listedInWeb: false`; REST held 30 of 30 with the word; field control passed). Its stale check listed 10 of 10 expected, so it is **not a masked miss** (no would-be defect, k and the bound unchanged).
 - Stop rules: none hit (invalid 1 of at most 4; no `against`; no masked miss; no timeout; second L20 occurrence did not happen; no leftover stack, only `byparr`).
+
+#### Run 4: BULKCTL
+**BULKCTL, 25 attempts (N = 3)**: log `wo6/bulkctl.log`, env `wo6/bulkctl-env.log`, data `wo6/bulkctl-attempts.json`.
+
+| Cell | k/n (defects/valid) | Wilson 95 % | invalid |
+|---|---|---|---|
+| N=3 | 0/25 | 0.0 to 13.3 % | 0 |
+| **all** | **0/25** | 0.0 to 13.3 % | 0 |
+
+
+All 25 attempts: verdict `no-overlap`, outcome `indexed` (durations 85 to 129 s; rows in `wo6/bulkctl-attempts.json`).
+- Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_BULKCTL_ATTEMPTS=25 S1_37_TEST_TIMEOUT_MIN=90 T=100m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-BULKCTL`. **PASS**, 2538 s (test 42.2 min), exit 0.
+- 0 invalid, **0 defects (0/25, Wilson 0.0 to 13.3 %)**, 0 `against`, no `heal-failed`. The bulk negative control holds. No SQLite failure. Only `byparr` remains.
