@@ -1,0 +1,40 @@
+2026-11-27T19:23:33.865Z [info] 20:23:33: Performance: SearchEngine/syncTables: Start at 3.76s
+2026-11-27T19:23:33.982Z [info] 20:23:33: SearchEngine: Updated FTS table in 6ms. Inserted: 0. Deleted: 0
+2026-11-27T19:23:33.983Z [info] 20:23:33: Performance: SearchEngine/syncTables: End at 3.88s (took 117.76ms)
+2026-11-27T19:23:34.001Z [info] 20:23:34: Performance: SearchEngine/syncTables: Start at 3.9s
+2026-11-27T19:23:34.135Z [info] 20:23:34: SearchEngine: Updated FTS table in 16ms. Inserted: 0. Deleted: 0
+2026-11-27T19:23:34.136Z [info] 20:23:34: Performance: SearchEngine/syncTables: End at 4.03s (took 132.3ms)
+2026-11-27T19:23:34.448Z [info] 20:23:34: Performance: DecryptionWorker/start: Start at 4.34s
+2026-11-27T19:23:34.449Z [info] 20:23:34: DecryptionWorker: cannot start because no master key is currently loaded.
+2026-11-27T19:23:34.449Z [info] 20:23:34: Performance: DecryptionWorker/start: End at 4.34s (took 1.44ms)
+2026-11-27T19:23:43.813Z [info] 20:23:43: Performance: SearchEngine/syncTables: Start at 13.71s
+2026-11-27T19:23:44.042Z [info] 20:23:44: SearchEngine: Updated FTS table in 129ms. Inserted: 6. Deleted: 0
+2026-11-27T19:23:44.042Z [info] 20:23:44: Performance: SearchEngine/syncTables: End at 13.94s (took 230.3ms)
+2026-11-27T19:23:47.600Z [info] 20:23:47: Starting scheduled sync
+2026-11-27T19:23:48.118Z [info] 20:23:48: Synchronizer: Sync: finished: Synchronisation finished [1795807427600]
+2026-11-27T19:23:49.086Z [info] 20:23:49: Performance: DecryptionWorker/start: Start at 18.98s
+2026-11-27T19:23:49.086Z [info] 20:23:49: DecryptionWorker: cannot start because no master key is currently loaded.
+2026-11-27T19:23:49.087Z [info] 20:23:49: Performance: DecryptionWorker/start: End at 18.98s (took 2.09ms)
+2026-11-27T19:23:50.349Z [info] 20:23:50: Performance: DecryptionWorker/start: Start at 20.24s
+2026-11-27T19:23:50.349Z [info] 20:23:50: DecryptionWorker: starting decryption...
+2026-11-27T19:23:50.375Z [info] 20:23:50: Performance: DecryptionWorker/start: End at 20.27s (took 26.63ms)
+2026-11-27T19:23:59.406Z [info] 20:23:59: Starting scheduled sync
+2026-11-27T19:24:00.713Z [info] 20:24:00: Synchronizer: Sync: createLocal: remote exists but local does not: (Remote 225edafd180d4c5ca0f11c31c137582d.md)
+2026-11-27T19:24:00.766Z [info] 20:24:00: Synchronizer: Sync: createLocal: remote exists but local does not: (Remote 83456eabe16e41389ef4363082c95de9.md)
+2026-11-27T19:24:00.904Z [info] 20:24:00: Synchronizer: Sync: finished: Synchronisation finished [1795807439404]
+2026-11-27T19:24:01.767Z [info] 20:24:01: Performance: DecryptionWorker/start: Start at 31.66s
+2026-11-27T19:24:01.768Z [info] 20:24:01: DecryptionWorker: starting decryption...
+2026-11-27T19:24:02.004Z [info] 20:24:02: Performance: DecryptionWorker/start: End at 31.9s (took 237.89ms)
+2026-11-27T19:24:02.955Z [info] 20:24:02: Starting scheduled sync
+2026-11-27T19:24:03.303Z [info] 20:24:03: Synchronizer: Sync: finished: Synchronisation finished [1795807442950]
+2026-11-27T19:24:09.587Z [info] 20:24:09: Starting scheduled sync
+2026-11-27T19:24:09.939Z [info] 20:24:09: Synchronizer: Sync: createLocal: remote exists but local does not: (Remote d3c2acec572e48bd81e9f0a205f06f07.md)
+2026-11-27T19:24:10.011Z [info] 20:24:10: Synchronizer: Sync: finished: Synchronisation finished [1795807449587]
+2026-11-27T19:24:10.766Z [info] 20:24:10: Performance: SearchEngine/syncTables: Start at 40.66s
+2026-11-27T19:24:11.001Z [info] 20:24:11: Performance: DecryptionWorker/start: Start at 40.9s
+2026-11-27T19:24:11.001Z [info] 20:24:11: DecryptionWorker: starting decryption...
+2026-11-27T19:24:11.129Z [info] 20:24:11: Performance: DecryptionWorker/start: End at 41.02s (took 128.32ms)
+2026-11-27T19:24:11.183Z [info] 20:24:11: SearchEngine: Updated FTS table in 317ms. Inserted: 1. Deleted: 0
+2026-11-27T19:24:11.183Z [info] 20:24:11: Performance: SearchEngine/syncTables: End at 41.08s (took 0.42s)
+2026-11-27T19:24:12.122Z [info] 20:24:12: Starting scheduled sync
+2026-11-27T19:24:12.447Z [info] 20:24:12: Synchronizer: Sync: finished: Synchronisation finished [1795807452121]
