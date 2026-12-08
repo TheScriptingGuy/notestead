@@ -14,6 +14,8 @@ import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
+import { declaredTests, exemptionProblems, findExemption, timeoutExemptions } from '../support/characterisationTimeouts.mts';
+import type { ExemptionInputs, TimeoutExemption } from '../support/characterisationTimeouts.mts';
 import { repoRoot } from '../support/repo.mts';
 
 const plan = 'docs/test-plans/CI-M2-S2-x64-arm64.md';
@@ -119,6 +121,42 @@ describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => 
 			const source = readFileSync(join(e2eDir, 'm2-s2', spec), 'utf8');
 			assert.match(source, /describe\.configure\(\{ timeout: longSpecTimeoutMs \}\)/, `tests/e2e/m2-s2/${spec} sets test.describe.configure({ timeout: longSpecTimeoutMs })`);
 		}
+	});
+
+	// CI-T-03b: the negative controls of the exemption (docs/test-plans/SEARCH-1.md, "CI-T-03 ruling"). Synthetic inputs,
+	// so each condition is shown to withdraw the exemption without editing the repo.
+	it('CI-T-03b a characterisation timeout exemption is withdrawn when any of its conditions fails (negative controls)', () => {
+		const exemption: TimeoutExemption = { file: 'tests/e2e/x/long.spec.ts', expression: 'longMs()', reason: 'control' };
+		const tagged = (title: string): string => `test('${title}, with a comma', { tag: ['@characterisation', '@x'] }, run);`;
+		const good = `const run = async () => { test.setTimeout(longMs()); };\ntest.describe('d', () => {\n${tagged('A')}\n${tagged('B')}\n});\n`;
+		const base: ExemptionInputs = { exemption, source: good, grepInvertLocal: /@network|@characterisation/, grepInvertCi: /@characterisation/, ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test']] };
+		assert.deepEqual(exemptionProblems(base), [], 'the control case itself holds');
+		assert.deepEqual(declaredTests(good), { total: 2, characterisation: 2 });
+		const cases: [string, Partial<ExemptionInputs>, RegExp][] = [
+			['the spec is gone', { source: undefined }, /^E1 .* does not exist/],
+			['the expression was edited', { source: good.replace('longMs()', 'longMs() * 2') }, /^E1 .* no longer sets/],
+			['a CI-run test in the file (no tag)', { source: `${good}test('C', async () => {});\n` }, /^E2 .*1 of 3 tests are not tagged @characterisation/],
+			['a CI-run test in the file (another tag)', { source: `${good}test('C', { tag: '@network' }, run);\n` }, /^E2 .*1 of 3 tests/],
+			['a test.only without the tag', { source: `${good}test.only('C', run);\n` }, /^E2 .*1 of 3 tests/],
+			['no test at all', { source: 'test.setTimeout(longMs());\n' }, /^E2 .* declares no test/],
+			['the config runs characterisation tests locally', { grepInvertLocal: /@network/ }, /^E3 .*\(locally\)/],
+			['the config has no exclusion with CI set', { grepInvertCi: undefined }, /^E3 .*\(with CI set\)/],
+			['a workflow enables them', { ciTexts: [['.github/workflows/nightly.yml', "env:\n  NOTESTEAD_CHARACTERISATION_TESTS: '1'"]] }, /^E4 \.github\/workflows\/nightly\.yml mentions NOTESTEAD_CHARACTERISATION_TESTS/],
+			['a workflow replaces the exclusion', { ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test --grep-invert @network']] }, /^E4 .* mentions --grep-invert/],
+			['a package.json script enables them', { ciTexts: [['package.json scripts.e2e', 'NOTESTEAD_CHARACTERISATION_TESTS=1 playwright test']] }, /^E4 package\.json/],
+		];
+		for (const [name, change, expected] of cases) {
+			const problems = exemptionProblems({ ...base, ...change });
+			assert.ok(problems.some(p => expected.test(p)), `${name}: expected a problem matching ${expected}, got ${JSON.stringify(problems)}`);
+		}
+		// The exemption is an exact (file, expression) pair: the same expression elsewhere, or another expression in the
+		// exempt file, is not exempt (CI-T-03 then evaluates it as usual and rejects it).
+		const real = timeoutExemptions[0];
+		assert.ok(findExemption(real.file, real.expression), 'the listed pair is found');
+		assert.equal(findExemption('tests/e2e/m2-s3/search.spec.ts', real.expression), undefined, 'the same expression in another spec is not exempt');
+		assert.equal(findExemption(real.file, '90 * 60_000'), undefined, 'another expression in the exempt spec is not exempt');
+		assert.ok(evaluate('90 * 60_000', real.file, 25 * 60_000) > 25 * 60_000, 'an unlisted long number in the exempt spec is evaluated and is over the bound');
+		assert.throws(() => evaluate("numbers('X', [1])[0] * 60_000", real.file, 25 * 60_000), /cannot evaluate/, 'an unlisted expression that cannot be evaluated still fails');
 	});
 
 	it('CI-T-04 a test and its CI retry fit inside the global timeout', async () => {
