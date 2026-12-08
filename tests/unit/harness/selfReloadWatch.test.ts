@@ -47,7 +47,7 @@ const r4Stall = (): Item[] => r4Script().filter(i => i.at !== load + 17_250);
 
 const okRegistration: RegistrationState = { controlled: true, active: 'activated', installing: false, waiting: false };
 
-const setup = (script: Item[], classifiedAt: number, over: { registration?: () => RegistrationState; reloadCommitted?: boolean; startAfterReload?: boolean; afterReload?: (t: number) => Item[] } = {}) => {
+const setup = (script: Item[], classifiedAt: number, over: { registration?: () => RegistrationState; reloadCommitted?: boolean; startAfterReload?: boolean; reloadRegisteredAfterMs?: number | null; afterReload?: (t: number) => Item[] } = {}) => {
 	const clock = { t: classifiedAt };
 	const items = [...script];
 	const calls = { userReload: [] as number[], registration: 0 };
@@ -87,7 +87,8 @@ const setup = (script: Item[], classifiedAt: number, over: { registration?: () =
 		registration: async () => { calls.registration++; return over.registration ? over.registration() : okRegistration; },
 		userReload: async () => {
 			calls.userReload.push(clock.t);
-			items.push(ev(navigated(clock.t + 300)), reg(clock.t + 400), ...(over.startAfterReload === false ? [] : [ln(clock.t + 450, 'Starting application ...')]), ...(over.afterReload?.(clock.t) ?? []));
+			const regAfter = over.reloadRegisteredAfterMs === undefined ? 400 : over.reloadRegisteredAfterMs;
+			items.push(ev(navigated(clock.t + 300)), ...(regAfter === null ? [] : [reg(clock.t + regAfter)]), ...(over.startAfterReload === false || regAfter === null ? [] : [ln(clock.t + regAfter + 50, 'Starting application ...')]), ...(over.afterReload?.(clock.t) ?? []));
 			clock.t += 500;
 			return { committed: over.reloadCommitted ?? true, parts: ['fake'], ms: 500 };
 		},
@@ -206,5 +207,21 @@ describe('the self-reload watch as a function (FLAKE-1 F-f, FL1-U08)', () => {
 		expect(h.calls.userReload).toEqual([]);
 		expect(r.stall).toBeNull();
 		expect(r.settledAfterMs).toBeGreaterThanOrEqual(76_198);
+	});
+
+	// FLAKE-1 F-g (R11, FL1-U09): the code exists since 83f4b37, so wo-13 and wo-14 are pinning cases, proven by sensitivity S-f9 (remove the stall-clock delete after the user reload) instead of a RED.
+	test('wo-13 the reloaded document registers 3 s after the user reload returns: it settles with no second stall', async () => {
+		const h = setup(r4Stall(), load + 15_400, { reloadRegisteredAfterMs: 3_000 });
+		const r = await watchSelfReload(h.deps);
+		expect(r.stall?.userReload.committed).toBe(true);
+		expect(h.calls.userReload).toHaveLength(1);
+		expect(h.notes.filter(n => n.type === 'C-stall')).toHaveLength(1);
+		expect(r.settledAfterMs).toBeGreaterThanOrEqual(h.calls.userReload[0] - load + 3_050);
+	});
+
+	test('wo-14 NEG: the reloaded document never registers: a second stall fails no earlier than the reload + 60 s', async () => {
+		const h = setup(r4Stall(), load + 15_400, { reloadRegisteredAfterMs: null, startAfterReload: false });
+		await expect(watchSelfReload(h.deps)).rejects.toThrow(/a second stall after the user's reload \(C-stall\)/);
+		expect(h.clock.t).toBeGreaterThanOrEqual(h.calls.userReload[0] + 60_000);
 	});
 });
