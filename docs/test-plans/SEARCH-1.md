@@ -445,3 +445,20 @@ Branch `feat/SEARCH-1-ac37-browser`. Each run follows the `## Campaign grid` exa
 All 25 attempts: verdict `no-overlap`, outcome `indexed` (per-attempt rows in `wo6/neg-attempts.json`; durations 92 to 132 s).
 - Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_NEG_ATTEMPTS=25 S1_37_TEST_TIMEOUT_MIN=74 T=84m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-NEG`. **PASS**, 2683 s (test 42.3 min), exit 0.
 - 25 of 25 attempts, 0 invalid, **0 defects (0/25, Wilson 0.0 to 13.3 %)**, 0 `against`, no `heal-failed`, no masked miss. The negative control holds. No SQLite failure (none in `wo6/neg.log`). Only the exited `byparr` container remains.
+
+#### Run 3: BULK
+**BULK, 25 attempts (N in 20,23,25,28,30, 5 rounds)**: log `wo6/bulk.log`, env `wo6/bulk-env.log`, data `wo6/bulk-attempts.json`.
+
+| Cell | k/n (defects/valid) | Wilson 95 % | invalid |
+|---|---|---|---|
+| N=20 | 0/5 | 0.0 to 43.4 % | 0 |
+| N=23 | 0/5 | 0.0 to 43.4 % | 0 |
+| N=25 | 0/5 | 0.0 to 43.4 % | 0 |
+| N=28 | 0/5 | 0.0 to 43.4 % | 0 |
+| N=30 | 0/4 | 0.0 to 49.0 % | 1 |
+
+All 25 attempts have verdict `overlap` (the run read the burst; `runInserted` = N in the ten attempts I checked, run lengths 7.4 to 15.0 s, decryption start 3.0 to 9.8 s into the run). 24 `indexed`, 1 `invalid:not-in-web-list`; **0 defects, 0 `against`**; per-attempt rows in `wo6/bulk-attempts.json`.
+- Command: `NOTESTEAD_CHARACTERISATION_TESTS=1 S1_37_BULK_NS=20,23,25,28,30 S1_37_BULK_REPS=5 S1_37_TEST_TIMEOUT_MIN=90 T=100m`, `corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep "S1-37-BULK "`. Playwright **FAILED**, 3711 s (test 53.3 min), exit 1, **because of one L20 occurrence** (below), not an assertion on the campaign. All 25 attempts completed and `attempts.json` holds 25 rows.
+- **L20 occurrence 1 of this run (qualifying):** `sqlite3_step() rc= 10 SQLITE_IOERR`, `SELECT notes` (the folder's note list), db `main`, startup did not fail (`scan-l20.ts` on the copied evidence: `L20 occurrences (qualifying): 1; non-qualifying: 0`). Console time 12:37:41Z, inside attempt 10 (N=30, started 12:35:58Z, ended 12:38:30Z). Failed in the `webApp` teardown with WEB-SQLITE-1 (`support/fixtures.ts:402`). Per the L20 tie it is recorded and the run is not re-run. Evidence copied out: `wo6/bulk-evidence/` (`attachments/web-sqlite-json-*.json`, browser console, trace, `attempts.json`, supervisor and server logs, `error-context.md`).
+- **The one invalid attempt (10, N=30) is that SQLite failure's effect:** the note list query failed with SQLITE_IOERR, so the target was not in the web list (`listedInWeb: false`; REST held 30 of 30 with the word; field control passed). Its stale check listed 10 of 10 expected, so it is **not a masked miss** (no would-be defect, k and the bound unchanged).
+- Stop rules: none hit (invalid 1 of at most 4; no `against`; no masked miss; no timeout; second L20 occurrence did not happen; no leftover stack, only `byparr`).
