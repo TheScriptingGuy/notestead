@@ -15,7 +15,7 @@ const cli = join(root, 'packages', 'plugin-repack', 'bin', 'plugin-repack.ts');
 
 const run = (args: string[]): { status: number | null; stdout: string; stderr: string } => {
 	if (!existsSync(cli)) throw new Error(`the CLI ${cli.slice(root.length + 1)} does not exist (docs/test-plans/M2-S12a.md D5)`);
-	const r = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', timeout: 120_000 });
+	const r = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
 	return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 };
 const tar = (args: string[]): string => {

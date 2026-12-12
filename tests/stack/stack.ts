@@ -625,6 +625,8 @@ export interface ExtraWebOptions {
 	namePart?: string;
 	// the COEP variable the container starts with (docs/test-plans/M2-S7.md H-COI-03); omitted = no variable, so the image's own default runs
 	coep?: 'credentialless' | 'require-corp';
+	// PLUGIN_REPACKAGER (docs/test-plans/M2-S12a.md M2-AC22-01); omitted = no variable, so the image's default (off) runs
+	repackager?: 'on' | 'off';
 }
 
 // The argv of `podman run` for an extra web container (pure, so a unit test can read it: tests/unit/harness/extraWebArgs.test.ts).
@@ -640,6 +642,7 @@ export const extraWebRunArgs = (state: StackState, opts: ExtraWebOptions & { por
 		'-e', 'JOPLIN_SERVER_URL=http://server:22300', '-e', `JOPLIN_SERVER_PUBLIC_URL=${publicUrl}`,
 		...(opts.ownHostAsServerHost ? ['-e', `JOPLIN_SERVER_HOST=${host}`] : []),
 		...(opts.coep ? ['-e', `COEP=${opts.coep}`] : []),
+		...(opts.repackager ? ['-e', `PLUGIN_REPACKAGER=${opts.repackager}`] : []),
 		state.images.web];
 };
 
