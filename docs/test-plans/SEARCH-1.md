@@ -103,8 +103,8 @@ The CI tally ("every M2-AC6 attempt in the e2e runs on `main` while SEARCH-1 is 
 | | S1-37-NEG | E2E characterisation | same | same | **NEG** (story): release after the arming run ended → 0 defects | as HELD, 20 attempts |
 | | S1-37-BULK | E2E characterisation | same | same | — | REST holds N notes with `W`; D6's `W_i` checks; 20 attempts, 5 N × 4 |
 | | S1-37-BULKCTL | E2E characterisation | same | same | **NEG**: N = 3 → 0 defects | as BULK, 10 attempts |
-| **M2-AC38** finding | — | review | `## Finding` in this file | AC35 tally, AC36 results, AC37 rates | D7, D8 | the lead checks text against evidence |
-| **M2-AC39** mitigation | — | defined at AC38 | | | A3 | |
+| **M2-AC38** finding | — | review | `## Finding` in this file → ARCHITECTURE §9 L26, §10 U27, M2.md decision brief | AC35 tally, AC36 results, AC37 rates | D7, D8 | the lead checks text against evidence. **Closed 2026-12-12 by the user's O11** (Results part 4) |
+| **M2-AC39** mitigation | — | defined at AC38 | | | A3 | **Not applicable**: O11 (a) chose documentation only, so there is no `patches/` entry (Results part 4) |
 
 Every E2E and integration test asserts on data (REST or the DB through upstream's `search`), not only the UI.
 
@@ -129,7 +129,7 @@ Every E2E and integration test asserts on data (REST or the DB through upstream'
 
 ## Asks for the architect and the orchestrator
 - **A1 (architect): AC37's heal probe.** P2 shows that an untouched query cannot re-run. The plan uses D4 (a retyped stale check after quiescence, a field control, then the heal and one retype). Please amend M2-AC37's "no retyping of the query" accordingly, or rule otherwise before WO-6. *Answered 2026-12-08: the architect amended M2-AC37 to the retype protocol (`docs/backlog/M2.md`, M2-AC37, "Amended 2026-12-08 (A1; plan D4)"). WO-6 may start.*
-- **A2 (architect): AC35's refutation rule.** D8. Please confirm or amend before the finding (WO-8).
+- **A2 (architect): AC35's refutation rule.** D8. Please confirm or amend before the finding (WO-8). *Answered 2026-12-08: the architect adopted D8 (`767e9e3`; `docs/backlog/M2.md`, M2-AC35, "Amended 2026-12-08 (A2; plan D8)"). Since O11 (2026-12-12) it is also the refutation rule of the L26 tie.*
 - **A3 (architect, at AC38): how AC39 is proven.** AC36 runs the CLI's `@joplin/lib`, not the web bundle, so a patch on `packages/web-build` (AC39 option 2) would not change AC36's outcome. S-36a shows the shape of a proof (the fixed trigger makes I01 fail); for a real patch the proof must run the patched code: either the same patch applied to a test-only copy for the Node test, or S1-37-HELD as the browser proof. To be written with AC39's own criteria.
 - **A4 (orchestrator): the CI tally needs the recorder on `main`.** Options: (a) after WO-3, merge an AC35 + AC36 increment (lead review of that part; the story stays open), so `main`'s e2e runs collect timelines while AC37 runs on the Pi; (b) start the tally after SEARCH-1 merges and let the finding rest on the three failure consoles, the Pi's passes and AC36/AC37. **The planner recommends (a).**
 - **A5 (orchestrator, only if needed): AC37 on CI.** Not planned. If HELD gives 0 of 20 on the Pi, a `workflow_dispatch`-only, `continue-on-error` step running `--grep @search-1` with `NOTESTEAD_CHARACTERISATION_TESTS=1` and `NOTESTEAD_E2E_OUT=test-results/e2e-search-1` would be the ci-cd specialist's (`.github/**`). Side finding: `playwright.config.ts` says `@characterisation` tests run "nightly in CI", but no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS` (grep of `.github/workflows/`, 2026-12-08); H-SWU-01 and FL1-C01 have therefore never run on CI.
@@ -529,7 +529,7 @@ All 25 attempts: verdict `no-overlap`, outcome `indexed` (durations 85 to 129 s;
 6. **x64 evidence of the increment, from the first `main` run after its merge** (CI run 48027924330 at `85e7c6c`; evidence in `~/joplin-web-app-work/ci-evidence/48027924330/`, read in place).
    - **M2-AC36:** `test-results-ci-ubuntu-24.04/search-1/ac36-results.json` and the `-arm` copy are identical, with the four rows of the Pi (defect F/T, control1 T/T, control2 F/T, plain F/T). So the lib and its `sqlite3` binding load and reproduce on x64.
    - **M2-AC35:** each e2e runner kept M2-AC6's `search-index-timeline.json` (no retry folder). The tally tool (`planner/tally-48027924330.log`) gives `ubuntu-26.04 | no-overlap | 1 pass`, with headless cycle 9.9 s and gap 13.0 s, and `ubuntu-26.04-arm | no-overlap | 1 pass`, with headless cycle 5.2 s and gap 7.7 s. Both D8 counts are 0.
-   - This is the first entry of WO-T. The tally continues over later `main` runs while SEARCH-1 is open.
+   - This is the first entry of WO-T. The tally continues over later `main` runs while SEARCH-1 is open. *(Closed 2026-12-12: see Results part 4. From then on, M2-AC6's CI attempts are counted under the L26 tie.)*
    - The ci job's own verdict is not in the local evidence; the orchestrator's STATUS records the run.
 7. **Tests not touched by the executor in WO-6 and WO-7.** `git log fab7a5c..99259ae -- tests/ playwright.config.ts` is empty. Its six commits touch only `docs/test-plans/SEARCH-1.md` and `docs/testing/strategy.md`. No `SEARCH1-SENS` marker is left in `tests/`.
 
@@ -641,3 +641,48 @@ HELD per release offset: 9.6 s 1/5, 9.8 s 2/5, 10.0 s 4/5, 10.2 s 1/5, 10.4 s 0/
 **For M2-AC38 (the architect):** the evidence supports "confirmed and user-facing" for a note that arrives by sync while a search-index run is in progress. The user-visible effect: the note is missing from search until any note or notebook is created, edited or deleted, or the app is reopened. Rates: HELD 8/25 under forcing (17.2 to 51.6 %); NEG and BULKCTL 0/50 (0 to 7.1 %); BULK 0/24 (0 to 13.8 %), all indexed in the same run. The AC35 tally is the open input for the field rate.
 
 **Planner sign-off.** M2-AC37 **PASS on arm64** under D7: reproduced in the browser, consistent with the hypothesis, negative controls at 0. As a characterisation that never gates, it has no x64 row (A5, D9). M2-AC35 and M2-AC36 stay **PASS on arm64**. Their x64 evidence comes from the first `main` run after the increment merge (post-campaign check, item 6): M2-AC36's rows on both ci runners, and M2-AC35's timeline on both e2e runners. **The planner signs off M2-AC35 to M2-AC37 for lead review**, with the RU-16 result below (acceptance green after the CI-T-03 ruling). M2-AC38 is the architect's next step, then the user's decision.
+
+## Results part 4: WO-T closed, M2-AC38, M2-AC39, the L26 tie, QA sign-off (QA planner, Opus, 2026-12-12)
+
+### WO-T: the CI tally, final entry
+The user decided O11 on 2026-12-12 (STATUS, `12255cf`; ARCHITECTURE §9 L26 and §14.3, `5d09719`; M2.md SEARCH-1, `d785b51`). WO-T waited for that decision, and this is its last entry. From now on M2-AC6's CI attempts are counted under the L26 tie (`docs/test-plans/M2-S3.md`, "L26 tie for M2-AC6"), and occurrences are listed there.
+
+- **Window:** every e2e run on `main` from the increment merge to the decision. These are 48027924330 (`85e7c6c`, push), 48082814196 (`8a6075a`, schedule), 48091168714 (`5558e5e`, push), 48354783568, 48615721346 and 48861242551 (`5558e5e`, schedule); all six concluded `success`. Artifacts `test-results-e2e-<runner>` were downloaded with `gh run download` into `~/joplin-web-app-work/ci-evidence/<run>/` (`48027924330` was already there).
+- **Command:** `node tests/harness/tools/search-timeline-tally.ts ~/joplin-web-app-work/ci-evidence/{48027924330,48082814196,48091168714,48354783568,48615721346,48861242551} --out ~/joplin-web-app-work/ci-evidence/search-1-tally.json`. The output is in `test-results/verify/search-1/wo-t/tally-final.log`, with a copy of the JSON beside it.
+
+| Runner | Verdict | Pass | Fail |
+|---|---|---|---|
+| `ubuntu-26.04` | `no-overlap` | 6 | 0 |
+| `ubuntu-26.04-arm` | `no-overlap` | 6 | 0 |
+| `ubuntu-26.04-arm` | `overlap` | 0 | **1** |
+
+- 13 timelines: 12 first attempts and 1 retry. D8's counts: a pass with `overlap` (the story's literal rule) **0**; a fail with `no-overlap` (the applied rule) **0**. So nothing refutes the hypothesis.
+- **The one `overlap` failure is new, and nobody had recorded it before this entry:** e2e 48082814196, `ubuntu-26.04-arm`, attempt 1. M2-AC6 timed out at the search poll after 180 s. The decryption started 121 ms into the run and ended 126 ms before the run ended, and no later run started. Headless cycle 6 691 ms, gap 9 115 ms. The retry passed (`no-overlap`), so the run was green through CI's retry, and the test was flaky. This is the **first unforced CI failure with a timeline**, and it matches the AC37 defect condition: decryption ended inside the run, as in the HELD defects. It also fits P1's prediction: a gap near 9 to 10 s, where the arming run lands on the target's download. It is **L26 occurrence 1** under the tie (classified in `M2-S3.md`, with the record fields).
+- Headless cycles of the 12 passes ranged from 5.1 to 9.9 s (gaps 7.6 to 13.0 s). P1 predicted that the Pi, with a cycle of about 36 s, cannot overlap. That still holds: every Pi run in this story was `no-overlap`.
+- **For the architect (L26 text, not a QA change):** L26's "In CI" line lists the three failures that came before the timeline. This occurrence is a fourth one, the first with a measured `overlap` verdict, on arm64. On `ubuntu-26.04-arm` that makes 1 occurrence in 6 first attempts (Wilson 95 % 3.0 to 56.4 %), and on x64 0 in 6. That is above the tie's review line of about 1 in 10, but 6 attempts are too few to judge. The first milestone-close review reads it.
+
+### M2-AC38: closed
+- **Result: DONE (architecture side), 2026-12-12.** The finding (this plan, "Finding (M2-AC37)") is recorded as L26 with the upstream draft U27 (`a7d30bd`, `8f05ce0`) and the decision brief (`c8b54c9`). The user decided O11 and accepted both recommendations: (a) documentation only, and (b) the L26 test-run tie (`12255cf`, `5d09719`, `d785b51`).
+- **QA check of the text against the evidence.** I read L26 in ARCHITECTURE §9 at `5d09719` against Results parts 1 to 3 and the post-campaign check. These match: every rate, interval and range (HELD 8/25, 17.2 to 51.6 %; 8 of 8, 67.6 to 100 %; 0 of 17; NEG + BULKCTL 0/50, 0 to 7.1 %; BULK 0/24, 0 to 13.8 %; the 3.7 to 5.4 s margin). The traced-versus-inferred split also matches. The only gap is the new CI occurrence above, which came later than the text. The lead's review of the text is still the lead's step.
+- **The tie in the M2-AC6 rule:** written into `docs/test-plans/M2-S3.md` ("L26 tie for M2-AC6", with the occurrence table) and `docs/testing/strategy.md` §6 ("L26 tie"). M2-S8's old routing note ("not retried or tied for green") is marked superseded. No test code, harness or workflow changed. The tie is a classification rule, not a retry.
+
+### M2-AC39: not applicable
+O11 (a) chose documentation only, so there is no `patches/` entry, no ADR-0001 amendment and no patched bundle to prove. If a future decision reopens (a), AC39's criteria in M2.md apply as written, and A3 sets the shape of the proof.
+
+### QA sign-off for SEARCH-1
+| AC | arm64 (Pi) | x64 (CI) | Evidence |
+|---|---|---|---|
+| M2-AC35 timeline, record-only | PASS | PASS | Part 1, G1; post-campaign item 6; WO-T above (13 timelines on both runners, none missing) |
+| M2-AC36 Node reproduction | PASS | PASS | Part 1; `ac36-results.json` identical on `ubuntu-24.04` and `-arm` (48027924330) |
+| M2-AC37 browser characterisation | PASS | not planned (A5, D9: never gating) | Parts 2 and 3; the finding |
+| M2-AC38 finding and decision | DONE | n/a | above |
+| M2-AC39 mitigation | not applicable (O11 a) | not applicable | above |
+
+**QA signs off SEARCH-1: YES.** M2-AC35 to M2-AC38 are closed, and M2-AC39 does not apply. The story's lasting effects:
+- M2-AC6 keeps its recorder, and it runs under the L26 tie;
+- S1-36-I01 stays in `corepack yarn test` as the bump alarm for U27.
+
+Open items, none of them blocking:
+- the lead's check of the M2-AC38 text;
+- L26 occurrence 1 for the architect's L26 text and the milestone review;
+- STATUS's earlier item for ci-cd: no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS`, so AC37 has never run on CI.
