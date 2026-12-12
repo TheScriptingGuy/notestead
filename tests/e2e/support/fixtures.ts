@@ -92,7 +92,14 @@ export interface DataApi {
 	fileDigest: (resourceId: string, opts?: { timeoutMs?: number }) => FileDigest;
 	// POST /resources (multipart) of a small file (at most 64 KiB), from inside the container
 	createResource: (file: { title: string; fileName: string; mime: string; bytes: Buffer }) => DataApiResult;
+	// POST /notes of a body of any size (M2-AC21, 1 MiB): the input on stdin, the body digested inside the container
+	// (docs/test-plans/M2-S11.md D1; tests/fixtures/m2-s11/in-container)
+	createNote: (note: { title: string; parent_id: string; body: string }) => NoteBodyDigest;
+	// GET /notes/:id with the body digested inside the container: no body leaves it
+	noteBodyDigest: (id: string) => NoteBodyDigest;
 }
+
+export interface NoteBodyDigest { status?: number; id?: string; title?: string; is_conflict?: number; encryption_applied?: number; bytes?: number; lines?: number; sha256?: string; error?: string }
 
 export interface TestFiles {
 	dir: string;
@@ -270,6 +277,8 @@ const dataApiProbe = (): string => readFileSync(join(findRepoRoot(), 'tests', 'f
 // The M2-S3 probe: a resource's file digested inside the container, or a small resource created (docs/test-plans/M2-S3.md D4, D5).
 const dataApiResourceProbe = (): string => readFileSync(join(findRepoRoot(), 'tests', 'fixtures', 'm2-s3', 'in-container', 'data-api-resource.mjs'), 'utf8');
 const dataApiRequestProbe = (): string => readFileSync(join(findRepoRoot(), 'tests', 'fixtures', 'm1-s7', 'in-container', 'data-api-request.mjs'), 'utf8');
+// The M2-S11 probe (docs/test-plans/M2-S11.md D1): its input is prepended to the source as one `const NST_INPUT = …;` line.
+const noteBodyProbe = (input: unknown): string => `const NST_INPUT = ${JSON.stringify(input)};\n${readFileSync(join(findRepoRoot(), 'tests', 'fixtures', 'm2-s11', 'in-container', 'data-api-note-body.mjs'), 'utf8')}`;
 
 const runProbe = (container: string, probe: string, args: string[], timeoutMs = 120_000): DataApiResult => {
 	const r = spawnSync('podman', ['exec', '-i', container, 'node', '-', ...args], { input: probe, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' });
@@ -522,6 +531,11 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 				if (!/^[a-z0-9][a-z0-9.-]*$/.test(file.fileName)) throw new Error('createResource: unsafe file name');
 				const meta = Buffer.from(JSON.stringify({ title: file.title, fileName: file.fileName, mime: file.mime }), 'utf8').toString('base64');
 				return runProbe(headlessService.container, resourceProbe, ['create', '60000', meta, file.bytes.toString('base64')]);
+			},
+			createNote: note => runProbe(headlessService.container, noteBodyProbe({ mode: 'create', note }), []) as NoteBodyDigest,
+			noteBodyDigest: id => {
+				if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('noteBodyDigest: a note id is 32 hex characters');
+				return runProbe(headlessService.container, noteBodyProbe({ mode: 'digest', id }), []) as NoteBodyDigest;
 			},
 		});
 	},
