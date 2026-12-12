@@ -39,7 +39,8 @@ Status and plan: `docs/backlog/STATUS.md`. The bootstrap plan and research are i
 - `~/joplin-web-app-work/spikes/<id>`: spike scratch.
 
 ## Agent team and workflow
-The main Claude session is the **only orchestrator**. It dispatches one agent at a time and keeps `docs/backlog/STATUS.md` up to date. Agents never dispatch other agents.
+The main Claude session is the **only orchestrator**. It keeps `docs/backlog/STATUS.md` up to date. Agents never dispatch other agents.
+- **Concurrency (user, 2026-12-12):** at most one agent runs a heavy job at a time (see the resource rules). Light docs-only work (a test plan, architecture or backlog writing, a review that runs no heavy job) may overlap with it. Each concurrent agent works on its own story branch in its own git worktree under `~/joplin-web-app-work/worktrees/<story-id>`, never in another agent's working tree. Only the orchestrator merges, one story at a time, and it updates STATUS for each story.
 
 | Agent | Owns (writes) |
 |---|---|
