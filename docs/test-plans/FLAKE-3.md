@@ -77,4 +77,27 @@ So the link on screen does not mean the server already has the unencrypted copy.
 ## Out of scope
 - **Upstream UX, for the architect.** A user who follows the link in the ~1 s window may reach the server before the shared copy does. This was not observed in any run (step 8 runs later). It is upstream behaviour; if it matters, it becomes an upstream issue, not a Notestead change.
 
+## Results
+
+CI verification, 2026-12-12. Run: `e2e` workflow run 49028752038 on `bc68a46`, conclusion **success**. Evidence downloaded to `~/joplin-web-app-work/ci-evidence/49028752038/` (outside the repo; the Playwright results are `test-results-e2e-<runner>/test-results/e2e/junit.xml`). No E2E was run on the Pi.
+
+| Criterion | Runner | Result | Duration | Evidence |
+|---|---|---|---|---|
+| M2-AC14-E01 | ubuntu-26.04 (x64) | PASS at attempt 1 | 58.9 s | `shared-copy` annotation: "on the server 173 ms after the link was read, at read 1" |
+| M2-AC14-E01 | ubuntu-26.04-arm (arm64) | PASS at attempt 1 | 63.3 s | `shared-copy` annotation: "on the server 163 ms after the link was read, at read 1" |
+| M2-AC14-E02 (negative control) | ubuntu-26.04 | PASS at attempt 1 | 55.4 s | junit.xml |
+| M2-AC14-E02 (negative control) | ubuntu-26.04-arm | PASS at attempt 1 | 58.7 s | junit.xml |
+| Chromium suite | both | 75/75 on each | n/a | `e2e/junit.xml` |
+
+**`shared-copy` timing.** The shared copy was on the server 173 ms (x64) and 163 ms (arm64) after the link was read, and both were found at the first read. Compare the earlier flaky run, where the copy took about 1.3 s, and the 60 s bound. The wait is not hit and the margin is large, so step 5 is not close to timing out. Neither runner needed a second read.
+
+### Firefox characterisation (non-gating)
+Firefox is a characterisation run (`e2e/firefox-characterisation.json`), not a gate. Its result does not affect the FLAKE-3 sign-off, and M2-AC14 is a Chromium test.
+- **x64:** `M2-AC18-01` passed and `M2-AC18-02` passed in the final junit (25.5 s and 54.1 s); the characterisation file says passed. The "1 flaky" in the run summary means an earlier attempt failed. Only the final attempt's artifacts were kept, so the first attempt's cause is **unclassified**.
+- **arm64:** `M2-AC18-01` passed. `M2-AC18-02` failed on both attempts (262 s on the first) with `browser SQLite failures in this test (WEB-SQLITE-1)`. The first attempt logged `sqlite3_step() rc=-1` on three `INSERT INTO logs` statements. The retry logged `rc=-1` on `COMMIT` followed by `Startup failure during task: buildStartupTasks/openDatabase`. This is the known browser-SQLite (OPFS) failure on Firefox on arm64, **WEB-SQLITE-1**. It is unrelated to publishing.
+- **L20 scan:** `l20-scan.json` has 0 qualifying and 0 non-qualifying occurrences on both runners. The L20 scan excluded the Firefox `web-sqlite.json` files, so the Firefox failure is a WEB-SQLITE-1 record and not an L20 one.
+
+### QA sign-off
+**Yes, FLAKE-3 is signed off by QA.** M2-AC14-E01 and its negative control E02 passed at attempt 1 on both architectures. The `shared-copy` annotation shows the fix works as designed (found at read 1, about 170 ms). The test diff only adds a wait, so no assertion was weakened. The Firefox results are non-gating and unrelated to this change.
+
 ## Disputes
