@@ -1,6 +1,6 @@
 # Spike S7: Data API request bodies and multi-byte UTF-8 (M2-S11 Finding F1)
 
-*Architect, 2026-12-12. Input: QA's Finding F1 in [`docs/test-plans/M2-S11.md`](../test-plans/M2-S11.md) (commit `85c0498`). Decision brief: [`docs/backlog/M2.md`](../backlog/M2.md), M2-S11, "F1 decision brief". Proposed decision: [ADR-0013](../adr/0013-ascii-only-json-request-bodies-to-the-data-api.md). Limitation L27, upstream draft U28, open question O12 (ARCHITECTURE §9, §10, §14.2).*
+*Architect, 2026-12-12. Input: QA's Finding F1 in [`docs/test-plans/M2-S11.md`](../test-plans/M2-S11.md) (commit `85c0498`). Decision brief: [`docs/backlog/M2.md`](../backlog/M2.md), M2-S11, "F1 decision brief". Decision: [ADR-0013](../adr/0013-ascii-only-json-request-bodies-to-the-data-api.md). Limitation L27, upstream draft U28, question O12, decided 2026-12-12 (ARCHITECTURE §9, §10, §14.3).*
 
 ## Question
 1. Is F1 an upstream defect at our pin (`v3.7.21`, CLI 3.7.1) and on upstream `dev`?
@@ -65,6 +65,6 @@ The encoder under test is one line: `asciiJson = v => JSON.stringify(v).replace(
 - **Question 3: GO.** ASCII-only JSON is stored byte for byte on every path tested (52 of 52 over two runs), with the raw path as the negative control (0 of 52), and the encoding is exact for every scalar value.
 
 ## Follow-ups
-- The O12 decision (ARCHITECTURE §14.2). Under the recommendation, [ADR-0013](../adr/0013-ascii-only-json-request-bodies-to-the-data-api.md) becomes Accepted.
+- The O12 decision (ARCHITECTURE §14.3): **decided 2026-12-12**, the recommendation. [ADR-0013](../adr/0013-ascii-only-json-request-bodies-to-the-data-api.md) is Accepted.
 - U28 (ARCHITECTURE §10.1): the user files it, optionally with the one-line PR.
 - QA re-plans M2-S11-I01/I01b as the upstream-defect canary and adds the escaped-path tests (M2.md, M2-S11, F1 decision brief).
