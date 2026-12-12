@@ -1,7 +1,9 @@
 # ADR-0013: Every JSON request body we send to a Joplin Data API is pure ASCII (non-ASCII escaped as `\uXXXX`), because upstream's `ClipperServer` corrupts multi-byte UTF-8 split across request chunks
 
 ## Status
-**Proposed** by the architect on 2026-12-12 (M2-S11 Finding F1; spike [S7](../spikes/S7-data-api-utf8-bodies.md)). The user decides with **O12** (ARCHITECTURE §14.2). If the user picks another option of the brief (M2.md, M2-S11, "F1 decision brief"), this ADR becomes **Rejected** and the reason is recorded here.
+**Accepted** by the user on **2026-12-12** (O12, ARCHITECTURE §14.3): the recommended option of the brief (M2.md, M2-S11, "F1 decision brief", option 3), ASCII-only JSON request bodies from our clients and the gateway, plus U28 filed by the user (optionally with the one-line fix). **No `patches/` entry.** Proposed by the architect the same day (M2-S11 Finding F1; spike [S7](../spikes/S7-data-api-utf8-bodies.md)).
+
+Applied in: M2-AC21 (reworded) and M2-AC40 (the upstream canary and the escaped path) in M2-S11; M4-AC19 (the encoder in `packages/data-api-client`) in M4-S1; M3-AC17 (the gateway's re-escaping) in M3-S6; L27 and U28 in ARCHITECTURE §9 and §10.
 
 ## Context
 - **The defect (L27, upstream draft U28).** The CLI's Data API, which is upstream's `ClipperServer`, collects a `POST`/`PUT` body with `body += data` per `data` chunk (`upstream:packages/lib/ClipperServer.ts:266-267` at `v3.7.21`; the same in CLI 3.7.1 and on `dev` at `90c26416d`). A UTF-8 sequence split between two chunks becomes U+FFFD. A 1 MiB non-ASCII note body is stored with roughly 2 to 35 characters replaced. The change then syncs to every device. The web app's own edits are not affected, because they never pass through the CLI's HTTP server.
@@ -44,8 +46,8 @@
 
 ## Verification
 - **Spike S7** (done): 52 of 52 large non-ASCII bodies intact through the pinned CLI with the encoding, 0 of 52 without; exact for all 1 112 064 scalar values.
-- **On acceptance (QA plans, SE implements):**
+- **Criteria (QA plans, SE implements):** M2-AC40, M4-AC19, M3-AC17 and the reworded M2-AC21.
   - unit: the encoder on a table of BMP, astral, lone-surrogate, control, quote, backslash, U+2028/U+2029 and already-escaped inputs (the output is ASCII and `JSON.parse` returns the input), plus a check that the client's send path uses it;
-  - integration: the escaped path through the pinned CLI on `POST /notes`, `PUT /notes/:id` and `/mcp` `create_note`, with the raw path as the negative control and canary;
+  - integration: the escaped path through the pinned CLI on `POST /notes`, `PUT /notes/:id` and `/mcp` `create_note`, with the raw path as the negative control and canary (M2-AC40 for `POST /notes`; M4-AC19 for the client's routes);
   - contract (M3-S6): a third-party raw UTF-8 body through the gateway stored intact, and the same body sent directly to the CLI corrupted (NEG);
-  - E2E: M2-AC21 as reworded in the F1 decision brief.
+  - E2E: M2-AC21 as reworded (2026-12-12).
