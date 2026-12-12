@@ -180,3 +180,5 @@ HELD with 0 defects is **not** a stop: run the other variants and record it (D7,
 
 ## WO-T the CI tally (planner)
 After A4's merge (or SEARCH-1's), for each e2e run on `main`: download `test-results-e2e-<runner>` with `~/joplin-web-app-work/tools/gh run download <run> -R TheScriptingGuy/notestead` into `~/joplin-web-app-work/ci-evidence/<run>/`, run `node tests/harness/tools/search-timeline-tally.ts ~/joplin-web-app-work/ci-evidence/<run>/… --out ~/joplin-web-app-work/ci-evidence/search-1-tally.json`, and append the table to the plan (runner × verdict × pass/fail, D8's two counts, headless-cycle lengths of overlap attempts). Any M2-AC6 failure with `no-overlap` is reported at once.
+
+*WO-T closed 2026-12-12 (the user's O11 decision).* The final tally covers e2e runs 48027924330 to 48861242551, in `docs/test-plans/SEARCH-1.md`, "Results part 4". From then on, M2-AC6's CI attempts are classified and counted under the L26 tie (`docs/test-plans/M2-S3.md`, "L26 tie for M2-AC6"). The milestone-close review reads that count.
