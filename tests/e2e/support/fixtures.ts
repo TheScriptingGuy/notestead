@@ -44,6 +44,7 @@ import {
 } from '../../stack/stack.ts';
 import type { Account, ExtraWeb, HeadlessService, StackState } from '../../stack/stack.ts';
 import type { HttpResponse } from '../../contract/support/http.ts';
+import { toAsciiJson } from '../../support/asciiJson.ts';
 import { waitFor } from '../../support/poll.ts';
 import { redactText } from '../../support/redact.ts';
 import type { KnownSecret } from '../../support/redact.ts';
@@ -93,7 +94,7 @@ export interface DataApi {
 	// POST /resources (multipart) of a small file (at most 64 KiB), from inside the container
 	createResource: (file: { title: string; fileName: string; mime: string; bytes: Buffer }) => DataApiResult;
 	// POST /notes of a body of any size (M2-AC21, 1 MiB): the input on stdin, the body digested inside the container
-	// (docs/test-plans/M2-S11.md D1; tests/fixtures/m2-s11/in-container)
+	// (docs/test-plans/M2-S11.md D1; tests/fixtures/m2-s11/in-container). The request body is ASCII-only JSON (ADR-0013, D9).
 	createNote: (note: { title: string; parent_id: string; body: string }) => NoteBodyDigest;
 	// GET /notes/:id with the body digested inside the container: no body leaves it
 	noteBodyDigest: (id: string) => NoteBodyDigest;
@@ -532,7 +533,8 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 				const meta = Buffer.from(JSON.stringify({ title: file.title, fileName: file.fileName, mime: file.mime }), 'utf8').toString('base64');
 				return runProbe(headlessService.container, resourceProbe, ['create', '60000', meta, file.bytes.toString('base64')]);
 			},
-			createNote: note => runProbe(headlessService.container, noteBodyProbe({ mode: 'create', note }), []) as NoteBodyDigest,
+			// ADR-0013 (L27): encoded here, sent verbatim by the probe, which refuses anything that isn't ASCII-only
+			createNote: note => runProbe(headlessService.container, noteBodyProbe({ mode: 'create', requestBody: toAsciiJson(note) }), []) as NoteBodyDigest,
 			noteBodyDigest: id => {
 				if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('noteBodyDigest: a note id is 32 hex characters');
 				return runProbe(headlessService.container, noteBodyProbe({ mode: 'digest', id }), []) as NoteBodyDigest;

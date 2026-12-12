@@ -18,12 +18,12 @@ const rows: Row[] = [
 	{ name: 'Greek and Cyrillic', input: 'Δέλτα Привет', expected: '"\\u0394\\u03ad\\u03bb\\u03c4\\u03b1 \\u041f\\u0440\\u0438\\u0432\\u0435\\u0442"', nonAscii: true },
 	{ name: 'Hebrew and Arabic', input: 'שלום سلام', expected: '"\\u05e9\\u05dc\\u05d5\\u05dd \\u0633\\u0644\\u0627\\u0645"', nonAscii: true },
 	{ name: 'CJK and a 3-byte check mark', input: '日本語 ✓', expected: '"\\u65e5\\u672c\\u8a9e \\u2713"', nonAscii: true },
-	{ name: 'U+FFFF, the last escaped code unit', input: '￿', expected: '"\\uffff"', nonAscii: true },
+	{ name: 'U+FFFF, the last escaped code unit', input: '\uffff', expected: '"\\uffff"', nonAscii: true },
 	{ name: 'astral: an emoji as a surrogate pair', input: '😀', expected: '"\\ud83d\\ude00"', nonAscii: true },
 	{ name: 'astral: U+10FFFF', input: '\u{10ffff}', expected: '"\\udbff\\udfff"', nonAscii: true },
 	{ name: 'a ZWJ sequence (family emoji)', input: '👨‍👩‍👧', expected: '"\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67"', nonAscii: true },
 	{ name: 'an emoji with a skin tone and a variation selector', input: '👍🏽 ❤️', expected: '"\\ud83d\\udc4d\\ud83c\\udffd \\u2764\\ufe0f"', nonAscii: true },
-	{ name: 'U+2028 and U+2029 (JSON.stringify leaves them raw)', input: 'a b c', expected: '"a\\u2028b\\u2029c"', nonAscii: true },
+	{ name: 'U+2028 and U+2029 (JSON.stringify leaves them raw)', input: 'a\u2028b\u2029c', expected: '"a\\u2028b\\u2029c"', nonAscii: true },
 	{ name: 'a lone high surrogate (JSON.stringify escapes it)', input: 'x\ud800y', expected: '"x\\ud800y"', nonAscii: false },
 	{ name: 'a lone low surrogate (JSON.stringify escapes it)', input: 'x\udc00y', expected: '"x\\udc00y"', nonAscii: false },
 	{ name: 'quotes and backslashes next to non-ASCII', input: '"é"\\ü', expected: '"\\"\\u00e9\\"\\\\\\u00fc"', nonAscii: true },
@@ -57,7 +57,7 @@ describe('M2-S11-U02 toAsciiJson (the harness encoder, ADR-0013)', () => {
 	});
 
 	test('the hex digits are lowercase', () => {
-		expect(toAsciiJson('ÿ઼ꯍ')).toBe('"\\u00ff\\u0abc\\uabcd"');
+		expect(toAsciiJson('\u00ff\u0abc\uabcd')).toBe('"\\u00ff\\u0abc\\uabcd"');
 	});
 
 	test('a value JSON.stringify can\'t serialise throws instead of sending "undefined"', () => {

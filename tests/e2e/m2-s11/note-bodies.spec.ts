@@ -1,5 +1,6 @@
 // M2-S11 / M2-AC21 (docs/backlog/M2.md §M2-S11; docs/test-plans/M2-S11.md): a note with an empty body and a note with a 1 MiB
-// multi-line body of non-ASCII text are created through the headless REST API, reach the web app after one headless sync and one
+// multi-line body of non-ASCII text are created through the headless REST API with ASCII-only JSON request bodies (ADR-0013,
+// L27: `dataApi.createNote`, test plan D9), reach the web app after one headless sync and one
 // web sync, and open in the web app's editor (empty; the expected number of lines). The web app renames each title, then one web
 // sync and one headless sync: each body's sha256 through REST is the original's, no conflict, the new titles, and the server's
 // copies are encrypted with no run tag in clear. The sha256 comparison is the discriminator (D6: no NEG; the sensitivity check

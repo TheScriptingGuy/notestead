@@ -5,7 +5,10 @@
 //   - the input comes on stdin too: the fixture prepends one line `const NST_INPUT = <JSON>;` to this source;
 //   - the body is digested here and never printed: `RESULT {"status", "id", "title", "is_conflict", "encryption_applied",
 //     "bytes", "lines", "sha256"}`.
-// Modes (NST_INPUT.mode): `create` ({ note: { title, parent_id, body } } → POST /notes) and `digest` ({ id } → GET /notes/:id).
+// Modes (NST_INPUT.mode): `create` ({ requestBody } → POST /notes) and `digest` ({ id } → GET /notes/:id).
+// `requestBody` is the note `{ title, parent_id, body }` already encoded by the fixture as ASCII-only JSON (ADR-0013;
+// tests/support/asciiJson.ts, docs/test-plans/M2-S11.md D9): this probe sends it verbatim and refuses one with any character
+// above U+007F, so a raw UTF-8 body (corrupted upstream, L27) can never reach POST /notes from here by accident.
 // The token is read from the CLI profile at call time and never printed. Any failure prints `RESULT {"error"}` and exits 0.
 // Bodies are made by the test (text only, never `file:`, `http(s):` or `data:` URLs; CLAUDE.md security rules).
 import { createHash } from 'node:crypto';
@@ -38,7 +41,12 @@ try {
 	if (typeof token !== 'string' || token === '') throw new Error('no api.token in /data/profile/settings.json');
 	const url = path => `http://127.0.0.1:${port}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 	if (input.mode === 'create') {
-		const res = await fetch(url('/notes'), { method: 'POST', body: JSON.stringify(input.note), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(60_000) });
+		const requestBody = input.requestBody;
+		if (typeof requestBody !== 'string') throw new Error('create: requestBody must be a string (ASCII-only JSON)');
+		for (let i = 0; i < requestBody.length; i++) {
+			if (requestBody.charCodeAt(i) > 0x7f) throw new Error(`create: requestBody is not ASCII-only (U+${requestBody.charCodeAt(i).toString(16).padStart(4, '0')} at ${i}; ADR-0013)`);
+		}
+		const res = await fetch(url('/notes'), { method: 'POST', body: requestBody, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(60_000) });
 		const text = await res.text();
 		if (res.status !== 200) print({ status: res.status, error: `POST /notes returned ${res.status}: ${text.slice(0, 300)}` });
 		else print(digestOf(res.status, JSON.parse(text)));
