@@ -82,6 +82,7 @@ The main Claude session is the **only orchestrator**. It keeps `docs/backlog/STA
   Claude-Session: <the session URL given in the orchestrator's dispatch, if any>
   ```
 - **Pushing:** the user gave a standing approval on 2026-10-05. The orchestrator fast-forward-pushes `main`, plus story tags, to `origin` (`git@github-notestead:TheScriptingGuy/notestead.git`) after each lead-approved merge, so CI runs on it.
+  - **Story branches (standing approval, user, 2026-12-12):** the orchestrator may push `feat/*`, `fix/*` and `docs/*` story branches to `origin` whenever CI evidence helps, so GitHub's x64 and arm64 runners carry heavy test runs instead of the Pi. CI runs on every branch push (`e2e.yml` skips docs-only pushes). Fetch CI results with the `gh` CLI. The Pi still runs at most one heavy job.
   - Never force-push.
   - Releases, publishing (images, npm, registries), repo or account settings, and PRs still need the user's explicit approval, one action at a time.
   - Agents never push.
