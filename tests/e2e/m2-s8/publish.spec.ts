@@ -11,7 +11,7 @@
 // Needs the real upstream bundle in the web image: NOTESTEAD_WEB_ARTIFACT=<CI artifact dir> (or NOTESTEAD_WEB_IMAGE).
 import { createHash, randomBytes } from 'node:crypto';
 import type { Response } from '@playwright/test';
-import { syncHeadlessOnce } from '../../stack/stack.ts';
+import { sessionFor, syncHeadlessOnce } from '../../stack/stack.ts';
 import { requireUpstreamBundle } from '../support/bundle.ts';
 import { ok, pick } from '../support/dataApi.ts';
 import { openUnlockedWebApp, syncWebThenHeadless } from '../support/flows.ts';
@@ -24,6 +24,10 @@ import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { serverNote, serverShares } from './support.ts';
 
 const encryptionWarning = 'Note: When a note is shared, it will no longer be encrypted on the server.';
+// FLAKE-3 (docs/test-plans/FLAKE-3.md): the dialog shows the link once its own sync is done, but the shared copy of the note can reach
+// the server one sync later (upstream's Synchronizer reschedules itself when outgoing changes remain; run 48091168714 x64: about 1.3 s).
+// Step 5 therefore waits for the server's copy, bounded well below upstream's 5-minute recurrent sync, so a copy that never comes fails.
+const sharedCopyTimeoutMs = 60_000;
 
 test.describe('M2-S8 published-note links', () => {
 	test.describe.configure({ timeout: longSpecTimeoutMs });
@@ -46,6 +50,7 @@ test.describe('M2-S8 published-note links', () => {
 		const marker = noteA.body;
 		let link = '';
 		let shareId = '';
+		let linkShownAt = 0;
 
 		await test.step('0. control: the server copy of note A is encrypted, shows no marker, and nothing is published', async () => {
 			const before = await serverNote(stack, e2eeAccount, noteA.id);
@@ -75,6 +80,7 @@ test.describe('M2-S8 published-note links', () => {
 			expect(links, 'exactly one link').toHaveLength(1);
 			link = links[0];
 			shareId = shareIdFromLink(link, webOrigin);
+			linkShownAt = Date.now();
 		});
 
 		await test.step('4. data: the server\'s share list has exactly one share, of type note, for note A, with the link\'s id', async () => {
@@ -83,10 +89,16 @@ test.describe('M2-S8 published-note links', () => {
 		});
 
 		await test.step('5. data: the server copy of note A is now stored unencrypted with the marker in clear (upstream\'s trade-off)', async () => {
-			const after = await serverNote(stack, e2eeAccount, noteA.id);
-			expect(after.isShared).toBe('1');
-			expect(after.encryptionApplied, 'a shared note is uploaded unencrypted').toBe('0');
-			expect(after.text).toContain(marker);
+			// One read must show all three at once: shared, not encrypted, the marker in clear. Waited for, never read once (FLAKE-3).
+			const session = await sessionFor(stack, e2eeAccount.email, e2eeAccount.password);
+			let reads = 0;
+			await expect.poll(async () => {
+				reads += 1;
+				const after = await serverNote(stack, e2eeAccount, noteA.id, session);
+				return { status: after.status, isShared: after.isShared, encryptionApplied: after.encryptionApplied, markerInClear: after.text.includes(marker) };
+			}, { message: `the server copy of note A shared, unencrypted, with the marker in clear within ${sharedCopyTimeoutMs / 1000} s of the link`, timeout: sharedCopyTimeoutMs, intervals: [500] })
+				.toEqual({ status: 200, isShared: '1', encryptionApplied: '0', markerInClear: true });
+			test.info().annotations.push({ type: 'shared-copy', description: `on the server ${Date.now() - linkShownAt} ms after the link was read, at read ${reads}` });
 		});
 
 		await test.step('6. data: one headless sync, then the headless Data API has note A shared with its body unchanged', async () => {

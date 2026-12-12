@@ -26,9 +26,12 @@ export interface ServerNote {
 	isShared: string | undefined;
 }
 
-// The note's stored copy on the server (`root:/<id>.md:`), with the two flags read from its property lines.
-export const serverNote = async (stack: StackState, account: Account, noteId: string): Promise<ServerNote> => {
-	const { status, text } = await serverItemContent(stack, account, `${noteId}.md`);
+// The note's stored copy on the server (`root:/<id>.md:`), with the two flags read from its property lines. A poll passes its own
+// `session` (one login for the whole poll, FLAKE-3); without it the read logs in as `serverItemContent` does.
+export const serverNote = async (stack: StackState, account: Account, noteId: string, session?: string): Promise<ServerNote> => {
+	const { status, text } = session === undefined
+		? await serverItemContent(stack, account, `${noteId}.md`)
+		: await serverRequest(stack, `/api/items/root:/${noteId}.md:/content`, { headers: { 'X-API-AUTH': session } });
 	return {
 		status,
 		text,
