@@ -1,0 +1,13 @@
+{
+	"manifest_version": 1,
+	"name": "Notestead test canary",
+	"version": "1.0.0",
+	"app_min_version": "3.5",
+	"author": "Notestead tests",
+	"description": "Notestead test canary (M2-S12): adds note toolbar buttons, menu items and a CodeMirror 5 overlay; each command appends its marker to the selected note.",
+	"homepage_url": "https://github.com/TheScriptingGuy/notestead",
+	"repository_url": "https://github.com/TheScriptingGuy/notestead",
+	"keywords": ["notestead", "test"],
+	"categories": ["developer tools"],
+	"x_notestead_fixture": { "nested": [1, "two"] }
+}

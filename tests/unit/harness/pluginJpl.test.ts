@@ -134,7 +134,8 @@ describe('plugin jpl (M2-S4 D7)', () => {
 		writeFileSync(file, ustarRaw([...names.map(name => ({ name, data: Buffer.from('x') })), { name: 'run.sh', data: Buffer.from('x'), mode: 0o755 }]));
 		const l = listing(file);
 		expect(l.status).toBe(0);
-		expect(l.out.trim().split('\n').map(line => line.slice(line.lastIndexOf(' ') + 1))).toEqual([...names, 'run.sh']);
+		// GNU tar lists a backslash escaped (its default quoting style)
+		expect(l.out.trim().split('\n').map(line => line.slice(line.lastIndexOf(' ') + 1))).toEqual([...names.map(n => n.replace(/\\/g, '\\\\')), 'run.sh']);
 		expect(l.out.trim().split('\n')[4]).toMatch(/^-rwxr-xr-x /);
 		expect(tarRecords(readFileSync(file)).entries.map(e => e.name)).toEqual([...names, 'run.sh']);
 	});
