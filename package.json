@@ -17,7 +17,7 @@
     }
   },
   "scripts": {
-    "lint": "eslint --max-warnings 0 . && tsc -p tsconfig.json && tsc -p tests/acceptance/tsconfig.json && tsc -p .github/scripts/tsconfig.json",
+    "lint": "eslint --max-warnings 0 . && tsc -p tsconfig.json && tsc -p packages/plugin-repack/web/tsconfig.json && tsc -p tests/acceptance/tsconfig.json && tsc -p .github/scripts/tsconfig.json",
     "test": "jest",
     "test:contract": "jest -c jest.contract.config.js",
     "test:acceptance": "node --test --test-concurrency=1 --test-reporter=spec 'tests/acceptance/**/*.test.mts'",

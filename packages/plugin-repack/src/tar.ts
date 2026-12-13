@@ -9,9 +9,14 @@ export type RefusalCode =
 	| 'too-large' | 'not-a-tar' | 'unsafe-entry' | 'link-entry' | 'device-entry' | 'ambiguous-archive' | 'no-manifest' | 'invalid-json'
 	| 'invalid-manifest' | 'already-repacked' | 'already-compatible' | 'needs-joplin' | 'blocked';
 
+// What manifest.json says about the plugin, for display (never markup).
+export interface PluginInfo { id: string; name: string; version: string; description: string }
+
 export class ArchiveError extends Error {
 	public readonly code: RefusalCode;
 	public readonly entry?: string;
+	// Set once manifest.json was read and valid, so a later refusal can still say which plugin it is about.
+	public plugin?: PluginInfo;
 
 	public constructor(code: RefusalCode, message: string, entry?: string) {
 		super(message);

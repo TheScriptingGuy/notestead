@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+:root {
+	color-scheme: light dark;
+	--accent: #2e6b4f;
+}
+
+body {
+	margin: 0;
+	font: 1rem/1.5 system-ui, sans-serif;
+}
+
+main {
+	max-width: 42rem;
+	margin: 0 auto;
+	padding: 1rem;
+}
+
+h1 {
+	margin-bottom: 0.25rem;
+}
+
+h2 {
+	margin-top: 1.5rem;
+	font-size: 1.2rem;
+}
+
+.product {
+	margin-top: 0;
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.risk {
+	padding: 0.75rem 1rem;
+	border-left: 0.3rem solid var(--accent);
+	background: rgba(46, 107, 79, 0.12);
+}
+
+dt {
+	font-weight: 600;
+}
+
+dd {
+	margin: 0 0 0.5rem;
+	overflow-wrap: anywhere;
+}
+
+li {
+	overflow-wrap: anywhere;
+}
+
+#actions label {
+	display: block;
+	margin-bottom: 0.75rem;
+}
+
+#actions input {
+	margin-right: 0.5rem;
+}
+
+button {
+	padding: 0.5rem 1rem;
+	font: inherit;
+}

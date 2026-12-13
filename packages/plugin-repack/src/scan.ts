@@ -26,6 +26,8 @@ const warningFeatures: { feature: string; pattern: RegExp }[] = [
 
 const isJavaScript = (name: string): boolean => /\.(?:[cm]?js)$/i.test(name);
 
+export const NO_BLOCKER_VERDICT = 'no blocker found';
+
 export const scanEntries = (entries: TarEntry[]): { blockers: Blocker[]; warnings: Warning[] } => {
 	const blockers: Blocker[] = [];
 	const warnings: Warning[] = [];
