@@ -35,6 +35,8 @@ export interface TarEntry {
 	headerStart: number;
 	// Byte offset just after the entry's last data block (padding included).
 	end: number;
+	// A pax `size=` record came with the entry (a pax-aware reader takes its size from there, not from the header).
+	hasPaxSize: boolean;
 }
 
 const decoder = (): { decode: (b: Uint8Array) => string } => new TextDecoder('utf-8');
@@ -182,7 +184,7 @@ export const readTar = (input: Uint8Array): TarEntry[] => {
 			if (seen.has(name)) throw new ArchiveError('ambiguous-archive', `The archive has two entries named ${name}; the plugin would be ambiguous.`, name);
 			seen.add(name);
 		}
-		entries.push({ name: isDirectory ? name.replace(/\/+$/, '') : name, isDirectory, data, headerStart, end: Math.min(end, input.length) });
+		entries.push({ name: isDirectory ? name.replace(/\/+$/, '') : name, isDirectory, data, headerStart, end: Math.min(end, input.length), hasPaxSize: paxSizeText !== undefined });
 	}
 	return entries;
 };
@@ -202,10 +204,12 @@ export const headerWithSize = (header: Uint8Array, size: number): Uint8Array => 
 	return out;
 };
 
-// `input` with the entry [headerStart, end) replaced by `header`, `data` and zero padding to a whole block.
+// `input` with the entry [headerStart, end) replaced by `header`, `data` and zero padding to a whole block, and one extra zero
+// block at the very end (ADR-0011 R9): the output is always larger than the input. Upstream reuses an earlier extraction of
+// the same plugin id when the file's size and mtime are unchanged, so a same-size repack would never replace the original.
 export const replaceEntry = (input: Uint8Array, entry: TarEntry, header: Uint8Array, data: Uint8Array): Uint8Array => {
 	const padded = Math.ceil(data.length / blockSize) * blockSize;
-	const out = new Uint8Array(entry.headerStart + blockSize + padded + (input.length - entry.end));
+	const out = new Uint8Array(entry.headerStart + blockSize + padded + (input.length - entry.end) + blockSize);
 	out.set(input.subarray(0, entry.headerStart), 0);
 	out.set(header, entry.headerStart);
 	out.set(data, entry.headerStart + blockSize);

@@ -54,6 +54,13 @@ touches the app's local data. Turning it off takes effect in each browser the ne
 `packages/plugin-repack` into `deploy/web/tool/app/js/` (`corepack yarn workspace plugin-repack build:tool`); a unit test
 fails when that copy is stale.
 
+*Installing a repacked plugin.* Install the downloaded file with "Install from file", then **reload the app**. This holds for
+every install over a plugin with the same id: the app only picks up the new file after a reload. To undo a repack, install the
+original file, then reload. The tool always makes its output larger than the input (one extra zero block at the end of the
+archive), because upstream reuses its earlier extraction of a plugin when the file's size and modification time are unchanged.
+The residual: an original and another version of the same size installed over each other can still show the old one
+([L2](../../docs/architecture/ARCHITECTURE.md), an upstream behaviour).
+
 For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works inside the image.
 
 ## First login

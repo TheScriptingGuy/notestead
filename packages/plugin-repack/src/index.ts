@@ -95,6 +95,7 @@ const repack = async (input: Uint8Array, maxBytes: number): Promise<RepackResult
 	const entries = readTar(input);
 	const manifestEntry = entries.find(e => !e.isDirectory && e.name === 'manifest.json');
 	if (!manifestEntry) throw new ArchiveError('no-manifest', 'The archive has no manifest.json at its root, so it is not a Joplin plugin.');
+	if (manifestEntry.hasPaxSize) throw new ArchiveError('not-a-tar', 'manifest.json carries a pax size record, which this tool cannot rewrite safely, so the file is refused.', 'manifest.json');
 	const manifest = parseManifestText(new TextDecoder('utf-8').decode(manifestEntry.data));
 	validateManifest(manifest);
 	const plugin = pluginInfo(manifest);

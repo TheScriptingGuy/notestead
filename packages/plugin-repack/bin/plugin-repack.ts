@@ -23,7 +23,14 @@ const main = async (argv: string[]): Promise<number> => {
 		process.stderr.write(`${usage}\n`);
 		return 2;
 	}
-	const result = await repackPlugin(new Uint8Array(readFileSync(inputPath)));
+	let bytes: Buffer;
+	try {
+		bytes = readFileSync(inputPath);
+	} catch (error) {
+		process.stderr.write(`plugin-repack: cannot read ${inputPath}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`);
+		return 2;
+	}
+	const result = await repackPlugin(new Uint8Array(bytes));
 	if (result.status === 'refused') {
 		if (parsed.values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
 		process.stderr.write(`plugin-repack: refused (${result.code}): ${result.reason}\n`);
