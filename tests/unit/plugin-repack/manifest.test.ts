@@ -6,9 +6,10 @@ import { describe, expect, test } from '@jest/globals';
 import { createHash } from 'node:crypto';
 import { canaryArchive } from '../../e2e/support/pluginCanary.ts';
 import { tarRecords } from '../../support/tarRecords.ts';
+import { ustarRaw } from '../../support/ustar.ts';
 import { api, expectOk, expectRefused, manifestIn } from './api.ts';
 import type { RepackOk } from './api.ts';
-import { fixturePlugin, gnuVariants, pinnedAppVersionFromPin, rawPlugin, toolPackageVersion } from './fixtures.ts';
+import { fixtureManifest, fixturePlugin, gnuVariants, pinnedAppVersionFromPin, rawPlugin, spdx, toolPackageVersion } from './fixtures.ts';
 
 const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 const canary = (manifest?: Record<string, unknown>, variant: 'no-platforms' | 'desktop' | 'mobile' = 'no-platforms'): Buffer => canaryArchive({ variant, run: 'unit', manifest });
@@ -84,6 +85,32 @@ describe('M2-AC23 the manifest change (unit)', () => {
 			expect({ case: c.label, problems: identityProblems(c.input, out.output) }).toEqual({ case: c.label, problems: [] });
 			const headerOf = (b: Uint8Array): Buffer => (tarRecords(Buffer.from(b)).entries.find(e => e.name === 'manifest.json') as { header: Buffer }).header;
 			expect({ case: c.label, sizeChanged: !headerOf(c.input).subarray(124, 136).equals(headerOf(out.output).subarray(124, 136)) }).toEqual({ case: c.label, sizeChanged: true });
+		}
+	});
+
+	// QA verify finding F-QA-1 (docs/test-plans/M2-S12a.md, Results): a pax `size=` record overrides the header's size field for
+	// every pax-aware reader (GNU tar, node-tar, our tarRecords). Rewriting only the header's size leaves the old size in force, so
+	// the repacked manifest.json is cut off. node-tar writes `size=` in every pax header it emits.
+	test('m2-ac23-u10 manifest.json carried with a pax size= record: refused naming manifest.json, or an output whose manifest.json, read as a pax-aware extractor reads it, is the repacked manifest (positive control: the same plugin without the record)', async () => {
+		const plugin = (paxSize: boolean): Buffer => ustarRaw([
+			{ name: 'index.js', data: Buffer.from(`${spdx}joplin.plugins.register({ onStart: async () => {} });\n`) },
+			{ name: 'manifest.json', data: Buffer.from(`${JSON.stringify(fixtureManifest('paxsize'), null, 2)}\n`), paxSize },
+		]);
+		const manifestOf = (b: Uint8Array): unknown => {
+			const entry = tarRecords(Buffer.from(b)).entries.find(e => e.name === 'manifest.json');
+			if (!entry) throw new Error('no manifest.json');
+			return JSON.parse(entry.content.toString('utf8'));
+		};
+		const plain = await repack(plugin(false));
+		expect(manifestOf(plain.output)).toEqual(plain.manifest);
+		const input = plugin(true);
+		expect(tarRecords(input).entries.find(e => e.name === 'manifest.json')?.extKinds).toEqual(['x']);
+		expect(manifestOf(input)).toEqual(fixtureManifest('paxsize'));
+		const r = await api.repackPlugin(new Uint8Array(input));
+		if (r.status === 'refused') {
+			expect({ code: r.code, entry: r.entry, output: 'output' in r }).toEqual({ code: 'not-a-tar', entry: 'manifest.json', output: false });
+		} else {
+			expect(manifestOf(r.output)).toEqual(r.manifest);
 		}
 	});
 

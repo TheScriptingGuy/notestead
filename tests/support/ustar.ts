@@ -60,6 +60,8 @@ export interface RawTarEntry {
 	longName?: boolean;
 	// carry `name` in a pax `path=` record before the header
 	paxPath?: boolean;
+	// add a pax `size=` record (the data's length, or `declaredSize`) before the header, as node-tar writes with every pax header
+	paxSize?: boolean;
 	// the header's own name field when `longName` or `paxPath` carries the name (default: the name's first 100 bytes)
 	headerName?: string;
 	// the size field, when it must differ from the data's length (the data written is still `data`)
@@ -111,8 +113,11 @@ export const ustarRaw = (entries: RawTarEntry[], opts: { trailer?: boolean } = {
 			const payload = Buffer.concat([name, Buffer.from([0])]);
 			parts.push(rawHeader({ name: Buffer.from('././@LongLink'), typeflag: 'L', linkname: '', mode: 0o644, size: payload.length }), ...padded(payload));
 		}
-		if (entry.paxPath) {
-			const payload = paxRecord('path', entry.name);
+		if (entry.paxPath || entry.paxSize) {
+			const payload = Buffer.concat([
+				...(entry.paxPath ? [paxRecord('path', entry.name)] : []),
+				...(entry.paxSize ? [paxRecord('size', String(entry.declaredSize ?? data.length))] : []),
+			]);
 			parts.push(rawHeader({ name: Buffer.from(`PaxHeaders/${entry.headerName ?? 'entry'}`.slice(0, 100)), typeflag: 'x', linkname: '', mode: 0o644, size: payload.length }), ...padded(payload));
 		}
 		const headerName = entry.longName || entry.paxPath ? Buffer.from(entry.headerName ?? entry.name, 'utf8') : name;
