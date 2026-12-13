@@ -1,7 +1,7 @@
 # ADR-0011: Desktop-only plugins on web: an opt-in plugin compatibility repackager, no patches, upstream contributions deferred
 
 ## Status
-**Accepted** (user decisions D1 to D6, 2026-11-19; amended 2026-12-12 with the architect's rulings on the M2-S12a test plan, see Amendment). Proposed by the architect on 2026-11-19 with the study [`docs/spikes/PLUGINS-WEB.md`](../spikes/PLUGINS-WEB.md). ADR-0001 is unchanged: zero source patches.
+**Accepted** (user decisions D1 to D6, 2026-11-19; amended 2026-12-12 with the architect's rulings on the M2-S12a test plan, and 2026-12-13 with ruling R9 on dispute D-SE-1, see Amendments). Proposed by the architect on 2026-11-19 with the study [`docs/spikes/PLUGINS-WEB.md`](../spikes/PLUGINS-WEB.md). ADR-0001 is unchanged: zero source patches.
 
 The user decided the six points of PLUGINS-WEB §6:
 
@@ -40,7 +40,7 @@ The user decided the six points of PLUGINS-WEB §6:
      - a `notestead_repack` object records the tool version, the input's sha256 and the list of changes;
      - `id`, `version`, `app_min_version` and every other field stay as they are. Keeping the id keeps the plugin's settings and `user_data` namespaces compatible with the desktop install.
 
-     Every other entry of the archive is byte-identical, including the plugin's licence and notice files.
+     Every other entry of the archive is byte-identical, including the plugin's licence and notice files. The archive ends with one more 512-byte zero block than the input's, so **the output is always larger than the input** (Amendment R9: upstream's extraction cache is keyed on the file size).
    - **Phase 1b, the menu script.** Optional per plugin; offered (pre-selected) when the scan finds `views.menus` or `views.menuItems`. A prelude is prepended to `index.js`, and the original bytes follow unchanged. The prelude:
      - wraps the `window.joplin` global, so that every command registered through `views.menus.create` (nested submenus flattened) or `views.menuItems.create` is **also** registered once as a `noteToolbar` button, which upstream shows in the note's action menu (`upstream:packages/app-mobile/components/screens/Note/Note.tsx:1327`, `:1462-1468`). A command that already has a `noteToolbar` button is not added twice;
      - wraps `window.require` to add a harmless `os` stub (`tmpdir`, `homedir`, `platform`, `EOL`). Every other module keeps upstream's behaviour, including the error for `child_process`;
@@ -76,7 +76,7 @@ The user decided the six points of PLUGINS-WEB §6:
 
 ## Consequences
 - About half of the popular desktop-only plugins can be made to run on web without touching upstream (PLUGINS-WEB §3, phases 1a and 1b; static finding, confirmed per plugin only at run time). Their menu commands appear in the note action menu rather than in their desktop locations, and they don't receive `noteIds`/`folderId` context arguments.
-- **No in-app updates for a repacked plugin:** the repository manifest still says desktop-only, so upstream offers no update (`upstream:packages/lib/services/plugins/RepositoryApi.ts:286`). The user repacks the new version. Installing the original `.jpl` again (same id) undoes a repack.
+- **No in-app updates for a repacked plugin:** the repository manifest still says desktop-only, so upstream offers no update (`upstream:packages/lib/services/plugins/RepositoryApi.ts:286`). The user repacks the new version. Installing the original `.jpl` again (same id) **and reloading the app** undoes a repack; installing a repack over the original likewise needs a reload (Amendment R9). Installing a **different** file of the same id with the **same size** (typically a new version over an old one) can keep the old one on web, an upstream limitation (R9, L2, U30).
 - **L2 stays a limitation** (ARCHITECTURE §9): the tool is opt-in, the plugins still lack `fs`, imaging, the open dialog, `noteList` and the rest, and nothing changes for users who leave it off.
 - **New dependencies on upstream internals,** each with a test that catches drift (Verification):
   - the gate's inputs (`platforms`, `app_min_version`) and the parser's tolerance of an extra manifest field;
@@ -151,3 +151,16 @@ QA's plan `docs/test-plans/M2-S12a.md` (commit `67498c2`, finding F1, open quest
 - **Rule for M2-AC26:**
   - in a context the worker never controlled (`M2-AC26-01`), nothing outside `/tools/plugin-repack/` is allowed;
   - in a worker-controlled context (`M2-AC26-02`), the only request allowed outside the prefix is a `GET` of exactly the registered worker script URL (`/serviceWorker.bundle.js`: the page registers its own script's `src`, `upstream:packages/app-mobile/web/serviceWorker.ts:272`, which `upstream:packages/app-mobile/web/public/index.html:39` loads as `./serviceWorker.bundle.js`, at `v3.7.21`; corrected 2026-12-12 from `/serviceWorker.js`, QA's F8), with no body and with the `Service-Worker: script` request header, which the browser sets on worker script fetches. A request without that header, or to any other path, fails the test.
+
+## Amendment (2026-12-13, dispute D-SE-1 of the M2-S12a test plan): architect's ruling R9
+**R9. Reinstalling a plugin of the same id on web: the repacker always changes the archive size, and every install of the other file is followed by a reload.** Upstream re-read at the web pin `v3.7.21` (`e41516e6`); the same code is on `dev` today.
+- **Upstream facts.**
+  - `loadPluginFromPackage` reuses `<cacheDir>/<id>` when the `.jpl`'s size and mtime equal the stored extraction state (`upstream:packages/lib/services/plugins/PluginService.ts:328-337`, "Using already extracted plugin" at `:372`). On web, mtime is the OPFS `File.lastModified` (`upstream:packages/app-mobile/utils/fs-driver/fs-driver-rn.web.worker.ts:436-440`), and `copy` rewrites the existing `<id>.jpl` in place through a sync access handle (`:292-341`, `:404-408`); in the SE's run the mtime did not move (D-SE-1 evidence). So on web the cache key is, in practice, the size alone.
+  - `installPlugin` ends with `if (!this.plugins_[plugin.id]) this.setPluginAt(...)` (`:710`): a loaded plugin is never replaced in memory. The new file takes effect only after a reload.
+  - **Uninstalling does not clear the cache:** `uninstallPlugin` removes only the `.jpl` and the in-memory entry (`:727-739`); `<cacheDir>/<id>` and its extraction state stay. The `deletePluginFiles` call in `installPlugin` (`:686`) removes the temporary preload's directory (`<cacheDir>/plugin`), not `<cacheDir>/<id>`. "Uninstall first" is therefore not a proven remedy (D-SE-1 option 2 rests on a misreading).
+- **Decision (D-SE-1 option 3, amended).**
+  1. **The repacker guarantees `size(output) > size(input)`:** it writes one extra 512-byte zero block after the end-of-archive marker (`replaceEntry`/the archive writer in `packages/plugin-repack`). Entries stay byte-identical; upstream's web extractor (`tar-stream`, `upstream:packages/app-mobile/utils/fs-driver/tarExtract.ts`) and GNU tar skip zero blocks, and `M2-AC23-E01`/`M2-AC27-01` prove the web side. A repack and its own original can then never share an extraction, in either direction. This is our code only: no patch, no fork.
+  2. **A reload follows every install over a loaded plugin of the same id,** in the tests (`M2-AC27-01` step 8 asserts only after `reload()`) and in the deploy guide ("install, then reload the app").
+- **Residual (documented, not worked around):** two *different* files of the same id with the same size (a new version over an old one, original or repacked; a repack is never applied twice, M2-AC24) may keep the old extraction on web after a reload. That is upstream behaviour for any plugin installed from file on web, not something the repacker introduces, and nothing we can fix without patching. L2 states it; upstream candidate **U30** (`installPlugin` should drop the extraction state of `<id>` before loading the copied file, or the web `copy` should produce a new mtime). No recovery recipe is promised until one is verified.
+- **Why not the alternatives.** Option 2 alone (document uninstall-first) rests on the misreading above. Making the size depend on a hash of the input would only lower the residual's odds and complicate the format. A content-hash cache key or cache eviction is upstream's to change (U30), not ours to patch.
+- **Criteria changed:** M2-AC23 (size invariant, unit) and M2-AC27 "Reversible" (reload before the assertion) in [`docs/backlog/M2.md`](../backlog/M2.md); the Docs line there; ARCHITECTURE L2 and U30.
