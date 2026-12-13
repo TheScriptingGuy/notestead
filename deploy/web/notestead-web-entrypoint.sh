@@ -92,7 +92,16 @@ if [ -n "$CLIENT_IP_HEADER" ] && [ -z "$TRUSTED_PROXIES" ]; then
 	fail 'CLIENT_IP_HEADER is only read from TRUSTED_PROXIES; set both or neither'
 fi
 
-export JOPLIN_SERVER_URL JOPLIN_SERVER_PUBLIC_URL JOPLIN_SERVER_HOST COEP TRUSTED_PROXIES CLIENT_IP_HEADER
-printf 'notestead-web: /joplin-server/api/* -> %s with Host %s; COEP %s; trusted proxies: %s\n' \
-	"$JOPLIN_SERVER_URL" "$JOPLIN_SERVER_HOST" "$COEP" "${TRUSTED_PROXIES:-none}" >&2
+# The opt-in plugin repackager (ADR-0011). Unset, empty or exactly `off`: the "turned off" page. Exactly `on`: the tool. Any other
+# value is refused, compared exactly (no case folding, no trimming), so a typo never leaves the tool in the wrong state.
+PLUGIN_REPACKAGER=${PLUGIN_REPACKAGER:-}
+case $PLUGIN_REPACKAGER in
+	'' | off) PLUGIN_REPACKAGER_MODE=off ;;
+	on) PLUGIN_REPACKAGER_MODE=on ;;
+	*) fail "PLUGIN_REPACKAGER must be on or off (got '$PLUGIN_REPACKAGER')" ;;
+esac
+
+export JOPLIN_SERVER_URL JOPLIN_SERVER_PUBLIC_URL JOPLIN_SERVER_HOST COEP TRUSTED_PROXIES CLIENT_IP_HEADER PLUGIN_REPACKAGER_MODE
+printf 'notestead-web: /joplin-server/api/* -> %s with Host %s; COEP %s; trusted proxies: %s; plugin repackager: %s\n' \
+	"$JOPLIN_SERVER_URL" "$JOPLIN_SERVER_HOST" "$COEP" "${TRUSTED_PROXIES:-none}" "$PLUGIN_REPACKAGER_MODE" >&2
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

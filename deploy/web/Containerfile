@@ -13,9 +13,12 @@ FROM docker.io/library/caddy:2.11.6-alpine@sha256:d44355d3c2149dc580ce2cac735955
 # no-new-privileges, executing such a binary fails; we only listen on unprivileged ports, so remove it.
 RUN setcap -r /usr/bin/caddy
 
-COPY --chmod=0444 Caddyfile /etc/caddy/Caddyfile
+COPY --chmod=0444 Caddyfile tool-on.caddy tool-off.caddy /etc/caddy/
 COPY --chmod=0555 notestead-web-entrypoint.sh /usr/local/bin/notestead-web-entrypoint
 COPY --from=dist --chown=0:0 . /srv/www/
+# The opt-in plugin repackager's page and its "turned off" page (ADR-0011): our own static files, not part of the upstream bundle.
+COPY --chown=0:0 tool/ /srv/tool/
+RUN chmod -R go-w,a+rX /srv/tool
 
 # Nothing persists: no admin API, no config autosave, no certificates. Anything Caddy writes goes to the /tmp tmpfs.
 ENV XDG_CONFIG_HOME=/tmp/caddy/config \

@@ -9,6 +9,8 @@
 #   COEP                      Cross-Origin-Embedder-Policy: credentialless (default) or require-corp
 #   TRUSTED_PROXIES           peers allowed to name the client IP (default: none; tunnel: cloudflared's address/32)
 #   CLIENT_IP_HEADER          the one header those peers set (tunnel: CF-Connecting-IP)
+#   PLUGIN_REPACKAGER_MODE    on or off, derived from PLUGIN_REPACKAGER (unset, empty or off: off; on: on). Selects
+#                             tool-on.caddy or tool-off.caddy for /tools/plugin-repack/ (ADR-0011)
 {
 	admin off
 	persist_config off
@@ -99,6 +101,19 @@
 		handle {
 			respond 404
 		}
+	}
+
+	# ADR-0011: the opt-in plugin repackager. One CSP for the whole prefix, on or off; the off page answers 200 (not 404) because
+	# the upstream service worker answers a 404 with a cached copy of the tool. Never Clear-Site-Data: it would delete the web
+	# app's local profile. The rest of the site, upstream's index.html included, is untouched.
+	@plugin_repack path /tools/plugin-repack /tools/plugin-repack/*
+	handle @plugin_repack {
+		header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+		header {
+			defer
+			Cache-Control "no-cache, no-transform"
+		}
+		import tool-{$PLUGIN_REPACKAGER_MODE}.caddy
 	}
 
 	handle {

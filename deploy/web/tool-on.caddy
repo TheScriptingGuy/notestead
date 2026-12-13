@@ -1,0 +1,6 @@
+# PLUGIN_REPACKAGER=on: the tool's static files (ADR-0011), imported into `handle @plugin_repack` of the Caddyfile.
+redir /tools/plugin-repack /tools/plugin-repack/ 308
+uri strip_prefix /tools/plugin-repack
+root * /srv/tool/app
+encode zstd gzip
+file_server
