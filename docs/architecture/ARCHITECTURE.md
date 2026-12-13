@@ -444,7 +444,7 @@ Evidence for both: L22, [`docs/test-plans/M2-S5.md`](../test-plans/M2-S5.md) (WO
 >
 > **Expected:** the policy of a page doesn't depend on whether the worker happened to be running.
 >
-> **Suggested fix:** pass the policy at registration, for example as `serviceWorker.js?coep=credentialless`, and read it from `self.location.search` when the worker starts. That needs no storage and is synchronous. It keeps the degrade path: on a failed isolation the page re-registers without the parameter. Alternatively, persist the last received value (Cache Storage or IndexedDB) and read it before the first response.
+> **Suggested fix:** pass the policy at registration, for example as `serviceWorker.bundle.js?coep=credentialless` (the name the built web app registers; `serviceWorker.js` would be the equivalent for a build that keeps the source name), and read it from `self.location.search` when the worker starts. That needs no storage and is synchronous. It keeps the degrade path: on a failed isolation the page re-registers without the parameter. Alternatively, persist the last received value (Cache Storage or IndexedDB) and read it before the first response.
 >
 > **Evidence:** a probe with two COEP modes and three images (no CORP, `CORP: cross-origin`, `CORP: same-origin`) in the note viewer's sandboxed frame, on Chromium 149, at `v3.7.21`.
 
