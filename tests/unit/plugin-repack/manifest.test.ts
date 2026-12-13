@@ -88,6 +88,24 @@ describe('M2-AC23 the manifest change (unit)', () => {
 		}
 	});
 
+	// ADR-0011 R9 (D-SE-1): upstream's web installer reuses an earlier extraction when the .jpl's size and mtime are unchanged, so a
+	// repack of the same size as its original would load the old manifest. The no-platforms canary is 9216 B and its manifest change
+	// stays inside its 512-byte block, so only the extra zero block after the end-of-archive marker makes the output larger.
+	test('m2-ac23-u11 the output is strictly larger than the input, also when the manifest change stays inside its 512-byte block (the no-platforms canary, 9216 B); the extra bytes are zero blocks after the trailer (R9)', async () => {
+		const input = canary();
+		expect(input.length).toBe(9216);
+		const records = (b: Uint8Array): ReturnType<typeof tarRecords> => tarRecords(Buffer.from(b));
+		const header = (b: Uint8Array): Buffer => (records(b).entries.find(e => e.name === 'manifest.json') as { header: Buffer }).header;
+		const out = await repack(input);
+		const before = records(input).entries.find(e => e.name === 'manifest.json') as { data: Buffer };
+		const after = records(out.output).entries.find(e => e.name === 'manifest.json') as { data: Buffer };
+		expect({ manifestBlocks: after.data.length / 512, sizeChanged: !header(input).subarray(124, 136).equals(header(out.output).subarray(124, 136)) }).toEqual({ manifestBlocks: before.data.length / 512, sizeChanged: true });
+		expect(out.output.length).toBeGreaterThan(input.length);
+		const trailer = records(out.output).trailer;
+		expect({ multipleOfBlock: trailer.length % 512, allZero: trailer.every(b => b === 0), longerThanInput: trailer.length > records(input).trailer.length }).toEqual({ multipleOfBlock: 0, allZero: true, longerThanInput: true });
+		for (const c of gnuVariants()) expect({ case: c.label, larger: (await repack(c.input)).output.length > c.input.length }).toEqual({ case: c.label, larger: true });
+	});
+
 	// QA verify finding F-QA-1 (docs/test-plans/M2-S12a.md, Results): a pax `size=` record overrides the header's size field for
 	// every pax-aware reader (GNU tar, node-tar, our tarRecords). Rewriting only the header's size leaves the old size in force, so
 	// the repacked manifest.json is cut off. node-tar writes `size=` in every pax header it emits.
