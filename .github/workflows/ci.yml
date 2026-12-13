@@ -90,6 +90,19 @@ jobs:
           corepack yarn check:licenses --report "test-results/checks/licenses-report-${RUNNER_ARCH}.json" 2>&1 \
             | tee "test-results/checks/check-licenses-${RUNNER_ARCH}.log"
 
+      # The committed generated page JS of the plugin repackager must be current (M2-S12a): rebuild, then fail on any
+      # difference (modified or untracked files under deploy/web/tool).
+      - name: build:tool is current (deploy/web/tool)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          mkdir -p test-results/checks
+          {
+            corepack yarn workspace plugin-repack build:tool
+            git diff --exit-code -- deploy/web/tool
+            test -z "$(git status --porcelain -- deploy/web/tool)"
+          } 2>&1 | tee "test-results/checks/build-tool-${RUNNER_ARCH}.log"
+
       - name: Acceptance suites (M1-S1, M1-S2 default, M1-S3)
         id: acceptance
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -140,6 +153,8 @@ jobs:
         with:
           name: test-results-ci-${{ matrix.runner }}
           # Hidden paths (test-results/.cache: the upstream git cache) are excluded by default.
-          path: test-results/
+          path: |
+            test-results/
+            !**/*.jpl
           if-no-files-found: warn
           retention-days: 30
