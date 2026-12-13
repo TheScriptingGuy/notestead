@@ -27,7 +27,8 @@ const settleTimeoutMs = 30_000;
 export const recordRequests = (context: BrowserContext): RequestLog => {
 	const seen: SeenRequest[] = [];
 	const byRequest = new Map<Request, SeenRequest>();
-	const pending = new Set<Promise<void>>();
+	// Each open read, with what it is waiting for, so a read that never finishes is named (method, URL, initiator, stage).
+	const pending = new Map<Promise<void>, { what: string; stage: string }>();
 	const onRequest = (r: Request): void => {
 		const entry: SeenRequest = { at: Date.now(), method: r.method(), url: r.url(), hasBody: r.postDataBuffer() !== null };
 		seen.push(entry);
@@ -36,18 +37,21 @@ export const recordRequests = (context: BrowserContext): RequestLog => {
 	const onFinished = (r: Request): void => {
 		const entry = byRequest.get(r);
 		if (!entry) return;
+		const state = { what: `${entry.method} ${entry.url} (${r.serviceWorker() ? 'service worker' : 'page'}, ${r.resourceType()})`, stage: 'request headers' };
 		const read = (async () => {
 			// all headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
 			const h = await r.allHeaders();
 			if (h['service-worker'] !== undefined) entry.serviceWorker = h['service-worker'];
+			state.stage = 'response';
 			const response = await r.response();
 			if (!response) return;
 			entry.status = response.status();
+			state.stage = 'response headers';
 			const rh = await response.allHeaders();
 			if (rh['content-type'] !== undefined) entry.contentType = rh['content-type'];
 			if (rh['clear-site-data'] !== undefined) entry.clearSiteData = rh['clear-site-data'];
 		})().catch(() => undefined);
-		pending.add(read);
+		pending.set(read, state);
 		void read.finally(() => pending.delete(read));
 	};
 	context.on('request', onRequest);
@@ -57,7 +61,11 @@ export const recordRequests = (context: BrowserContext): RequestLog => {
 		mark: () => seen.length,
 		since: mark => seen.slice(mark).map(e => ({ ...e })),
 		settled: async () => {
-			await waitFor('recordRequests: every header read finished', async () => (pending.size === 0 ? true : undefined), { timeoutMs: settleTimeoutMs, intervalMs: 100 });
+			try {
+				await waitFor('recordRequests: every header read finished', async () => (pending.size === 0 ? true : undefined), { timeoutMs: settleTimeoutMs, intervalMs: 100 });
+			} catch (error) {
+				throw new Error(`${(error as Error).message}; ${pending.size} open: ${[...pending.values()].map(p => `${p.what} waiting for ${p.stage}`).join('; ')}`);
+			}
 		},
 		stop: () => {
 			context.off('request', onRequest);
