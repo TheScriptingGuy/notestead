@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildCanaryJpl, canaryCommands, canaryMarkerWord } from '../../e2e/support/pluginCanary.ts';
+import { buildCanaryJpl, canaryArchive, canaryCommands, canaryMarkerWord, canaryStartLine } from '../../e2e/support/pluginCanary.ts';
+import { api } from '../plugin-repack/api.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { tarRecords } from '../../support/tarRecords.ts';
 
@@ -54,7 +55,7 @@ describe('canary plugin builder (M2-S12a)', () => {
 			expect({ command, count: index.split(marker).length - 1 }).toEqual({ command, count: 1 });
 		}
 		expect(index).not.toContain('__NST_RUN__');
-		expect(c.toolbarLabels).toEqual(['Notestead canary: append marker', 'Notestead canary: shared']);
+		expect(c.toolbarLabels).toEqual(['Notestead canary: append marker', 'Notestead canary: shared', 'Notestead canary: report']);
 		expect(c.menuOnlyLabels).toEqual(['Notestead canary: menu item', 'Notestead canary: nested item', 'Notestead canary menu', 'Notestead canary submenu']);
 		const cm = (entriesOf(c.path).get('cm-canary.js') as Buffer).toString('utf8');
 		expect(cm).toContain(canaryMarkerWord);
@@ -90,5 +91,21 @@ describe('canary plugin builder (M2-S12a)', () => {
 		} finally {
 			rmSync(bad, { recursive: true, force: true });
 		}
+	});
+
+	// M2-S12b (docs/test-plans/M2-S12b.md, "The canary: changes for phase 1b"): the start line, the report command, the undeclared
+	// submenu item, and a module name built at run time, so the canary stays repackable (its own scan verdict is "no blocker found").
+	test('can-06 phase 1b canary: start line first, a report command with a noteToolbar button, an undeclared submenu item, no literal child_process require, and the scan finds no blocker', async () => {
+		const c = buildCanaryJpl({ variant: 'no-platforms', run: 'r42', dir });
+		const index = (entriesOf(c.path).get('index.js') as Buffer).toString('utf8');
+		const firstStatement = index.split('\n').find(l => l.trim() !== '' && !l.startsWith('//') && !l.startsWith('/*'));
+		expect(firstStatement).toBe(`console.info('${canaryStartLine('r42')}');`);
+		expect(index).toContain('toolbarButtons.create(\'nstCanaryReportButton\', \'nstCanaryReport\', \'noteToolbar\')');
+		expect(index).toContain('{ commandName: \'nstCanaryUndeclared\' }');
+		expect(index).not.toMatch(/name: 'nstCanaryUndeclared'/);
+		expect(index).not.toContain('child_process');
+		expect(index).toContain('childProcess');
+		const scan = await api.scanPlugin(new Uint8Array(canaryArchive({ variant: 'no-platforms', run: 'unit' })));
+		expect({ verdict: scan.verdict, blockers: scan.blockers }).toEqual({ verdict: 'no blocker found', blockers: [] });
 	});
 });
