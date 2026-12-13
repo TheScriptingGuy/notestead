@@ -264,11 +264,11 @@ export const settledProfileSnapshot = async (context: BrowserContext, origin: st
 	return { snapshot, probes };
 };
 
-// ---- The CLI (M2-AC23-X01: the page and the CLI produce the same bytes) ----
-export const cliRepack = (input: string, out: string): { status: number | null; stderr: string } => {
+// ---- The CLI (M2-AC23-X01, M2-AC29-X02: the page and the CLI produce the same bytes; `extra`: --menus, --json) ----
+export const cliRepack = (input: string, out: string, extra: string[] = []): { status: number | null; stdout: string; stderr: string } => {
 	const root = findRepoRoot();
 	const cli = join(root, 'packages', 'plugin-repack', 'bin', 'plugin-repack.ts');
 	if (!existsSync(cli)) throw new Error('the CLI packages/plugin-repack/bin/plugin-repack.ts does not exist (docs/test-plans/M2-S12a.md D5)');
-	const r = spawnSync(process.execPath, [cli, input, '--out', out], { cwd: root, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
-	return { status: r.status, stderr: r.stderr };
+	const r = spawnSync(process.execPath, [cli, input, '--out', out, ...extra], { cwd: root, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
+	return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 };

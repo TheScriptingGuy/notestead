@@ -4,6 +4,9 @@
 // it is never evaluated and its text is never markup; the file's size is checked before it is read; an exception is a fixed verdict.
 // AC26-01 runs on the test's own `web` container, so its access log is this test's alone. Every fixture is ours (the AGPL canary
 // and in-memory fixtures), written under the OS temp dir and removed at the end.
+// M2-S12b (docs/test-plans/M2-S12b.md, "Changes to M2-S12a tests"): the page pre-selects the menu option for the canary, so AC25-01
+// checks the three phase 1a changes with the option unticked, and its download (the option ticked again, the default) is compared
+// with CLI --menus (M2-AC23-X01). The five-key state is M2-AC29-E01.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,7 +87,11 @@ test.describe('M2-S12a the plugin repackager page', () => {
 			await expect(region).toContainText(canary.name);
 			await expect(region).toContainText(canary.version);
 			await expect(webApp.page.getByText(noBlockerText)).toBeVisible();
-			expect(await tool.changeKeys()).toEqual(['platforms', 'name', 'notestead_repack']);
+			// M2-S12b: the canary uses views.menus, so the menu option is offered and checked; unticked, the changes are phase 1a's
+			await expect(tool.menuOption()).toBeChecked();
+			await tool.menuOption().uncheck();
+			await expect.poll(async () => tool.changeKeys(), { timeout: 10_000 }).toEqual(['platforms', 'name', 'notestead_repack']);
+			await tool.menuOption().check();
 			await expect(tool.riskParagraph()).toHaveCount(1);
 			expect((await tool.riskParagraph().innerText()).trim()).toBe(riskStatement);
 		});
@@ -106,9 +113,9 @@ test.describe('M2-S12a the plugin repackager page', () => {
 			expect((m.notestead_repack as { input_sha256?: unknown } | undefined)?.input_sha256).toBe(canary.sha256);
 		});
 
-		await test.step('M2-AC23-X01 the page and the CLI produce the same bytes for the same input', async () => {
+		await test.step('M2-AC23-X01 the page and the CLI produce the same bytes for the same input (the default: the menu option on, CLI --menus)', async () => {
 			const out = join(dir, 'cli.jpl');
-			const r = cliRepack(canary.path, out);
+			const r = cliRepack(canary.path, out, ['--menus']);
 			expect(r.status, r.stderr).toBe(0);
 			expect(sha256(download.bytes)).toBe(sha256(readFileSync(out)));
 		});

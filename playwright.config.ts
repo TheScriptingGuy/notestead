@@ -29,8 +29,14 @@ import { actionTimeoutMs, ciGlobalTimeoutMs, navigationTimeoutMs } from './tests
 const ci = !!process.env.CI;
 // @network tests need the internet (NOTESTEAD_NETWORK_TESTS=1); @characterisation tests characterise upstream's browser behaviour and are
 // a scheduled run, not a per-commit gate (NOTESTEAD_CHARACTERISATION_TESTS=1; docs/test-plans/M2-S5.md RU-25).
+// @plugin-drift (M2-AC32-NET04, ADR-0011 R14) compares the real-plugin pins with master and runs in the scheduled nightly only
+// (NOTESTEAD_PLUGIN_DRIFT=1 as well as NOTESTEAD_NETWORK_TESTS=1), so a plugin release never blocks a Joplin bump PR.
 const excludedTags = (env: NodeJS.ProcessEnv): RegExp | undefined => {
-	const tags = [...(env.NOTESTEAD_NETWORK_TESTS === '1' ? [] : ['@network']), ...(env.NOTESTEAD_CHARACTERISATION_TESTS === '1' ? [] : ['@characterisation'])];
+	const tags = [
+		...(env.NOTESTEAD_NETWORK_TESTS === '1' ? [] : ['@network']),
+		...(env.NOTESTEAD_CHARACTERISATION_TESTS === '1' ? [] : ['@characterisation']),
+		...(env.NOTESTEAD_PLUGIN_DRIFT === '1' ? [] : ['@plugin-drift']),
+	];
 	return tags.length > 0 ? new RegExp(tags.join('|')) : undefined;
 };
 const chromium = chooseChromium();
