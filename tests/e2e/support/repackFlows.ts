@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrowserContext, Page, Request } from '@playwright/test';
-import { waitFor } from '../../support/poll.ts';
+import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import type { ObservedRequest } from './outsidePrefix.ts';
 import type { AccessEntry } from './accessLog.ts';
@@ -15,16 +15,25 @@ import type { RepackTool } from './pages/RepackTool.ts';
 export const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
 
 // ---- Every request of a context, with whether it had a body and its Service-Worker header ----
-export interface SeenRequest { at: number; method: string; url: string; hasBody: boolean; serviceWorker?: string; status?: number; contentType?: string; clearSiteData?: string }
+// `unread` names the raw header sets that could not be read (see below); absent when both were read.
+export interface SeenRequest { at: number; method: string; url: string; hasBody: boolean; serviceWorker?: string; status?: number; contentType?: string; clearSiteData?: string; unread?: ('request headers' | 'response headers')[] }
 export interface RequestLog { entries: () => SeenRequest[]; mark: () => number; since: (mark: number) => SeenRequest[]; settled: () => Promise<void>; stop: () => void }
 
 // Headers are read only once a request has finished (`requestfinished`): reading a request's headers while it is in flight, or
-// after it failed (an aborted connection check, a long poll), can wait forever. A failed request keeps its method, URL and body
-// flag. `settled()` waits for every read started so far and fails, naming the count, if they do not finish within
-// `settleTimeoutMs` (waitFor names what it waited for); it never hangs a test.
+// after it failed (an aborted connection check, a long poll), can wait forever.
+// Raw headers come from Chromium's extra-info events. For the service worker's own update check of its script (GET
+// /serviceWorker.bundle.js, initiated by the worker), Chromium sometimes never delivers them, and Playwright's `allHeaders()` then
+// waits for as long as the worker lives (round-2 flake, docs/test-plans/M2-S12a.md; harness test rr-01). So the request's and the
+// response's raw headers are read independently, each bounded by `rawHeaderTimeoutMs`; a set that did not arrive is named in
+// `unread`. Nothing is guessed in its place: Playwright's provisional `headers()` omit Clear-Site-Data (checked in Chromium), so an
+// unread response is reported by `clearSiteDataResponses` as unproven (rr-02), and an unread request has no `serviceWorker` (the
+// outside-prefix rule then treats it as no update check, the strict reading). `settled()` keeps its own limit as a backstop and names
+// every read still open.
 const settleTimeoutMs = 30_000;
+const defaultRawHeaderTimeoutMs = 10_000;
 
-export const recordRequests = (context: BrowserContext): RequestLog => {
+export const recordRequests = (context: BrowserContext, opts: { rawHeaderTimeoutMs?: number } = {}): RequestLog => {
+	const rawHeaderTimeoutMs = opts.rawHeaderTimeoutMs ?? defaultRawHeaderTimeoutMs;
 	const seen: SeenRequest[] = [];
 	const byRequest = new Map<Request, SeenRequest>();
 	// Each open read, with what it is waiting for, so a read that never finishes is named (method, URL, initiator, stage).
@@ -34,32 +43,46 @@ export const recordRequests = (context: BrowserContext): RequestLog => {
 		seen.push(entry);
 		byRequest.set(r, entry);
 	};
+	const unread = (entry: SeenRequest, what: 'request headers' | 'response headers'): void => {
+		entry.unread = [...(entry.unread ?? []), what].sort();
+	};
+	const track = (what: string, stage: string, work: Promise<void>): void => {
+		const read = work.catch(() => undefined);
+		pending.set(read, { what, stage });
+		void read.finally(() => pending.delete(read));
+	};
 	const onFinished = (r: Request): void => {
 		const entry = byRequest.get(r);
 		if (!entry) return;
-		const state = { what: `${entry.method} ${entry.url} (${r.serviceWorker() ? 'service worker' : 'page'}, ${r.resourceType()})`, stage: 'request headers' };
-		const read = (async () => {
-			// all headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
-			const h = await r.allHeaders();
-			if (h['service-worker'] !== undefined) entry.serviceWorker = h['service-worker'];
-			state.stage = 'response';
+		const what = `${entry.method} ${entry.url} (${r.serviceWorker() ? 'service worker' : 'page'}, ${r.resourceType()})`;
+		// all request headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
+		track(what, 'request headers', (async () => {
+			try {
+				const h = await withTimeout(`raw request headers of ${what}`, r.allHeaders(), rawHeaderTimeoutMs);
+				if (h['service-worker'] !== undefined) entry.serviceWorker = h['service-worker'];
+			} catch {
+				unread(entry, 'request headers');
+			}
+		})());
+		track(what, 'response headers', (async () => {
 			const response = await r.response();
 			if (!response) return;
 			entry.status = response.status();
-			state.stage = 'response headers';
-			const rh = await response.allHeaders();
-			if (rh['content-type'] !== undefined) entry.contentType = rh['content-type'];
-			if (rh['clear-site-data'] !== undefined) entry.clearSiteData = rh['clear-site-data'];
-		})().catch(() => undefined);
-		pending.set(read, state);
-		void read.finally(() => pending.delete(read));
+			try {
+				const rh = await withTimeout(`raw response headers of ${what}`, response.allHeaders(), rawHeaderTimeoutMs);
+				if (rh['content-type'] !== undefined) entry.contentType = rh['content-type'];
+				if (rh['clear-site-data'] !== undefined) entry.clearSiteData = rh['clear-site-data'];
+			} catch {
+				unread(entry, 'response headers');
+			}
+		})());
 	};
 	context.on('request', onRequest);
 	context.on('requestfinished', onFinished);
 	return {
-		entries: () => seen.map(e => ({ ...e })),
+		entries: () => seen.map(e => ({ ...e, ...(e.unread ? { unread: [...e.unread] } : {}) })),
 		mark: () => seen.length,
-		since: mark => seen.slice(mark).map(e => ({ ...e })),
+		since: mark => seen.slice(mark).map(e => ({ ...e, ...(e.unread ? { unread: [...e.unread] } : {}) })),
 		settled: async () => {
 			try {
 				await waitFor('recordRequests: every header read finished', async () => (pending.size === 0 ? true : undefined), { timeoutMs: settleTimeoutMs, intervalMs: 100 });
@@ -74,10 +97,14 @@ export const recordRequests = (context: BrowserContext): RequestLog => {
 	};
 };
 
-// M2-AC22 in the browser: no response the context received carried Clear-Site-Data (docs/test-plans/M2-S12a.md §M2-AC22).
+// M2-AC22 in the browser: no response the context received carried Clear-Site-Data (docs/test-plans/M2-S12a.md §M2-AC22). A response
+// whose raw headers could not be read is reported too: its absence of Clear-Site-Data is not proven (rr-02).
 export const clearSiteDataResponses = async (log: RequestLog): Promise<string[]> => {
 	await log.settled();
-	return log.entries().filter(e => e.clearSiteData !== undefined).map(e => `${e.method} ${e.url} -> Clear-Site-Data: ${e.clearSiteData}`);
+	return log.entries().flatMap(e => [
+		...(e.clearSiteData !== undefined ? [`${e.method} ${e.url} -> Clear-Site-Data: ${e.clearSiteData}`] : []),
+		...(e.unread?.includes('response headers') ? [`${e.method} ${e.url} -> response headers unreadable, Clear-Site-Data not proven absent`] : []),
+	]);
 };
 
 export const observedFromNetwork = (entries: SeenRequest[]): ObservedRequest[] =>
