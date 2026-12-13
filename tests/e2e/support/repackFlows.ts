@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BrowserContext, Page, Request, Response } from '@playwright/test';
+import type { BrowserContext, Page, Request } from '@playwright/test';
+import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import type { ObservedRequest } from './outsidePrefix.ts';
 import type { AccessEntry } from './accessLog.ts';
@@ -17,41 +18,50 @@ export const sha256 = (b: Buffer): string => createHash('sha256').update(b).dige
 export interface SeenRequest { at: number; method: string; url: string; hasBody: boolean; serviceWorker?: string; status?: number; contentType?: string; clearSiteData?: string }
 export interface RequestLog { entries: () => SeenRequest[]; mark: () => number; since: (mark: number) => SeenRequest[]; settled: () => Promise<void>; stop: () => void }
 
-// The header reads are asynchronous; `settled()` waits for every read started so far, so a check never races them.
+// Headers are read only once a request has finished (`requestfinished`): reading a request's headers while it is in flight, or
+// after it failed (an aborted connection check, a long poll), can wait forever. A failed request keeps its method, URL and body
+// flag. `settled()` waits for every read started so far and fails, naming the count, if they do not finish within
+// `settleTimeoutMs` (waitFor names what it waited for); it never hangs a test.
+const settleTimeoutMs = 30_000;
+
 export const recordRequests = (context: BrowserContext): RequestLog => {
 	const seen: SeenRequest[] = [];
 	const byRequest = new Map<Request, SeenRequest>();
-	const pending: Promise<void>[] = [];
+	const pending = new Set<Promise<void>>();
 	const onRequest = (r: Request): void => {
 		const entry: SeenRequest = { at: Date.now(), method: r.method(), url: r.url(), hasBody: r.postDataBuffer() !== null };
 		seen.push(entry);
 		byRequest.set(r, entry);
-		// all headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
-		pending.push(r.allHeaders().then(h => {
-			if (h['service-worker'] !== undefined) entry.serviceWorker = h['service-worker'];
-		}, () => undefined));
 	};
-	const onResponse = (response: Response): void => {
-		const entry = byRequest.get(response.request());
+	const onFinished = (r: Request): void => {
+		const entry = byRequest.get(r);
 		if (!entry) return;
-		entry.status = response.status();
-		pending.push(response.allHeaders().then(h => {
-			if (h['content-type'] !== undefined) entry.contentType = h['content-type'];
-			if (h['clear-site-data'] !== undefined) entry.clearSiteData = h['clear-site-data'];
-		}, () => undefined));
+		const read = (async () => {
+			// all headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
+			const h = await r.allHeaders();
+			if (h['service-worker'] !== undefined) entry.serviceWorker = h['service-worker'];
+			const response = await r.response();
+			if (!response) return;
+			entry.status = response.status();
+			const rh = await response.allHeaders();
+			if (rh['content-type'] !== undefined) entry.contentType = rh['content-type'];
+			if (rh['clear-site-data'] !== undefined) entry.clearSiteData = rh['clear-site-data'];
+		})().catch(() => undefined);
+		pending.add(read);
+		void read.finally(() => pending.delete(read));
 	};
 	context.on('request', onRequest);
-	context.on('response', onResponse);
+	context.on('requestfinished', onFinished);
 	return {
 		entries: () => seen.map(e => ({ ...e })),
 		mark: () => seen.length,
 		since: mark => seen.slice(mark).map(e => ({ ...e })),
 		settled: async () => {
-			while (pending.length > 0) await Promise.all(pending.splice(0));
+			await waitFor('recordRequests: every header read finished', async () => (pending.size === 0 ? true : undefined), { timeoutMs: settleTimeoutMs, intervalMs: 100 });
 		},
 		stop: () => {
 			context.off('request', onRequest);
-			context.off('response', onResponse);
+			context.off('requestfinished', onFinished);
 		},
 	};
 };
