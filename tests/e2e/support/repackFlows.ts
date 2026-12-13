@@ -177,6 +177,29 @@ export const profileSnapshot = async (context: BrowserContext, origin: string): 
 	}
 };
 
+// D-SE-2 (docs/test-plans/M2-S12a.md §Disputes): closing the app page does not stop its SQLite worker at once; a write it had
+// started (a log `INSERT`, the hot `log.sqlite.sqlite3-journal`) can still land, and be cleaned up, after `page.close()` resolved.
+// A snapshot taken in that window is not "the profile as the app left it". So the reference snapshot is taken only once the
+// profile is quiet: `runs` consecutive snapshots, at least `intervalMs` apart, are equal. This is a wait for a condition, not a
+// filter: nothing is excluded from the snapshot (no journal, WAL or temp file is dropped), and the comparison stays exact.
+// The after-snapshot uses the same wait, which can only make the check stricter: a late write by the tool lands before it.
+// (Playwright reports no `close` event for the workers of a closed page, so the workers' end cannot be awaited directly.)
+export const settledProfileSnapshot = async (context: BrowserContext, origin: string, opts: { runs?: number; intervalMs?: number; timeoutMs?: number } = {}): Promise<{ snapshot: ProfileSnapshot; probes: number }> => {
+	const runs = opts.runs ?? 3;
+	let last: string | undefined;
+	let equal = 0;
+	let probes = 0;
+	const snapshot = await waitFor(`the profile to stay unchanged over ${runs} consecutive snapshots`, async () => {
+		const s = await profileSnapshot(context, origin);
+		probes++;
+		const key = JSON.stringify(s);
+		equal = key === last ? equal + 1 : 1;
+		last = key;
+		return equal >= runs ? s : undefined;
+	}, { timeoutMs: opts.timeoutMs ?? 60_000, intervalMs: opts.intervalMs ?? 1_000 });
+	return { snapshot, probes };
+};
+
 // ---- The CLI (M2-AC23-X01: the page and the CLI produce the same bytes) ----
 export const cliRepack = (input: string, out: string): { status: number | null; stderr: string } => {
 	const root = findRepoRoot();

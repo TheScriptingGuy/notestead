@@ -15,7 +15,7 @@ import { outsidePrefixViolations, toolPrefix } from '../support/outsidePrefix.ts
 import { JoplinWebApp, appStartTimeoutMs } from '../support/pages/joplinWebApp.ts';
 import { RepackTool } from '../support/pages/RepackTool.ts';
 import { buildCanaryJpl } from '../support/pluginCanary.ts';
-import { clearSiteDataResponses, downloadRepacked, observedFromAccessLog, observedFromNetwork, profileSnapshot, recordRequests } from '../support/repackFlows.ts';
+import { clearSiteDataResponses, downloadRepacked, observedFromAccessLog, observedFromNetwork, profileSnapshot, recordRequests, settledProfileSnapshot } from '../support/repackFlows.ts';
 import { swRegistrationState } from '../support/swState.ts';
 import { longSpecTimeoutMs } from '../support/timeouts.ts';
 import { freePort } from '../../stack/stack.ts';
@@ -89,8 +89,14 @@ test.describe('M2-S12a the tool in a worker-controlled context', () => {
 			await openUnlockedWebApp(app, web.url, `${web.url}/joplin-server`, e2eeAccount);
 			await waitControlled(ctx.page);
 			const scriptPath = await registeredScriptPath(ctx.page);
+			// D-SE-2: snapshot A is the profile as the app left it, so it is taken once the profile is quiet (the app's SQLite worker
+			// can finish a write after the page closed). The first snapshot right after the close is recorded, not compared.
 			await ctx.page.close();
-			const a = await profileSnapshot(ctx.context, origin);
+			const first = await profileSnapshot(ctx.context, origin);
+			const settledA = await settledProfileSnapshot(ctx.context, origin);
+			const a = settledA.snapshot;
+			const late = [...first.opfs.filter(f => !a.opfs.includes(f)).map(f => `-${f}`), ...a.opfs.filter(f => !first.opfs.includes(f)).map(f => `+${f}`)];
+			test.info().annotations.push({ type: 'snapshot-a', description: `quiet after ${settledA.probes} snapshots; ${a.opfs.length} OPFS files; changed after the close: ${late.length > 0 ? late.join(', ') : 'nothing'}` });
 			expect(a, 'positive control: the snapshot sees what the app wrote').not.toEqual(empty);
 			expect(a.opfs.length, 'positive control: the app wrote OPFS files').toBeGreaterThan(0);
 
@@ -116,7 +122,9 @@ test.describe('M2-S12a the tool in a worker-controlled context', () => {
 			});
 
 			await test.step('the profile is unchanged', async () => {
-				expect(await profileSnapshot(ctx.context, origin)).toEqual(a);
+				// The first snapshot after the tool, and the settled one: both must equal A exactly.
+				expect(await profileSnapshot(ctx.context, origin), 'right after the tool page closed').toEqual(a);
+				expect((await settledProfileSnapshot(ctx.context, origin)).snapshot, 'once quiet').toEqual(a);
 			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
