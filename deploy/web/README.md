@@ -42,9 +42,24 @@ a 502, and an unreachable server is reported as a 502 within about 10 s (it was 
 | `COEP` | `credentialless` | `Cross-Origin-Embedder-Policy`: `credentialless` or `require-corp`. |
 | `TRUSTED_PROXIES` | none | Space-separated addresses or CIDR ranges allowed to name the client IP: cloudflared's fixed address (`/32`) with the tunnel, or your reverse proxy. |
 | `CLIENT_IP_HEADER` | none | The one header those peers set: `CF-Connecting-IP` with the tunnel. From any other peer the TCP address is used. |
+| `PLUGIN_REPACKAGER` | `off` | `on` serves the opt-in plugin repackager at `/tools/plugin-repack/` ([ADR-0011](../../docs/adr/0011-plugins-on-web-compatibility-route.md)). Unset, empty or `off` serves a fixed "turned off" page there. Any other value (compared exactly: `ON` and `on ` too) stops the container with exit 64. |
 
 The server's login limiter keys on the `X-Real-IP` this proxy always overwrites with that client IP. Access logs go to
 stdout with `X-API-AUTH`, `Authorization`, `Cookie`, the Cloudflare Access credentials and `?token=` redacted.
+
+**The plugin repackager** (`PLUGIN_REPACKAGER=on`) rewrites one plugin file in the user's browser so that the web app can load a
+desktop-only plugin. The page sends nothing anywhere (its CSP has `connect-src 'none'`), is served with its own CSP and never
+touches the app's local data. Turning it off takes effect in each browser the next time that browser opens the tool online
+(upstream's service worker may serve a cached copy while the browser is offline). The page's script is generated from
+`packages/plugin-repack` into `deploy/web/tool/app/js/` (`corepack yarn workspace plugin-repack build:tool`); a unit test
+fails when that copy is stale.
+
+*Installing a repacked plugin.* Install the downloaded file with "Install from file", then **reload the app**. This holds for
+every install over a plugin with the same id: the app only picks up the new file after a reload. To undo a repack, install the
+original file, then reload. The tool always makes its output larger than the input (one extra zero block at the end of the
+archive), because upstream reuses its earlier extraction of a plugin when the file's size and modification time are unchanged.
+The residual: an original and another version of the same size installed over each other can still show the old one
+([L2](../../docs/architecture/ARCHITECTURE.md), an upstream behaviour).
 
 For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works inside the image.
 

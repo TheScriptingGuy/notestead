@@ -7944,6 +7944,14 @@ __metadata:
   languageName: node
   linkType: hard
 
+"plugin-repack@workspace:packages/plugin-repack":
+  version: 0.0.0-use.local
+  resolution: "plugin-repack@workspace:packages/plugin-repack"
+  bin:
+    plugin-repack: bin/plugin-repack.ts
+  languageName: unknown
+  linkType: soft
+
 "pngjs@npm:^6.0.0":
   version: 6.0.0
   resolution: "pngjs@npm:6.0.0"

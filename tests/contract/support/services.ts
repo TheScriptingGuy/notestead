@@ -59,6 +59,8 @@ export interface WebEnv {
 	COEP?: string;
 	TRUSTED_PROXIES?: string;
 	CLIENT_IP_HEADER?: string;
+	// M2-S12a (ADR-0011): on / off / empty / anything else; undefined leaves the variable unset
+	PLUGIN_REPACKAGER?: string;
 }
 
 export interface Web {

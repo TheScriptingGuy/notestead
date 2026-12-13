@@ -138,6 +138,8 @@ export interface ExtraWebStart {
 	mountDist?: string;
 	// the COEP the container starts with; omitted = no COEP variable, so the image's own default (`credentialless`) runs (M2-S7 H-COI-03)
 	coep?: 'credentialless' | 'require-corp';
+	// PLUGIN_REPACKAGER; omitted = no variable, so the image's own default (off) runs (docs/test-plans/M2-S12a.md M2-AC22-01)
+	repackager?: 'on' | 'off';
 }
 
 // A test's own `web` container that was taken down: where it was, so `up` can put a new one on the same port (RU-2).
@@ -150,12 +152,12 @@ export interface ExtraWebs {
 	// Replaces a container by a new one of the same image on the same host port (so the same origin: the same OPFS, service worker
 	// and Cache Storage), serving `mountDist` (docs/test-plans/M2-S5.md D4, I5). The old container's log is kept. Throws
 	// `port <P> was taken during the redeploy` when the port is not free again.
-	redeploy: (web: ExtraWeb, opts: { mountDist?: string }) => Promise<ExtraWeb>;
+	redeploy: (web: ExtraWeb, opts: { mountDist?: string; repackager?: 'on' | 'off' }) => Promise<ExtraWeb>;
 	// The two halves of `redeploy` (docs/test-plans/M2-S5.md RU-2): `down` stops and removes the container (its log and access log are
 	// kept) and remembers its port; `up` starts a new one on that port. An offline phase of a test is the context offline while its
 	// `web` is down.
 	down: (web: ExtraWeb) => DownWeb;
-	up: (down: DownWeb, opts: { mountDist?: string }) => Promise<ExtraWeb>;
+	up: (down: DownWeb, opts: { mountDist?: string; repackager?: 'on' | 'off' }) => Promise<ExtraWeb>;
 	// The container's access log so far, parsed (method, path without query, status, time). Never the query string.
 	accessLog: (web: ExtraWeb) => Promise<AccessEntry[]>;
 }
@@ -647,19 +649,19 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 			stoppedAccess.set(web.container, `${r.stdout}\n${r.stderr}`);
 			removeContainer(stack, web.container);
 		};
-		const up = async (down: DownWeb, opts: { mountDist?: string }): Promise<ExtraWeb> => {
+		const up = async (down: DownWeb, opts: { mountDist?: string; repackager?: 'on' | 'off' }): Promise<ExtraWeb> => {
 			try {
 				await waitFor(`port ${down.port} to be free again`, async () => (await portFree(down.port) ? true : undefined), { timeoutMs: 10_000, intervalMs: 250 });
 			} catch {
 				throw new Error(`port ${down.port} was taken during the redeploy`);
 			}
-			const next = await start({ role: down.role as ExtraWebStart['role'], port: down.port, mountDist: opts.mountDist });
+			const next = await start({ role: down.role as ExtraWebStart['role'], port: down.port, mountDist: opts.mountDist, repackager: opts.repackager });
 			if (next.url !== down.url) throw new Error(`the redeploy changed the origin from ${down.url} to ${next.url}`);
 			return next;
 		};
 		const start = async (opts: ExtraWebStart): Promise<ExtraWeb> => {
 			n++;
-			const web = await upExtraWeb(stack, { label: `${shortId(testInfo)}-${n}`, role: opts.role, port: opts.port, mountDist: opts.mountDist, coep: opts.coep });
+			const web = await upExtraWeb(stack, { label: `${shortId(testInfo)}-${n}`, role: opts.role, port: opts.port, mountDist: opts.mountDist, coep: opts.coep, repackager: opts.repackager });
 			running.set(web.container, web);
 			roles.set(web.container, opts.role);
 			return web;

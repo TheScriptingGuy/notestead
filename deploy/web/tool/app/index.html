@@ -1,0 +1,55 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plugin repackager - Notestead for Joplin (unofficial)</title>
+<meta name="description" content="Notestead for Joplin (unofficial): repack a desktop-only Joplin plugin in your browser so the web app can load it. Not affiliated with or endorsed by JOPLIN SAS.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232e6b4f'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="tool.css">
+<script type="module" src="js/page.js"></script>
+</head>
+<body>
+<main>
+<h1>Plugin repackager</h1>
+<p class="product">Notestead for Joplin (unofficial). Not affiliated with or endorsed by JOPLIN SAS.</p>
+
+<section aria-labelledby="about-heading">
+<h2 id="about-heading">What this does</h2>
+<p>Some Joplin plugins are written for the desktop app only, so the web app shows them as incompatible. This page rewrites one plugin file so that the web app can load it: it adds "mobile" to the plugin's platforms, adds " (web repack)" to its name and records what it did. Every other file in the plugin stays byte for byte as it was.</p>
+<p>Everything happens on this page, on this device. The plugin is never uploaded, and this page cannot send anything anywhere. It does not touch the notes or the settings of the web app.</p>
+<p>The repacked file is for your own use. It stays under the plugin's own licence and should not be shared or republished. Install it with "Install from file" on the app's Plugins screen. After any install over a plugin that is already installed, reload the app, because the app only picks up the new file then. To undo a repack, install the original file, then reload the app.</p>
+<p>Plugins up to 128 MiB are accepted. Large plugins may fail on phones; a desktop browser works best.</p>
+</section>
+
+<section aria-labelledby="choose-heading">
+<h2 id="choose-heading">Choose a plugin</h2>
+<p><label for="plugin-file">Plugin file (.jpl)</label></p>
+<p><input type="file" id="plugin-file" accept=".jpl"></p>
+</section>
+
+<section id="plugin" aria-labelledby="plugin-heading" hidden>
+<h2 id="plugin-heading">Plugin</h2>
+<dl id="plugin-details" hidden></dl>
+<p id="verdict" role="status"></p>
+<div id="warnings" hidden>
+<h3 id="warnings-heading">Warnings</h3>
+<p>These features will fail on the web app, so the plugin may only work in part.</p>
+<ul aria-labelledby="warnings-heading"></ul>
+</div>
+<div id="changes-box" hidden>
+<h3 id="changes-heading">Changes</h3>
+<ul id="changes" aria-labelledby="changes-heading"></ul>
+</div>
+</section>
+
+<section aria-labelledby="risk-heading">
+<h2 id="risk-heading">Risk</h2>
+<p class="risk">A repacked plugin was never tested by its author on this platform. It has the same access to your decrypted notes as any plugin. Bug reports about repacked plugins go to Notestead, not to the plugin author or to Joplin.</p>
+<div id="actions"></div>
+</section>
+</main>
+</body>
+</html>

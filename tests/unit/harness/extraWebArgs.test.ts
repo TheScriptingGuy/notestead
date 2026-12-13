@@ -39,4 +39,12 @@ describe('extraWebRunArgs', () => {
 		expect(argv).toContain('/tmp/dist:/srv/www:ro');
 		expect(envValues(argv)).toContain('COEP=require-corp');
 	});
+
+	// M2-S12a (docs/test-plans/M2-S12a.md M2-AC22-01): the serial spec's own container runs the tool on, then is redeployed off.
+	test('rpk-args-01 repackager on/off adds -e PLUGIN_REPACKAGER=<value>; without it the variable is absent (the image default, off)', () => {
+		expect(envValues(extraWebRunArgs(state, { ...base, repackager: 'on' }))).toContain('PLUGIN_REPACKAGER=on');
+		expect(envValues(extraWebRunArgs(state, { ...base, repackager: 'off' }))).toContain('PLUGIN_REPACKAGER=off');
+		expect(extraWebRunArgs(state, base).some(a => a.startsWith('PLUGIN_REPACKAGER'))).toBe(false);
+		expect(envValues(extraWebRunArgs(state, { ...base, repackager: 'on', coep: 'require-corp' }))).toEqual(expect.arrayContaining(['PLUGIN_REPACKAGER=on', 'COEP=require-corp']));
+	});
 });

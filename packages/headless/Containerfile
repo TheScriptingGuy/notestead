@@ -19,6 +19,7 @@ WORKDIR /app
 # Every workspace manifest, so yarn sees the same project yarn.lock describes; then the whole headless package.
 COPY package.json yarn.lock .yarnrc.yml ./
 COPY packages/web-build/package.json packages/web-build/
+COPY packages/plugin-repack/package.json packages/plugin-repack/
 COPY packages/headless/ packages/headless/
 # 1. A focused production install of the headless workspace from yarn.lock. Install scripts stay off
 #    (.yarnrc.yml enableScripts: false) except for the one allow-list, the root package.json "dependenciesMeta"

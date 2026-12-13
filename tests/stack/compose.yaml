@@ -49,6 +49,9 @@ services:
     environment:
       JOPLIN_SERVER_URL: http://server:22300
       JOPLIN_SERVER_PUBLIC_URL: ${NST_PUBLIC_URL}
+      # M2-S12a (docs/test-plans/M2-S12a.md D8): the shared stack serves the plugin repackager, which four specs use; off-by-default
+      # is proven by the contract layer (tests/contract/m2-s12a/switch.test.ts) and by the M2-AC22-01 spec's own container.
+      PLUGIN_REPACKAGER: "on"
     ports:
       - "127.0.0.1::8080"
     networks:

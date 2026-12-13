@@ -10,6 +10,8 @@
 //    its `stack/` logs (redacted when written) goes;
 // 3. every `planted.json` (the self-tests' planted secrets, review M1-S6-r1 C5) and every raw `.playwright-artifacts-*`
 //    directory (trace chunks a killed worker left) is removed;
+// 3b. every plugin archive (M2-AC28; docs/test-plans/M2-S12a.md ug-jpl-*) is removed, hidden or not: a file that is one by its
+//    content (tests/support/pluginArchiveScan.ts) or by a .jpl name, and a zip (a trace) holding one, whole;
 // 4. every remaining, non-hidden file is redacted with the leftover secrets and the token=/credential-header patterns
 //    (tests/support/redact.ts; zips entry by entry). A file that cannot be redacted is removed.
 // 5. a value-free summary is written (default <first root>/upload-gate.json).
@@ -21,6 +23,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isZip, looksLikeText, redactBuffer } from './redact.ts';
 import type { KnownSecret } from './redact.ts';
 import { findRepoRoot } from './repoRoot.ts';
+import { isPluginArchive } from './pluginArchiveScan.ts';
 import { mergeSecrets, readSecretsFile } from './secrets.ts';
 import { readZip } from './zip.ts';
 
@@ -53,6 +56,8 @@ export interface UploadGateSummary {
 	redacted: string[];
 	filesRemoved: number;
 	registries: number;
+	// the plugin archives removed (relative paths): plugin files and zips holding one (M2-AC28)
+	pluginArchivesRemoved: string[];
 }
 
 const uid = (): number => process.getuid?.() ?? -1;
@@ -155,10 +160,21 @@ export const isPackagedViewerFile = (path: string, data: Buffer): boolean => {
 	}
 };
 
+// A plugin archive by name or content, or a zip with such an entry (a trace's resources keep a downloaded file's bytes).
+const holdsPluginArchive = (name: string, data: Buffer): boolean => {
+	if (/\.jpl$/i.test(name) || isPluginArchive(data)) return true;
+	if (!isZip(data)) return false;
+	try {
+		return readZip(data).some(entry => holdsPluginArchive(entry.name, entry.data));
+	} catch {
+		return false;
+	}
+};
+
 export const runUploadGate = (opts: UploadGateOptions): UploadGateSummary => {
 	const roots = opts.roots.map(r => resolve(r));
 	const present = roots.filter(r => existsSync(r));
-	const summary: UploadGateSummary = { runs: [], plantedRemoved: 0, artifactDirsRemoved: 0, filesRedacted: 0, redacted: [], filesRemoved: 0, registries: 0 };
+	const summary: UploadGateSummary = { runs: [], plantedRemoved: 0, artifactDirsRemoved: 0, filesRedacted: 0, redacted: [], filesRemoved: 0, registries: 0, pluginArchivesRemoved: [] };
 
 	// 1. Leftover registries.
 	const registries = leftoverRegistries(opts.secretsDirs ?? [tmpdir()]);
@@ -195,6 +211,14 @@ export const runUploadGate = (opts: UploadGateOptions): UploadGateSummary => {
 			if (!existsSync(e.path)) continue;
 			if (!e.isDir && e.name === 'planted.json' && remove(e.path)) summary.plantedRemoved++;
 			if (e.isDir && e.name.startsWith('.playwright-artifacts-') && remove(e.path)) summary.artifactDirsRemoved++;
+		}
+	}
+
+	// 3b. Plugin archives: never uploaded, whatever their name (M2-AC28).
+	for (const root of present) {
+		for (const e of entries(root)) {
+			if (e.isDir || !existsSync(e.path)) continue;
+			if (holdsPluginArchive(e.name, readFileSync(e.path)) && remove(e.path)) summary.pluginArchivesRemoved.push(rel(e.path));
 		}
 	}
 

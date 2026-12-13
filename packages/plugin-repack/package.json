@@ -1,0 +1,12 @@
+{
+  "name": "plugin-repack",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Notestead plugin repackager (opt-in): makes a desktop-only Joplin plugin installable in the web app. Library, CLI and the page served at /tools/plugin-repack/",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build:tool": "node bin/build-tool.ts"
+  },
+  "bin": "bin/plugin-repack.ts"
+}

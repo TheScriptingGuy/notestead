@@ -1,0 +1,10 @@
+{
+	"//": "The page script runs in a browser: the DOM library, no Node types. It imports the library (src/), which must therefore not use any Node API.",
+	"extends": "../../../tsconfig.base.json",
+	"compilerOptions": {
+		"lib": ["es2023", "dom"],
+		"types": []
+	},
+	"include": ["*.ts", "../src/**/*.ts"],
+	"exclude": ["../src/**/*.test.ts"]
+}

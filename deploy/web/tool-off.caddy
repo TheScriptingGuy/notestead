@@ -1,0 +1,6 @@
+# PLUGIN_REPACKAGER=off (also unset or empty): every path under the prefix is the one fixed "turned off" page, 200 (ADR-0011).
+@bare path /tools/plugin-repack
+redir @bare /tools/plugin-repack/ 308
+rewrite * /off.html
+root * /srv/tool/off
+file_server

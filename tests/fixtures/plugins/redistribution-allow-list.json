@@ -1,0 +1,13 @@
+{
+	"//": "M2-AC28 (docs/test-plans/M2-S12a.md, ADR-0011 Amendment R2): the plugin archives allowed in the git repository, and only there (never in an image, a release asset or a CI artifact). Class `ours`: a fixture we wrote, with an AGPL notice. Class `user-published`: the user's own published plugin, pinned by sha256, with its licence file, provenance.json and the user's decision; a new entry needs a new user decision. Checked by tests/acceptance/m2-s12a/no-redistribution.test.mts.",
+	"entries": [
+		{
+			"path": "tests/fixtures/plugins/repeating-todos/repeating-todos-2.1.2.jpl",
+			"sha256": "df95494a42e02b95dade2d653fc247380457ff1ff375105c16f66bf5bd7d42eb",
+			"class": "user-published",
+			"licence": "tests/fixtures/plugins/repeating-todos/LICENSE",
+			"provenance": "tests/fixtures/plugins/repeating-todos/provenance.json",
+			"decision": "S12-UD1"
+		}
+	]
+}
