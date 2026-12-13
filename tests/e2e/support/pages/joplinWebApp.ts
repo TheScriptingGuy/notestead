@@ -608,6 +608,28 @@ export class NoteScreen {
 		});
 	}
 
+	// The editor's whole document, read from the editor itself (docs/test-plans/M2-S11.md D4): CodeMirror renders only the lines in
+	// view, so `.cm-line` is not the document for a large body. Upstream's editor frame sets `window.cm` to its CodeMirrorControl
+	// (useWebViewSetup.ts:72), whose public `editor` is the EditorView (CodeMirror5Emulation.ts:111-112). Read-only; only the
+	// first and last line's text leave the frame. A pin bump that renames either fails here loudly, never vacuously.
+	public async editorDoc(): Promise<{ lines: number; length: number; firstLine: string; lastLine: string }> {
+		const frame = await this.editorFrame();
+		const doc = await frame.evaluate(() => {
+			type Doc = { lines: number; length: number; line: (n: number) => { text: string } };
+			const cm = (globalThis as unknown as { cm?: { editor?: { state?: { doc?: Doc } } } }).cm;
+			const d = cm?.editor?.state?.doc;
+			if (!d || typeof d.lines !== 'number' || typeof d.line !== 'function') return undefined;
+			return { lines: d.lines, length: d.length, firstLine: d.line(1).text, lastLine: d.line(d.lines).text };
+		});
+		if (!doc) throw new Error('the editor frame has no window.cm.editor.state.doc: upstream renamed the editor control (docs/test-plans/M2-S11.md D4; re-read useWebViewSetup.ts at the new pin, ADR-0005 bump checklist)');
+		return doc;
+	}
+
+	// The first line the editor renders (what the user sees at the top).
+	public async firstRenderedLine(): Promise<string> {
+		return (await this.editor()).locator('.cm-line').first().evaluate(el => el.textContent ?? '');
+	}
+
 	// Typed with real key events into the editor (Enter for a newline); never a secret (the trace's frames cannot be
 	// redacted, C1-R1). replace: select all and Backspace first, until the editor is empty; otherwise the text goes at the
 	// end. Done when the editor's lines equal the old text plus the typed text.
