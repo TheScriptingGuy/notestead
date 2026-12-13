@@ -8,6 +8,9 @@
 //   rr-03  NEG: readable, clean responses give no report
 //   rr-04  positive: a Clear-Site-Data in the raw response headers is reported, with method and URL
 //   rr-05  the Service-Worker request header is recorded when the raw request headers arrive (the update-check evidence)
+//   rr-06  a `response()` that never answers (seen next on arm64 for the same update check) is bounded too: the response is unread
+//   rr-07  an unread response is re-requested from the server (same method and URL, `Service-Worker: script` for a worker's script);
+//          a clean answer clears it, a Clear-Site-Data in the answer is reported (positive), a failed re-request stays unproven
 import { EventEmitter } from 'node:events';
 import { describe, expect, test } from '@jest/globals';
 import type { BrowserContext } from '@playwright/test';
@@ -15,7 +18,7 @@ import { clearSiteDataResponses, recordRequests } from '../../e2e/support/repack
 
 const never = <T>(): Promise<T> => new Promise<T>(() => undefined);
 
-interface FakeOpts { url: string; requestHeaders?: Record<string, string> | 'never'; responseHeaders?: Record<string, string> | 'never'; fromWorker?: boolean }
+interface FakeOpts { url: string; requestHeaders?: Record<string, string> | 'never'; responseHeaders?: Record<string, string> | 'never'; response?: 'never'; fromWorker?: boolean }
 
 const fakeRequest = (o: FakeOpts): unknown => {
 	const response = {
@@ -29,7 +32,7 @@ const fakeRequest = (o: FakeOpts): unknown => {
 		serviceWorker: () => (o.fromWorker ? {} : null),
 		resourceType: () => (o.fromWorker ? 'script' : 'fetch'),
 		allHeaders: () => (o.requestHeaders === 'never' ? never<Record<string, string>>() : Promise.resolve(o.requestHeaders ?? {})),
-		response: () => Promise.resolve(response),
+		response: () => (o.response === 'never' ? never<typeof response>() : Promise.resolve(response)),
 	};
 };
 
@@ -64,8 +67,10 @@ describe('recordRequests (M2-S12a harness)', () => {
 		const { context, emit } = harness();
 		const log = recordRequests(context, bound);
 		emit({ url: 'http://x/a', responseHeaders: 'never' });
-		const report = await clearSiteDataResponses(log);
-		expect(report).toEqual(['GET http://x/a -> response headers unreadable, Clear-Site-Data not proven absent']);
+		const report = await clearSiteDataResponses(log, async () => {
+			throw new Error('connection refused');
+		});
+		expect(report).toEqual(['GET http://x/a -> response headers unreadable in the browser, and the re-request failed (connection refused): Clear-Site-Data not proven absent']);
 	}, 10_000);
 
 	test('rr-03 NEG readable, clean responses give no report', async () => {
@@ -73,7 +78,9 @@ describe('recordRequests (M2-S12a harness)', () => {
 		const log = recordRequests(context, bound);
 		emit({ url: 'http://x/a' });
 		emit({ url: 'http://x/b', responseHeaders: { 'content-type': 'text/html' } });
-		expect(await clearSiteDataResponses(log)).toEqual([]);
+		expect(await clearSiteDataResponses(log, async () => {
+			throw new Error('no re-request expected');
+		})).toEqual([]);
 		expect(log.entries().map(e => e.unread)).toEqual([undefined, undefined]);
 	}, 10_000);
 
@@ -91,5 +98,31 @@ describe('recordRequests (M2-S12a harness)', () => {
 		emit({ url: 'http://x/serviceWorker.bundle.js', requestHeaders: { 'service-worker': 'script' }, fromWorker: true });
 		await log.settled();
 		expect(log.entries()[0].serviceWorker).toBe('script');
+	}, 10_000);
+
+	test('rr-06 a response() that never answers is bounded: settled() returns and the response is unread', async () => {
+		const { context, emit } = harness();
+		const log = recordRequests(context, bound);
+		emit({ url: 'http://x/serviceWorker.bundle.js', requestHeaders: 'never', response: 'never', fromWorker: true });
+		const started = Date.now();
+		await log.settled();
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(log.entries()[0].unread).toEqual(['request headers', 'response headers']);
+	}, 10_000);
+
+	test('rr-07 an unread response is re-requested: clean clears it, a Clear-Site-Data is reported, the worker script is asked for with Service-Worker: script', async () => {
+		const { context, emit } = harness();
+		const log = recordRequests(context, bound);
+		emit({ url: 'http://x/serviceWorker.bundle.js', requestHeaders: 'never', response: 'never', fromWorker: true });
+		emit({ url: 'http://x/other', responseHeaders: 'never' });
+		const asked: string[] = [];
+		const clean = await clearSiteDataResponses(log, async (method, url, headers) => {
+			asked.push(`${method} ${url} ${JSON.stringify(headers)}`);
+			return { 'content-type': 'text/javascript' };
+		});
+		expect(clean).toEqual([]);
+		expect(asked).toEqual(['GET http://x/serviceWorker.bundle.js {"service-worker":"script"}', 'GET http://x/other {}']);
+		const planted = await clearSiteDataResponses(log, async (_method, url) => (url.endsWith('/other') ? { 'clear-site-data': '"*"' } : {}));
+		expect(planted).toEqual(['GET http://x/other -> response headers unreadable in the browser; the re-request carries Clear-Site-Data: "*"']);
 	}, 10_000);
 });
