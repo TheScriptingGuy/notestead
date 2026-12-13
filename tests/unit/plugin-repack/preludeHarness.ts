@@ -146,6 +146,7 @@ export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'reject
 		state.views.push({ seq, kind, id, handle, ...rest });
 	};
 
+	const perPath = new Map<string, number>();
 	const handle = (seq: number, path: string, args: unknown[]): unknown => {
 		switch (path) {
 		case 'plugins.register': {
@@ -217,8 +218,12 @@ export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'reject
 			addView(seq, 'menu', id, { label, items: sanitize(items), location: location as string });
 			return undefined;
 		}
-		default:
-			return `fake-result:${path}#${seq}`;
+		default: {
+			// a value per path and per call of that path, so a baseline run and a run with a prelude compare equal
+			const n = (perPath.get(path) ?? 0) + 1;
+			perPath.set(path, n);
+			return `fake-result:${path}#${n}`;
+		}
 		}
 	};
 
