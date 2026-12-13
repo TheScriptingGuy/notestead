@@ -1,0 +1,177 @@
+// Flows and probes of the M2-S12a E2E specs (docs/test-plans/M2-S12a.md §M2-AC24…M2-AC27): a request recorder with bodies and the
+// worker-update header (M2-AC26), init scripts that count file reads, blob URLs and CSP violations (M2-AC24-E02/E03, M2-AC25-03),
+// the profile snapshot (M2-AC26-02), the download into a temp dir (never under test-results/), and the CLI for M2-AC23-X01.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrowserContext, Page, Request, Response } from '@playwright/test';
+import { findRepoRoot } from '../../support/repoRoot.ts';
+import type { ObservedRequest } from './outsidePrefix.ts';
+import type { AccessEntry } from './accessLog.ts';
+import type { RepackTool } from './pages/RepackTool.ts';
+
+export const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
+
+// ---- Every request of a context, with whether it had a body and its Service-Worker header ----
+export interface SeenRequest { at: number; method: string; url: string; hasBody: boolean; serviceWorker?: string; status?: number; contentType?: string; clearSiteData?: string }
+export interface RequestLog { entries: () => SeenRequest[]; mark: () => number; since: (mark: number) => SeenRequest[]; settled: () => Promise<void>; stop: () => void }
+
+// The header reads are asynchronous; `settled()` waits for every read started so far, so a check never races them.
+export const recordRequests = (context: BrowserContext): RequestLog => {
+	const seen: SeenRequest[] = [];
+	const byRequest = new Map<Request, SeenRequest>();
+	const pending: Promise<void>[] = [];
+	const onRequest = (r: Request): void => {
+		const entry: SeenRequest = { at: Date.now(), method: r.method(), url: r.url(), hasBody: r.postDataBuffer() !== null };
+		seen.push(entry);
+		byRequest.set(r, entry);
+		// all headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
+		pending.push(r.allHeaders().then(h => {
+			if (h['service-worker'] !== undefined) entry.serviceWorker = h['service-worker'];
+		}, () => undefined));
+	};
+	const onResponse = (response: Response): void => {
+		const entry = byRequest.get(response.request());
+		if (!entry) return;
+		entry.status = response.status();
+		pending.push(response.allHeaders().then(h => {
+			if (h['content-type'] !== undefined) entry.contentType = h['content-type'];
+			if (h['clear-site-data'] !== undefined) entry.clearSiteData = h['clear-site-data'];
+		}, () => undefined));
+	};
+	context.on('request', onRequest);
+	context.on('response', onResponse);
+	return {
+		entries: () => seen.map(e => ({ ...e })),
+		mark: () => seen.length,
+		since: mark => seen.slice(mark).map(e => ({ ...e })),
+		settled: async () => {
+			while (pending.length > 0) await Promise.all(pending.splice(0));
+		},
+		stop: () => {
+			context.off('request', onRequest);
+			context.off('response', onResponse);
+		},
+	};
+};
+
+// M2-AC22 in the browser: no response the context received carried Clear-Site-Data (docs/test-plans/M2-S12a.md §M2-AC22).
+export const clearSiteDataResponses = async (log: RequestLog): Promise<string[]> => {
+	await log.settled();
+	return log.entries().filter(e => e.clearSiteData !== undefined).map(e => `${e.method} ${e.url} -> Clear-Site-Data: ${e.clearSiteData}`);
+};
+
+export const observedFromNetwork = (entries: SeenRequest[]): ObservedRequest[] =>
+	entries.map(e => ({ method: e.method, url: e.url, hasBody: e.hasBody, updateCheck: e.serviceWorker === 'script' }));
+
+// The access log has no body length; a body-carrying method is caught by the method rule, and the network log checks bodies.
+export const observedFromAccessLog = (entries: AccessEntry[]): ObservedRequest[] =>
+	entries.map(e => ({ method: e.method, url: e.path, hasBody: false, updateCheck: e.updateCheck === true }));
+
+// ---- Init scripts (installed on the context before the tool loads; CDP-injected, so the page's CSP does not apply) ----
+export interface PageCounters { reads: number; readKinds: string[]; blobUrls: number; violations: string[]; xss: unknown; evaluated: unknown }
+
+// Counts every way a page can read a File: Blob.prototype.{arrayBuffer,text,stream,slice}, FileReader.prototype.readAs*, and
+// `new Response(<Blob>)`; counts URL.createObjectURL; records securitypolicyviolation events and the fixtures' globals.
+export const installCounters = async (context: BrowserContext, opts: { rejectDigest?: boolean } = {}): Promise<void> => {
+	await context.addInitScript((reject: boolean) => {
+		const g = globalThis as unknown as Record<string, unknown> & { __nst: { reads: number; readKinds: string[]; blobUrls: number; violations: string[] } };
+		g.__nst = { reads: 0, readKinds: [], blobUrls: 0, violations: [] };
+		const count = (kind: string): void => {
+			g.__nst.reads++;
+			g.__nst.readKinds.push(kind);
+		};
+		const wrap = (proto: Record<string, unknown>, name: string, kind: string): void => {
+			const original = proto[name] as ((...a: unknown[]) => unknown) | undefined;
+			if (typeof original !== 'function') return;
+			proto[name] = function wrapped(this: unknown, ...args: unknown[]): unknown {
+				count(kind);
+				return original.apply(this, args);
+			};
+		};
+		const win = g as unknown as { Blob: { prototype: Record<string, unknown> }; FileReader: { prototype: Record<string, unknown> }; Response: unknown; URL: { createObjectURL: (o: unknown) => string }; addEventListener: (t: string, f: (e: { violatedDirective: string; blockedURI: string }) => void) => void; crypto: { subtle: unknown } };
+		for (const name of ['arrayBuffer', 'text', 'stream', 'slice']) wrap(win.Blob.prototype, name, `Blob.${name}`);
+		for (const name of ['readAsArrayBuffer', 'readAsText', 'readAsDataURL', 'readAsBinaryString']) wrap(win.FileReader.prototype, name, `FileReader.${name}`);
+		const OriginalResponse = win.Response as new (body?: unknown, init?: unknown) => unknown;
+		const CountingResponse = function CountingResponse(body?: unknown, init?: unknown): unknown {
+			if (body instanceof (win.Blob as unknown as new () => unknown)) count('new Response(Blob)');
+			return new OriginalResponse(body, init);
+		} as unknown as { prototype: unknown };
+		CountingResponse.prototype = (OriginalResponse as unknown as { prototype: unknown }).prototype;
+		g.Response = CountingResponse;
+		const createObjectURL = win.URL.createObjectURL.bind(win.URL);
+		win.URL.createObjectURL = (o: unknown): string => {
+			g.__nst.blobUrls++;
+			return createObjectURL(o);
+		};
+		win.addEventListener('securitypolicyviolation', e => {
+			g.__nst.violations.push(`${e.violatedDirective} ${e.blockedURI}`);
+		});
+		if (reject) {
+			const subtle = Object.getPrototypeOf(win.crypto.subtle) as Record<string, unknown>;
+			subtle.digest = (): Promise<never> => Promise.reject(new RangeError('test: simulated out of memory'));
+		}
+	}, opts.rejectDigest === true);
+};
+
+export const pageCounters = async (page: Page): Promise<PageCounters> => page.evaluate(() => {
+	const g = globalThis as unknown as { __nst?: { reads: number; readKinds: string[]; blobUrls: number; violations: string[] }; __nstXss?: unknown; __nstEvaluated?: unknown };
+	if (!g.__nst) throw new Error('the counters init script did not run in this page');
+	return { ...g.__nst, readKinds: [...g.__nst.readKinds], violations: [...g.__nst.violations], xss: g.__nstXss, evaluated: g.__nstEvaluated };
+});
+
+// Elements that could start a download: a download attribute, or a blob: href.
+export const downloadElements = async (page: Page): Promise<number> => page.locator('[download], a[href^="blob:"]').count();
+
+// ---- The download, into the test's temp dir ----
+export const downloadRepacked = async (tool: RepackTool, id: string, dir: string): Promise<{ path: string; url: string; suggested: string; bytes: Buffer }> => {
+	await tool.acknowledgement(id).check();
+	const pending = tool.page.waitForEvent('download', { timeout: 60_000 });
+	await tool.downloadButton().click();
+	const download = await pending;
+	const suggested = download.suggestedFilename();
+	if (!/^[A-Za-z0-9._-]+$/.test(suggested)) throw new Error(`unsafe download name ${JSON.stringify(suggested)}`);
+	const path = join(dir, suggested);
+	await download.saveAs(path);
+	return { path, url: download.url(), suggested, bytes: readFileSync(path) };
+};
+
+// ---- The profile snapshot (M2-AC26-02): OPFS paths and sizes, IndexedDB names, localStorage keys; never content ----
+export interface ProfileSnapshot { opfs: string[]; indexedDb: string[]; localStorage: string[] }
+
+// Read from a same-origin page that runs no app code (/manifest.json), as tests/e2e/support/localProfile.ts does; the caller has
+// closed the app page so its OPFS handles are released.
+export const profileSnapshot = async (context: BrowserContext, origin: string): Promise<ProfileSnapshot> => {
+	const probe = await context.newPage();
+	try {
+		await probe.goto(new URL('/manifest.json', origin).href);
+		return await probe.evaluate(async () => {
+			interface Handle { kind: string; entries?: () => AsyncIterable<[string, Handle]>; getFile?: () => Promise<{ size: number }> }
+			const g = globalThis as unknown as { navigator: { storage: { getDirectory: () => Promise<Handle> } }; indexedDB: { databases: () => Promise<{ name?: string }[]> }; localStorage: { length: number; key: (i: number) => string | null } };
+			const opfs: string[] = [];
+			const walk = async (dir: Handle, path: string): Promise<void> => {
+				for await (const [name, handle] of dir.entries?.() ?? []) {
+					if (handle.kind === 'directory') await walk(handle, `${path}/${name}`);
+					else opfs.push(`${path}/${name} ${(await handle.getFile?.())?.size ?? -1}`);
+				}
+			};
+			await walk(await g.navigator.storage.getDirectory(), '');
+			const indexedDb = (await g.indexedDB.databases()).map(d => d.name ?? '').sort();
+			const keys: string[] = [];
+			for (let i = 0; i < g.localStorage.length; i++) keys.push(g.localStorage.key(i) ?? '');
+			return { opfs: opfs.sort(), indexedDb, localStorage: keys.sort() };
+		});
+	} finally {
+		await probe.close();
+	}
+};
+
+// ---- The CLI (M2-AC23-X01: the page and the CLI produce the same bytes) ----
+export const cliRepack = (input: string, out: string): { status: number | null; stderr: string } => {
+	const root = findRepoRoot();
+	const cli = join(root, 'packages', 'plugin-repack', 'bin', 'plugin-repack.ts');
+	if (!existsSync(cli)) throw new Error('the CLI packages/plugin-repack/bin/plugin-repack.ts does not exist (docs/test-plans/M2-S12a.md D5)');
+	const r = spawnSync(process.execPath, [cli, input, '--out', out], { cwd: root, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
+	return { status: r.status, stderr: r.stderr };
+};
