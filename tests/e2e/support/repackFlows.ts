@@ -124,6 +124,8 @@ export const clearSiteDataResponses = async (log: RequestLog, reprobe: Reprobe =
 	for (const e of log.entries()) {
 		if (e.clearSiteData !== undefined) report.push(`${e.method} ${e.url} -> Clear-Site-Data: ${e.clearSiteData}`);
 		if (!e.unread?.includes('response headers')) continue;
+		// evidence in the run's output: which responses were checked through the server instead of the browser
+		process.stdout.write(`[recordRequests] response headers unread in the browser, re-requested: ${e.method} ${e.url}\n`);
 		try {
 			const h = await reprobe(e.method, e.url, e.workerScript ? { 'service-worker': 'script' } : {});
 			if (h['clear-site-data'] !== undefined) report.push(`${e.method} ${e.url} -> response headers unreadable in the browser; the re-request carries Clear-Site-Data: ${h['clear-site-data']}`);
