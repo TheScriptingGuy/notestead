@@ -16,7 +16,7 @@ export const sha256 = (b: Buffer): string => createHash('sha256').update(b).dige
 
 // ---- Every request of a context, with whether it had a body and its Service-Worker header ----
 // `unread` names the raw header sets that could not be read (see below); absent when both were read.
-export interface SeenRequest { at: number; method: string; url: string; hasBody: boolean; serviceWorker?: string; status?: number; contentType?: string; clearSiteData?: string; unread?: ('request headers' | 'response headers')[] }
+export interface SeenRequest { at: number; method: string; url: string; hasBody: boolean; serviceWorker?: string; status?: number; contentType?: string; clearSiteData?: string; unread?: ('request headers' | 'response headers')[]; workerScript?: boolean }
 export interface RequestLog { entries: () => SeenRequest[]; mark: () => number; since: (mark: number) => SeenRequest[]; settled: () => Promise<void>; stop: () => void }
 
 // Headers are read only once a request has finished (`requestfinished`): reading a request's headers while it is in flight, or
@@ -26,7 +26,7 @@ export interface RequestLog { entries: () => SeenRequest[]; mark: () => number; 
 // waits for as long as the worker lives (round-2 flake, docs/test-plans/M2-S12a.md; harness test rr-01). So the request's and the
 // response's raw headers are read independently, each bounded by `rawHeaderTimeoutMs`; a set that did not arrive is named in
 // `unread`. Nothing is guessed in its place: Playwright's provisional `headers()` omit Clear-Site-Data (checked in Chromium), so an
-// unread response is reported by `clearSiteDataResponses` as unproven (rr-02), and an unread request has no `serviceWorker` (the
+// unread response is re-requested by `clearSiteDataResponses`, or reported as unproven (rr-02, rr-07), and an unread request has no `serviceWorker` (the
 // outside-prefix rule then treats it as no update check, the strict reading). `settled()` keeps its own limit as a backstop and names
 // every read still open.
 const settleTimeoutMs = 30_000;
@@ -55,6 +55,7 @@ export const recordRequests = (context: BrowserContext, opts: { rawHeaderTimeout
 		const entry = byRequest.get(r);
 		if (!entry) return;
 		const what = `${entry.method} ${entry.url} (${r.serviceWorker() ? 'service worker' : 'page'}, ${r.resourceType()})`;
+		if (r.serviceWorker() && r.resourceType() === 'script') entry.workerScript = true;
 		// all request headers, the browser's own included (best effort: Playwright's reporting of worker-script fetches is not a contract, I6)
 		track(what, 'request headers', (async () => {
 			try {
@@ -65,7 +66,13 @@ export const recordRequests = (context: BrowserContext, opts: { rawHeaderTimeout
 			}
 		})());
 		track(what, 'response headers', (async () => {
-			const response = await r.response();
+			let response: Awaited<ReturnType<Request['response']>>;
+			try {
+				response = await withTimeout(`the response of ${what}`, r.response(), rawHeaderTimeoutMs);
+			} catch {
+				unread(entry, 'response headers');
+				return;
+			}
 			if (!response) return;
 			entry.status = response.status();
 			try {
@@ -97,14 +104,34 @@ export const recordRequests = (context: BrowserContext, opts: { rawHeaderTimeout
 	};
 };
 
-// M2-AC22 in the browser: no response the context received carried Clear-Site-Data (docs/test-plans/M2-S12a.md §M2-AC22). A response
-// whose raw headers could not be read is reported too: its absence of Clear-Site-Data is not proven (rr-02).
-export const clearSiteDataResponses = async (log: RequestLog): Promise<string[]> => {
+// M2-AC22 in the browser: no response the context received carried Clear-Site-Data (docs/test-plans/M2-S12a.md §M2-AC22).
+// A response the browser side could not read (rr-02, rr-06: seen for the service worker's own update check of its script) is
+// re-requested from the server, the same method and URL, with `Service-Worker: script` for a worker's script, as the browser's
+// update check sends it. The answer is checked instead; a Clear-Site-Data in it is reported, and a failed re-request leaves the
+// response unproven, which is reported too (never passed). The test origins serve static files (Caddy), so the same request gets the
+// same headers.
+export type Reprobe = (method: string, url: string, headers: Record<string, string>) => Promise<Record<string, string>>;
+
+const fetchHeaders: Reprobe = async (method, url, headers) => {
+	const r = await fetch(url, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+	await r.body?.cancel();
+	return Object.fromEntries([...r.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]));
+};
+
+export const clearSiteDataResponses = async (log: RequestLog, reprobe: Reprobe = fetchHeaders): Promise<string[]> => {
 	await log.settled();
-	return log.entries().flatMap(e => [
-		...(e.clearSiteData !== undefined ? [`${e.method} ${e.url} -> Clear-Site-Data: ${e.clearSiteData}`] : []),
-		...(e.unread?.includes('response headers') ? [`${e.method} ${e.url} -> response headers unreadable, Clear-Site-Data not proven absent`] : []),
-	]);
+	const report: string[] = [];
+	for (const e of log.entries()) {
+		if (e.clearSiteData !== undefined) report.push(`${e.method} ${e.url} -> Clear-Site-Data: ${e.clearSiteData}`);
+		if (!e.unread?.includes('response headers')) continue;
+		try {
+			const h = await reprobe(e.method, e.url, e.workerScript ? { 'service-worker': 'script' } : {});
+			if (h['clear-site-data'] !== undefined) report.push(`${e.method} ${e.url} -> response headers unreadable in the browser; the re-request carries Clear-Site-Data: ${h['clear-site-data']}`);
+		} catch (error) {
+			report.push(`${e.method} ${e.url} -> response headers unreadable in the browser, and the re-request failed (${(error as Error).message}): Clear-Site-Data not proven absent`);
+		}
+	}
+	return report;
 };
 
 export const observedFromNetwork = (entries: SeenRequest[]): ObservedRequest[] =>

@@ -122,7 +122,7 @@ describe('recordRequests (M2-S12a harness)', () => {
 		});
 		expect(clean).toEqual([]);
 		expect(asked).toEqual(['GET http://x/serviceWorker.bundle.js {"service-worker":"script"}', 'GET http://x/other {}']);
-		const planted = await clearSiteDataResponses(log, async (_method, url) => (url.endsWith('/other') ? { 'clear-site-data': '"*"' } : {}));
+		const planted = await clearSiteDataResponses(log, async (_method, url): Promise<Record<string, string>> => (url.endsWith('/other') ? { 'clear-site-data': '"*"' } : {}));
 		expect(planted).toEqual(['GET http://x/other -> response headers unreadable in the browser; the re-request carries Clear-Site-Data: "*"']);
 	}, 10_000);
 });
