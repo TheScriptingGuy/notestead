@@ -1,32 +1,35 @@
-# Orchestrator handover (2026-12-07)
+# Orchestrator handover (2026-12-13)
 
-Read `CLAUDE.md` and `docs/backlog/STATUS.md` first. The standing instructions, models, trailers, approvals, gh CLI and RU-16 rules are unchanged from the previous handover (see git history of this file, `8a50b07`).
+Read this first, then `docs/backlog/STATUS.md` (last bullets). Standing instructions, models, trailers and approvals: `CLAUDE.md`, the earlier versions of this file (`8a50b07`), and memory. Agent IDs from the previous session don't carry over: start fresh agents and point them at the commits below.
 
-## Done this session (all on `main`, pushed)
-- FLAKE-1 merged (`127ceb3`), R3 docs (L20 x64, L25, U25). M2-S8 merged (`294d868`), architect follow-ups (`2eee52a`). M2-S10 merged (`40e01f2`, r2 APPROVE).
-- **User decisions:** O10 ACCEPTED 2026-12-07 (L25, its tie, U25 draft for the user to file).
+## Rules added in the previous session (user, 2026-12-12; in CLAUDE.md)
+- Light docs-only agents may run alongside the one heavy job, each in its own worktree under `~/joplin-web-app-work/worktrees/<story-id>` (`bf54c39`).
+- Standing approval to push `feat/*`, `fix/*`, `docs/*` story branches so the CI runners carry heavy runs (`cfd594f`). CI results: `set -a; . ./.env; set +a; ~/joplin-web-app-work/tools/gh/bin/gh run list -R TheScriptingGuy/notestead -b <branch>`.
 
-## Where the work is
-- **Branch `feat/M2-S9-single-tab` (checked out, not merged).**
-  - The planner's ruling is in `1454663`: E02 redesigned (D4′, block the note PUT), S5 replaced by S5′, F1 healthcheck filter confirmed.
-  - **Next for M2-S9:** QA executor (Sonnet) runs WO-5a to 5d, then WO-6, then stops.
-  - The **architect must amend L3 and M2-AC19** (two clicks; an edit typed in the last second before closing is lost; H01 lost 5 of 5). It may also draft the next U number for flushing pending edits on unload. **This blocks the merge.**
-  - After that comes the lead review.
-- **`main` e2e is RED** (run 47813167089): arm64 M2-AC9-02 failed both attempts with the FLAKE-2 signature.
-  - **FLAKE-2 runs next.** Branch it from main, as `feat/FLAKE-2-plugin-save-race`, and **cherry-pick `4742182`** first: the completed work order lives in `docs/test-plans/M2-S4.md`.
-  - The work order covers Playwright clock control, FLAKE2-N01, the PublishDialog literals and the C02 exact request match.
-  - The flow is QA executor, then planner check, then lead, then merge.
-- **FLAKE-1 reopens (F-f):** the late self-reload came 1.3 s after the fix stopped watching (arm64 M2-AC16-03, run 47813167089). The reopen work also covers `.catch(() => undefined)` at `upgrade.spec.ts:148`. See `docs/test-plans/FLAKE-1.md` (`4742182`).
-- **Architect, after L25 occurrence 2** (x64 `first-visit-claim`, run 47813167089):
-  - rewrite L25's "Why" as proven;
-  - mark O10 decided in §14.2 and drop "proposed".
-  - Also C3: L18's "will say so when it is written" is stale.
-- **Counts:** L20 x64 Chromium 3; L25 2; FLAKE-2 3; SEARCH-1 3; x64 Firefox 1 of 3.
+## `main` (worktree `~/joplin-web-app-work/orch-main-wt`)
+- `origin/main` = `c22ee93` (SEARCH-1 merged). Local `main` holds **4 unpushed commits**: `bf54c39`, `cfd594f` (CLAUDE.md rules), `5b5301d` (STATUS) and this handover. They go out with the next lead-approved merge.
 
-## Open questions for the user
-- SEARCH-1: give it its own investigation story? Synced notes may be missing from web search on E2EE accounts. Asked several times, no answer yet.
-- FLAKE-2 was announced as next to restore `main` green; the user did not object.
-- Reminders: file U25 (with U21) and U22–U24 when ready; revoke the PAT shared in chat; CLAUDE.md still says "no gh CLI".
+## M2-S11: empty and large note bodies, branch `feat/M2-S11-note-bodies` (main checkout `/home/wessell/Joplin-Web-App`)
+- State: **arm64 PASS, CI green**: `ci` 48978902541 and `e2e` 48978902550 (x64 + arm64) on head `947b789`, both success. Branch pushed.
+- Finding F1 (upstream: the Data API decodes request chunks separately, so long non-ASCII bodies are corrupted). User decided **O12 (a)**: ASCII-only JSON bodies in our clients (ADR-0013 Accepted), no patch; user files **U28**. M2-AC21 reworded; new M2-AC40 (raw canary + escaped half); M4-AC19 and M3-AC17 added.
+- **Next:**
+  1. QA records the x64 rows from e2e 48978902550 in `docs/test-plans/M2-S11.md` and signs off.
+  2. Lead review `docs/reviews/M2-S11-r1.md`.
+  3. Merge `--no-ff` in `orch-main-wt`, update STATUS, push `main`.
+- No SE work in this story.
 
-## Story order after this
-M2-S9, FLAKE-2 and the FLAKE-1 reopen first (they can be interleaved, one heavy job at a time). Then S11, S12 (1a, then 1b), S13, then M3 to M6.
+## M2-S12a: plugin repackager, manifest step, branch `feat/M2-S12a-plugin-repack-manifest` (worktree `~/joplin-web-app-work/worktrees/M2-S12a`)
+- Plan `67498c2` + `a3ea9f0` + `344d48a`; architect rulings R1–R8 (`2c3123e`, `66888e4`, `09df7aa`, `d22dda9`, `53869f9`). User: S12-UD1 yes (repeating-todos `.jpl` stays as a named fixture exception, git repo only), S12-UD2 yes (offline cached tool is a documented limitation, no test).
+- The heavy step (failing tests, WO-0..9) was **cut off by the usage limit** part-way. Committed so far: `8e2807e`..`f696982` (harness, unit/integration/acceptance tests for AC23/24/28, contract tests for AC22/26/28).
+- **Uncommitted in the worktree:** `tests/e2e/m2-s12a/`, `tests/e2e/support/pages/RepackTool.ts`, `tests/e2e/support/repackFlows.ts` (the E2E specs, unfinished). Not pushed.
+- **Next:** a new QA agent in that worktree reviews and finishes the uncommitted E2E specs, commits them failing-first, records the RED evidence in the test plan, and writes the SE brief (library API, CLI exit codes, DOM contract, off page, `web.appVersion` in `upstream/joplin-version.json`, ADR-0005 checklist line) and the ci-cd brief CC-JPL (`!**/*.jpl` in every artifact upload). Then the SE implements and ci-cd does CC-JPL.
+- Merge note: after S11 merges, the §10 upstream ledger will conflict (U28 from S11, U29 from S12a); keep both, U28 first.
+
+## For the user (not blocking)
+- File upstream: **U28** (Data API UTF-8 chunk bug; read the forum thread "DATA API and encoding problem" first), **U27** (search trigger, L26), **U23** (its suggested fix should say `serviceWorker.bundle.js` first; architect to correct), optionally **U29** (web plugin gate uses 3.7.0).
+
+## Small follow-ups
+- Architect: the U23 draft at `ARCHITECTURE.md:447` says `serviceWorker.js`, and `docs/backlog/M1.md:120` has the same slip (wording only; the test matches by pattern). Also annotate M2.md:129 (old O11 line).
+- L26 tie: consider an L25-style HARD STOP at the first milestone review (user decision). arm64 L26 rate 1/6.
+- QA: `search-timeline-tally.ts` checks the verdict only. ci-cd: L26 job-summary line; no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS`.
+- Next stories after S11/S12a: S12b (menus), S13.
