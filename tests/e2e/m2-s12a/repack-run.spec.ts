@@ -179,16 +179,46 @@ test.describe('M2-S12a a repacked plugin runs on web', () => {
 				await decorated();
 			});
 
-			await test.step('8. reversible: install the original over it; after a reload it is "Incompatible", the labels are gone, OPFS holds the original', async () => {
+			await test.step('8. reversible: install the original over it; once OPFS holds the original, reload; only then: it is "Incompatible", the labels are gone, OPFS holds the original', async () => {
 				let plugins = await (await app.openConfiguration()).openSection('Plugins');
 				// The same id replaces the installed plugin (the count stays 1): done when the card shows "Incompatible".
 				if (!(await plugins.installFromFileButton().isVisible())) await plugins.advancedSettings().click();
 				const chooser = page.waitForEvent('filechooser', { timeout: 30_000 });
 				await plugins.installFromFileButton().click();
 				await (await chooser).setFiles(canary.path);
-				await expect(plugins.card(canary.name).first().getByText('Incompatible', { exact: true })).toBeVisible({ timeout: 120_000 });
-				await expect(plugins.installedHeading(1)).toBeVisible();
-				({ page, app, note } = await openApp(webApp));
+				// ADR-0011 R9: upstream never replaces a loaded plugin in memory, so nothing about the plugin is asserted before the
+				// reload. The install is done when OPFS holds the original's bytes under the id (a data condition, read from a page
+				// that runs no app code; a file the app still has open is retried), then the app is reloaded.
+				const probe = await webApp.context.newPage();
+				try {
+					await probe.goto(new URL('/manifest.json', webApp.baseURL).href);
+					await expect.poll(async () => probe.evaluate(async wanted => {
+						interface Handle { kind: string; entries?: () => AsyncIterable<[string, Handle]>; getFile?: () => Promise<{ arrayBuffer: () => Promise<ArrayBuffer> }> }
+						const g = globalThis as unknown as { navigator: { storage: { getDirectory: () => Promise<Handle> } }; crypto: { subtle: { digest: (a: string, d: ArrayBuffer) => Promise<ArrayBuffer> } } };
+						const sums: string[] = [];
+						const walk = async (dir: Handle): Promise<void> => {
+							for await (const [name, handle] of dir.entries?.() ?? []) {
+								if (handle.kind === 'directory') await walk(handle);
+								else if (name === wanted) {
+									try {
+										const digest = new Uint8Array(await g.crypto.subtle.digest('SHA-256', await (await handle.getFile?.())!.arrayBuffer()));
+										sums.push(Array.from(digest, b => b.toString(16).padStart(2, '0')).join(''));
+									} catch (error) {
+										sums.push(`unreadable: ${(error as { name?: string }).name ?? 'error'}`);
+									}
+								}
+							}
+						};
+						await walk(await g.navigator.storage.getDirectory());
+						return sums;
+					}, `${canary.id}.jpl`), { message: 'OPFS holds the original under the id (the install finished)', timeout: 120_000, intervals: [1_000] }).toEqual([canary.sha256]);
+				} finally {
+					await probe.close();
+				}
+				await page.reload();
+				app = new JoplinWebApp(page);
+				note = new NoteScreen(page);
+				await app.sidebarButton().waitFor({ timeout: appStartTimeoutMs });
 				plugins = await (await app.openConfiguration()).openSection('Plugins');
 				await expectCard(plugins, canary.name, true);
 				await app.backToList();
