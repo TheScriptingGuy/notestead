@@ -1,3 +1,15 @@
+const menuApis = [
+    { api: 'views.menus', pattern: /\bviews\s*\.\s*menus\s*\.\s*create\s*\(/ },
+    { api: 'views.menuItems', pattern: /\bviews\s*\.\s*menuItems\s*\.\s*create\s*\(/ },
+];
+// Only the root index.js: the prelude is put there, and a webview or content script runs elsewhere.
+export const scanMenus = (entries) => {
+    const index = entries.find(e => !e.isDirectory && e.name === 'index.js');
+    if (!index)
+        return [];
+    const text = new TextDecoder('utf-8').decode(index.data);
+    return menuApis.filter(m => m.pattern.test(text)).map(m => ({ api: m.api, entry: index.name }));
+};
 // A module a plugin loads with require(...) or joplin.require(...), in any quoting.
 const requireOf = (names) => new RegExp(String.raw `\brequire\s*\(\s*(['"\`])(?:${names})\1\s*\)`);
 const blockedModules = [

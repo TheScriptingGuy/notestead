@@ -210,15 +210,27 @@ export const headerWithSize = (header, size) => {
         out[148 + i] = sumText.charCodeAt(i);
     return out;
 };
-// `input` with the entry [headerStart, end) replaced by `header`, `data` and zero padding to a whole block, and one extra zero
+// `input` with each entry [headerStart, end) replaced by its `header`, `data` and zero padding to a whole block, and one extra zero
 // block at the very end (ADR-0011 R9): the output is always larger than the input. Upstream reuses an earlier extraction of
 // the same plugin id when the file's size and mtime are unchanged, so a same-size repack would never replace the original.
-export const replaceEntry = (input, entry, header, data) => {
-    const padded = Math.ceil(data.length / blockSize) * blockSize;
-    const out = new Uint8Array(entry.headerStart + blockSize + padded + (input.length - entry.end) + blockSize);
-    out.set(input.subarray(0, entry.headerStart), 0);
-    out.set(header, entry.headerStart);
-    out.set(data, entry.headerStart + blockSize);
-    out.set(input.subarray(entry.end), entry.headerStart + blockSize + padded);
+export const replaceEntries = (input, replacements) => {
+    const sorted = [...replacements].sort((a, b) => a.entry.headerStart - b.entry.headerStart);
+    const padded = (r) => Math.ceil(r.data.length / blockSize) * blockSize;
+    let total = input.length + blockSize;
+    for (const r of sorted)
+        total += blockSize + padded(r) - (r.entry.end - r.entry.headerStart);
+    const out = new Uint8Array(total);
+    let from = 0;
+    let to = 0;
+    for (const r of sorted) {
+        out.set(input.subarray(from, r.entry.headerStart), to);
+        to += r.entry.headerStart - from;
+        out.set(r.header, to);
+        out.set(r.data, to + blockSize);
+        to += blockSize + padded(r);
+        from = r.entry.end;
+    }
+    out.set(input.subarray(from), to);
     return out;
 };
+export const replaceEntry = (input, entry, header, data) => replaceEntries(input, [{ entry, header, data }]);
