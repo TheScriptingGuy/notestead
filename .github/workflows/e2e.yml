@@ -324,6 +324,8 @@ jobs:
         env:
           NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
           NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
+          # M2-AC32-NET04 (ADR-0011 R14): the plugin-drift test runs in the nightly schedule only, never on a bump PR, push or dispatch.
+          NOTESTEAD_PLUGIN_DRIFT: ${{ github.event_name == 'schedule' && '1' || '0' }}
           # ADR-0007 A6 (M2-S7 D6'): the gated run is Chromium only; Firefox is the non-gating step below.
           NOTESTEAD_FIREFOX: '0'
           NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'
