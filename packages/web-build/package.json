@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node bin/web-build.ts build",
     "overlay": "node bin/web-build.ts overlay",
+    "dev-reoverlay": "node bin/web-build.ts dev-reoverlay",
     "package": "node bin/web-build.ts package",
     "verify": "node bin/web-build.ts verify",
     "notices": "node bin/web-build.ts notices",

@@ -5,6 +5,8 @@
 //   directory with a safe relative path, and every regular file is listed in `files`.
 // - Extraction writes the members we parsed ourselves (no tar binary, so no link or path semantics of its own) into a
 //   staging dir next to --out, with modes 0644/0755.
+// - Before anything is extracted, too: the tarball's source.html links the manifest's notestead.commit only and states a
+//   development build iff notestead.dirty (M2-AC33).
 // - After extracting: exactly the listed files exist, with their sha256 and size, and `verify` passes. Only then is the
 //   staging dir renamed to --out. On any failure the staging dir is removed, so --out stays absent or empty.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, chmodSync, writeFileSync } from 'node:fs';
@@ -12,6 +14,8 @@ import { basename, dirname, join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { artifactName } from './packageBundle.ts';
 import type { Pin } from './pin.ts';
+import { checkSourceOffer } from './sourceOfferCheck.ts';
+import type { ExpectedSource } from './sourceOfferCheck.ts';
 import { memberPathProblem, normalizeMemberPath, readTar } from './tar.ts';
 import type { TarMember } from './tar.ts';
 import { hashFiles, requireDirectory, sha256 } from './tree.ts';
@@ -74,6 +78,7 @@ const checkSums = (artifactDir: string, names: string[]): void => {
 
 interface Manifest {
 	upstream: Record<'repo' | 'tag' | 'commit', unknown>;
+	notestead: ExpectedSource;
 	files: BundleFile[];
 }
 
@@ -88,6 +93,10 @@ const readManifest = (path: string, pin: Pin, pinLabel: string): Manifest => {
 	}
 	if (!isRecord(raw) || !isRecord(raw.upstream) || !Array.isArray(raw.files)) throw new Error(`${path} must be an object with "upstream" and "files"`);
 	const upstream = raw.upstream;
+	const notestead = raw.notestead;
+	if (!isRecord(notestead) || typeof notestead.commit !== 'string' || !/^[0-9a-f]{40}$/.test(notestead.commit) || typeof notestead.dirty !== 'boolean') {
+		throw new Error(`${path} must have "notestead": {"commit": <40 lower-case hex digits>, "dirty": <boolean>}`);
+	}
 
 	const mismatches: string[] = [];
 	for (const field of ['repo', 'tag', 'commit'] as const) {
@@ -123,7 +132,7 @@ const readManifest = (path: string, pin: Pin, pinLabel: string): Manifest => {
 		}
 	}
 	if (problems.length > 0) throw new Error(`${path} has an invalid "files" list:${problemList(problems)}`);
-	return { upstream, files };
+	return { upstream, notestead: { commit: notestead.commit, dirty: notestead.dirty }, files };
 };
 
 // The tar can't be larger than the listed files plus generous per-entry header room, so a decompression bomb stops
@@ -241,6 +250,10 @@ export const importBundle = (options: ImportOptions): ImportResult => {
 		throw new Error(`${tarball} is not a valid tar archive: ${(error as Error).message}`);
 	}
 	const plan = planExtraction(tarball, members, manifest.files);
+	// source.html must agree with the manifest's commit before anything is installed (M2-AC33).
+	const sourceMember = plan.find(entry => entry.path === 'source.html' && entry.member.type === 'file');
+	const sourceHtml = sourceMember ? archive.subarray(sourceMember.member.offset, sourceMember.member.offset + sourceMember.member.size).toString('utf8') : null;
+	checkSourceOffer(sourceHtml, pin, manifest.notestead, `${tarball} (against ${manifestName})`);
 
 	mkdirSync(dirname(out), { recursive: true });
 	const staging = join(dirname(out), `.${basename(out)}.import-${process.pid}`);
