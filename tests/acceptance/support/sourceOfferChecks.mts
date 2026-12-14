@@ -162,51 +162,105 @@ const walk = (dir: string): string[] => {
 };
 
 const mention = /dev-?reoverlay|reoverlay/i;
-const call = /\b\w*[Rr]eoverlay\w*\s*\(/;
+const callAny = /\b\w*[Rr]eoverlay\w*\s*\(/;
+const importsModule = /\bfrom\s+['"][^'"]*reoverlay[^'"]*['"]|\bimport\s*\(\s*['"][^'"]*reoverlay/i;
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const findLines = (file: string, root: string, pattern: RegExp, why: string): ScanFinding[] =>
 	readFileSync(file, 'utf8').split('\n').flatMap((text, i) => (pattern.test(text) ? [{ file: relative(root, file), line: i + 1, why }] : []));
 
-// The body of `const <name> = …` up to the first line that is exactly `};` (top-level arrow functions in webBuild.ts).
+// The body of `const <name> = …`: its line if that line ends with `;`, else up to the first line that is exactly `};` (top-level
+// arrow functions in webBuild.ts).
 const functionBody = (text: string, name: string): string | null => {
 	const start = text.search(new RegExp(`\\bconst ${name}\\b`));
 	if (start < 0) return null;
+	const lineEnd = text.indexOf('\n', start);
+	const first = lineEnd < 0 ? text.slice(start) : text.slice(start, lineEnd);
+	if (/;\s*$/.test(first)) return first;
 	const end = text.indexOf('\n};', start);
 	return end < 0 ? text.slice(start) : text.slice(start, end);
 };
 
+// The function the CLI dispatches `dev-reoverlay` to in webBuild.ts (`command === 'dev-reoverlay') <fn>(…)`), or null.
+export const dispatchedReoverlay = (webBuildTs: string): string | null =>
+	/command\s*===\s*['"]dev-reoverlay['"]\s*\)\s*(?:await\s+)?(\w+)\s*\(/.exec(webBuildTs)?.[1] ?? null;
+
+// Names exported by a module (`export const|let|function|async function|class <name>`).
+export const exportedNames = (text: string): string[] =>
+	[...text.matchAll(/^export\s+(?:const|let|function|async\s+function|class)\s+(\w+)/gm)].map(m => m[1]);
+
+// The names that reach dev-reoverlay's code, independent of how the engineer names them: everything a *reoverlay* module exports,
+// the function the CLI dispatches `dev-reoverlay` to, and (to a fixed point) every top-level `const` of webBuild.ts whose body calls
+// one of those, except the dispatcher itself (the function holding the `'dev-reoverlay'` case).
+export const reoverlayNames = (moduleTexts: string[], webBuildTs: string): Set<string> => {
+	const names = new Set(moduleTexts.flatMap(exportedNames));
+	const dispatched = dispatchedReoverlay(webBuildTs);
+	if (dispatched !== null) names.add(dispatched);
+	const consts = [...webBuildTs.matchAll(/^(?:export\s+)?const\s+(\w+)\s*=/gm)].map(m => m[1]);
+	for (let grew = true; grew;) {
+		grew = false;
+		for (const fn of consts) {
+			if (names.has(fn)) continue;
+			const body = functionBody(webBuildTs, fn) ?? '';
+			if (/['"]dev-reoverlay['"]/.test(body)) continue;
+			const calls = [...names].some(n => new RegExp(`\\b${escapeRe(n)}\\s*\\(`).test(body.slice(body.indexOf('=') + 1)));
+			if (calls) {
+				names.add(fn);
+				grew = true;
+			}
+		}
+	}
+	return names;
+};
+
+const callsOneOf = (names: Set<string>): RegExp | null =>
+	names.size === 0 ? null : new RegExp(`\\b(?:${[...names].map(escapeRe).join('|')})\\s*\\(`);
+
 // Every place under `root` where a release path could invoke dev-reoverlay:
 //   - any mention in .github/**, packaging/** or deploy/** (workflows, release tooling, images);
 //   - any package.json script other than web-build's own `dev-reoverlay` that mentions it;
-//   - in packages/web-build (sources, not *.test.ts): a call of a *Reoverlay* function outside its own module (a file whose name
-//     contains "reoverlay") and webBuild.ts, and in webBuild.ts any mention inside `runBuild` or `runPackage`.
+//   - in packages/web-build (sources, not *.test.ts), outside its own module (a file whose name contains "reoverlay") and webBuild.ts:
+//     an import of that module, or a call of a *Reoverlay* function or of any name that reaches its code (see `reoverlayNames`);
+//   - in webBuild.ts, inside `runBuild` or `runPackage`: any mention of dev-reoverlay or a call of a name that reaches its code.
+// Fail-closed: a missing `runBuild`/`runPackage`, or a `dev-reoverlay` script whose dispatch target can't be found, is a finding.
 export const releasePathFindings = (root: string): ScanFinding[] => {
 	const findings: ScanFinding[] = [];
 	for (const dir of ['.github', 'packaging', 'deploy']) {
 		for (const file of walk(join(root, dir))) findings.push(...findLines(file, root, mention, 'a release-path file mentions dev-reoverlay'));
 	}
+	let hasOwnScript = false;
 	for (const manifest of [join(root, 'package.json'), ...walk(join(root, 'packages')).filter(f => basename(f) === 'package.json')]) {
 		const scripts = readJson<{ scripts?: Record<string, string> }>(manifest).scripts ?? {};
 		for (const [name, value] of Object.entries(scripts)) {
 			const own = name === 'dev-reoverlay' && relative(root, manifest) === join('packages', 'web-build', 'package.json');
+			if (own) hasOwnScript = true;
 			if (!own && mention.test(value)) findings.push({ file: relative(root, manifest), line: 0, why: `script "${name}" invokes dev-reoverlay` });
 		}
 	}
 	const webBuild = join(root, 'packages', 'web-build');
-	for (const file of [...walk(join(webBuild, 'src')), ...walk(join(webBuild, 'bin'))]) {
-		if (!file.endsWith('.ts') || file.endsWith('.test.ts')) continue;
-		const name = basename(file);
-		if (/reoverlay/i.test(name)) continue;
-		if (name === 'webBuild.ts') {
-			const text = readFileSync(file, 'utf8');
+	const sources = [...walk(join(webBuild, 'src')), ...walk(join(webBuild, 'bin'))].filter(f => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+	const modules = sources.filter(f => /reoverlay/i.test(basename(f)));
+	const webBuildFile = sources.find(f => basename(f) === 'webBuild.ts');
+	const webBuildTs = webBuildFile === undefined ? '' : readFileSync(webBuildFile, 'utf8');
+	if (hasOwnScript && webBuildFile !== undefined && dispatchedReoverlay(webBuildTs) === null) {
+		findings.push({ file: relative(root, webBuildFile), line: 0, why: 'cannot find the function webBuild.ts dispatches `dev-reoverlay` to (the static check of M2-AC34 relies on it)' });
+	}
+	const names = reoverlayNames(modules.map(f => readFileSync(f, 'utf8')), webBuildTs);
+	const callsReoverlay = callsOneOf(names);
+	for (const file of sources) {
+		if (modules.includes(file)) continue;
+		if (file === webBuildFile) {
 			for (const fn of ['runBuild', 'runPackage']) {
-				const body = functionBody(text, fn);
+				const body = functionBody(webBuildTs, fn);
 				if (body === null) findings.push({ file: relative(root, file), line: 0, why: `cannot find \`const ${fn}\` to check it (the static check of M2-AC34 relies on it)` });
 				else if (mention.test(body)) findings.push({ file: relative(root, file), line: 0, why: `${fn} mentions dev-reoverlay` });
+				else if (callsReoverlay?.test(body)) findings.push({ file: relative(root, file), line: 0, why: `${fn} calls ${callsReoverlay.exec(body)?.[0].replace(/\s*\($/, '')}, which reaches dev-reoverlay's code` });
 			}
 			continue;
 		}
-		findings.push(...findLines(file, root, call, 'a build/package code path calls a *Reoverlay* function'));
+		findings.push(...findLines(file, root, importsModule, 'a build/package code path imports the dev-reoverlay module'));
+		findings.push(...findLines(file, root, callAny, 'a build/package code path calls a *Reoverlay* function'));
+		if (callsReoverlay !== null) findings.push(...findLines(file, root, callsReoverlay, 'a build/package code path calls a function that reaches dev-reoverlay\'s code'));
 	}
 	return findings;
 };

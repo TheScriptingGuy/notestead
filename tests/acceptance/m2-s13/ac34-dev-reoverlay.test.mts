@@ -9,14 +9,14 @@
 // sets; the literal `corepack yarn workspace web-build dev-reoverlay` runs in this checkout (S13-D05, S13-D04).
 // Test plan: docs/test-plans/M2-S13.md.
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { assertExitNonZero, assertExitZero, describeRun, gitStatus, makeTempDir, readPin, removeDir, repoRoot } from '../support/repo.mts';
 import type { Pin, RunResult } from '../support/repo.mts';
 import {
-	commitCssChange, contract, createSandbox, describeFindings, ourCommitLinks, releasePathFindings, sandboxFileAt, sandboxHead,
-	sandboxStatus, sandboxWebBuild, statesDevBuild, story, writePlanted,
+	commitCssChange, contract, createSandbox, describeFindings, dispatchedReoverlay, exportedNames, ourCommitLinks, releasePathFindings,
+	sandboxFileAt, sandboxHead, sandboxStatus, sandboxWebBuild, statesDevBuild, story, writePlanted,
 } from '../support/sourceOfferChecks.mts';
 import type { Sandbox } from '../support/sourceOfferChecks.mts';
 import { artifactName, attempt, headCommit, materialize, readTree, requireWorkspaceScript, settled } from '../support/webBundle.mts';
@@ -192,7 +192,8 @@ describe('M2-AC34 dev-reoverlay: a dev-only re-overlay that never yields a relea
 		const webBuildTs = [
 			'const runPackage = async (dist: string): Promise<void> => {', '\tawait packageBundle(dist);', '};',
 			'const runBuild = async (dist: string): Promise<void> => {', '\trunOverlay(dist);', '\tawait runPackage(dist);', '};',
-			'const runDevReoverlay = (dist: string): void => devReoverlay(dist);', '',
+			'const runDevReoverlay = (dist: string): void => devReoverlay(dist);',
+			'export const runWebBuild = (command: string, dist: string): void => {', '\tif (command === \'dev-reoverlay\') runDevReoverlay(dist);', '};', '',
 		].join('\n');
 		writePlanted(clean, {
 			'package.json': '{"scripts":{"lint":"eslint ."}}\n',
@@ -218,5 +219,59 @@ describe('M2-AC34 dev-reoverlay: a dev-only re-overlay that never yields a relea
 			assert.ok(files.has(file), `the scan must report ${file}:\n${describeFindings(findings)}`);
 		}
 		assert.ok(findings.some(f => /runBuild/.test(f.why)), `the webBuild.ts finding names runBuild:\n${describeFindings(findings)}`);
+	});
+	// S13-D06 must not depend on how the engineer names things (VERIFY 2026-12-14: the scan as committed at RED keyed on "reoverlay" in
+	// function names, so `runDevOverlay` injected into runBuild went unreported). Mutants of a copy of the real packages/web-build.
+	it('S13-D08 (NEG of D06, name-independent) mutants of the real web-build that call dev-reoverlay\'s code from build/package are reported', () => {
+		const copyTree = (label: string): string => {
+			const root = tempDir(label);
+			cpSync(join(repoRoot, 'package.json'), join(root, 'package.json'));
+			const from = join(repoRoot, 'packages', 'web-build');
+			cpSync(from, join(root, 'packages', 'web-build'), { recursive: true, filter: src => !relative(from, src).split('/').includes('node_modules') });
+			return root;
+		};
+		const webBuildPath = (root: string): string => join(root, 'packages', 'web-build', 'src', 'webBuild.ts');
+		const control = copyTree('d08-control');
+		assert.deepEqual(releasePathFindings(control), [], `control: the unmodified copy must pass:\n${describeFindings(releasePathFindings(control))}`);
+		const webBuildTs = readFileSync(webBuildPath(control), 'utf8');
+		const wrapper = dispatchedReoverlay(webBuildTs);
+		assert.ok(wrapper !== null, 'webBuild.ts dispatches `dev-reoverlay` to a function');
+		const srcDir = join(control, 'packages', 'web-build', 'src');
+		const moduleFile = readdirSync(srcDir).find(n => /reoverlay/i.test(n) && n.endsWith('.ts') && !n.endsWith('.test.ts'));
+		assert.ok(moduleFile !== undefined, 'packages/web-build/src has a dev-reoverlay module (a file whose name contains "reoverlay")');
+		const exported = exportedNames(readFileSync(join(srcDir, moduleFile), 'utf8'));
+		assert.ok(exported.length > 0, `${moduleFile} exports something`);
+
+		// Calls `wrapper` on the first line of `const <fn>`'s body.
+		const injectInto = (fn: string): string => {
+			const root = copyTree(`d08-${fn}`);
+			const m = new RegExp(`\\bconst ${fn}\\b[^\\n]*\\{\\n`).exec(webBuildTs);
+			assert.ok(m, `fixture: \`const ${fn}\` opens a block on its first line`);
+			writeFileSync(webBuildPath(root), `${webBuildTs.slice(0, m.index + m[0].length)}\t${wrapper}(dist, pin, deps);\n${webBuildTs.slice(m.index + m[0].length)}`);
+			return root;
+		};
+		for (const fn of ['runBuild', 'runPackage']) {
+			const findings = releasePathFindings(injectInto(fn));
+			assert.ok(findings.some(f => f.file === join('packages', 'web-build', 'src', 'webBuild.ts') && f.why.includes(fn)),
+				`${wrapper}() injected into ${fn} must be reported, naming ${fn}:\n${describeFindings(findings)}`);
+		}
+
+		// packageBundle.ts imports the module and calls each export.
+		const viaModule = copyTree('d08-package-bundle');
+		const bundlePath = join(viaModule, 'packages', 'web-build', 'src', 'packageBundle.ts');
+		const bundleTs = readFileSync(bundlePath, 'utf8');
+		writeFileSync(bundlePath, `import { ${exported.join(', ')} } from './${basename(moduleFile)}';\n${bundleTs}\n${exported.map(n => `void ${n}('dist');`).join('\n')}\n`);
+		const viaFindings = releasePathFindings(viaModule).filter(f => f.file === join('packages', 'web-build', 'src', 'packageBundle.ts'));
+		assert.ok(viaFindings.some(f => /imports/.test(f.why)), `the import of ${moduleFile} from packageBundle.ts must be reported:\n${describeFindings(viaFindings)}`);
+		assert.ok(viaFindings.filter(f => /calls/.test(f.why)).length >= exported.length,
+			`each call of ${exported.join(', ')} from packageBundle.ts must be reported:\n${describeFindings(viaFindings)}`);
+
+		// Fail-closed: with the `dev-reoverlay` dispatch gone the scan can't follow the wrapper, and says so.
+		const noDispatch = copyTree('d08-no-dispatch');
+		const dispatchLine = /^.*['"]dev-reoverlay['"]\s*\).*$/m;
+		assert.ok(dispatchLine.test(webBuildTs), 'fixture: webBuild.ts has the dev-reoverlay dispatch line');
+		writeFileSync(webBuildPath(noDispatch), webBuildTs.replace(dispatchLine, ''));
+		const closed = releasePathFindings(noDispatch);
+		assert.ok(closed.some(f => /dispatches `dev-reoverlay`/.test(f.why)), `a missing dispatch must be reported:\n${describeFindings(closed)}`);
 	});
 });
