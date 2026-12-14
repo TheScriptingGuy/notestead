@@ -113,8 +113,15 @@ export const readTar = (input) => {
         if (input.length - offset < blockSize) {
             throw new ArchiveError('not-a-tar', 'The archive is not a valid tar file (it ends inside a header block).');
         }
-        if (isZeroBlock(input, offset))
+        if (isZeroBlock(input, offset)) {
+            // Other readers (node-tar, upstream's extractor) keep reading after a lone zero block, so anything but zeros after it is
+            // data this scan would not have seen.
+            for (let i = offset + blockSize; i < input.length; i++) {
+                if (input[i] !== 0)
+                    throw new ArchiveError('ambiguous-archive', `The archive has data after the end of the archive (a non-zero byte at offset ${i}); the plugin would be ambiguous.`);
+            }
             break;
+        }
         if (!checksumMatches(input, offset)) {
             throw new ArchiveError('not-a-tar', offset === 0 ? 'This file is not a tar archive (the first header has a bad checksum).' : 'The archive is not a valid tar file (a header has a bad checksum).');
         }
@@ -134,7 +141,14 @@ export const readTar = (input) => {
             pendingLongName = decoder().decode(cString(data, 0, data.length));
             continue;
         }
-        if (typeflag === 'K' || typeflag === 'g')
+        if (typeflag === 'g') {
+            // A global size or path changes how other readers read the entries after it; other keys (comment, mtime) are harmless.
+            const global = parsePax(data);
+            if (global.has('size') || global.has('path'))
+                throw new ArchiveError('not-a-tar', 'The archive has a pax global record with a size or path, which changes how every later entry is read, so the file is refused.');
+            continue;
+        }
+        if (typeflag === 'K')
             continue;
         if (typeflag === 'x') {
             pendingPax = parsePax(data);
