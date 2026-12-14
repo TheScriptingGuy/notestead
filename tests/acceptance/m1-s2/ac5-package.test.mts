@@ -1,14 +1,14 @@
 // M1-AC5 (packaging step, fast): `corepack yarn workspace web-build package <dist> --out <dir> [--pin <file>]` turns a
 // dist/ into web-bundle-<web.tag>.tar.zst + SHA256SUMS + bundle-manifest.json, the outputs M1-AC5 requires of
 // `build`. `package` is the test seam described in docs/test-plans/M1-S2.md (build = recipe → overlay → verify →
-// package). The full `build` runs in tests/acceptance/m1-s2/optin/ac5-build.optin.mts (CI x64; Pi on request).
+// package; since M2-S13 the dist is F1 overlaid, see docs/test-plans/M2-S13.md I1). The full `build` runs in tests/acceptance/m1-s2/optin/ac5-build.optin.mts (CI x64; Pi on request).
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { assertExitNonZero, assertExitZero, assertOutputIncludes, makeTempDir, readPin, removeDir } from '../support/repo.mts';
 import type { Pin, RunResult } from '../support/repo.mts';
-import { artifactName, assertArtifact, attempt, materialize, settled, syntheticBundle, webBuild } from '../support/webBundle.mts';
+import { artifactName, assertArtifact, attempt, materialize, readTree, settled, syntheticBundle, webBuild } from '../support/webBundle.mts';
 import type { Attempt, Tree } from '../support/webBundle.mts';
 
 describe('M1-AC5 package: tar.zst + SHA256SUMS + bundle-manifest.json (fixture F1)', () => {
@@ -19,12 +19,17 @@ describe('M1-AC5 package: tar.zst + SHA256SUMS + bundle-manifest.json (fixture F
 	let setup: Attempt<RunResult> | null = null;
 
 	before(() => {
-		input = syntheticBundle();
-		dist = materialize('m1s2-ac5-dist', input);
+		dist = materialize('m1s2-ac5-dist', syntheticBundle());
 		const work = makeTempDir('m1s2-ac5-out');
 		temps.push(dist, work);
 		out = join(work, 'out');
-		setup = attempt(() => webBuild('T80-package-F1', 'package', [dist, '--out', out]));
+		// F1 overlaid first: since M2-AC33 `package` checks the dist's source.html against HEAD (docs/test-plans/M2-S13.md I1), so the
+		// package step gets a dist as `build` hands it over.
+		setup = attempt(() => {
+			assertExitZero(webBuild('T80-overlay-F1', 'overlay', [dist]));
+			input = readTree(dist);
+			return webBuild('T80-package-F1', 'package', [dist, '--out', out]);
+		});
 	});
 
 	after(() => temps.forEach(removeDir));
@@ -37,6 +42,7 @@ describe('M1-AC5 package: tar.zst + SHA256SUMS + bundle-manifest.json (fixture F
 	});
 
 	it('T81 the artifact name and upstream fields come from the pin (--pin with another tag)', () => {
+		assertExitZero(settled(setup));
 		const pin: Pin = { ...readPin() };
 		pin.web = { ...pin.web, tag: `${pin.web.tag}-m1s2fixture` };
 		const work = makeTempDir('m1s2-ac5-pin');

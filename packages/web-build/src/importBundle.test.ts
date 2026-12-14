@@ -7,12 +7,20 @@ import { zstdCompressSync } from 'node:zlib';
 import { importBundle, manifestName, sumsName } from './importBundle.ts';
 import type { ImportOptions } from './importBundle.ts';
 import { artifactName, packageBundle } from './packageBundle.ts';
+import { renderSourceOffer } from './sourceOffer.ts';
 import { distFixture, pinFor, removeTempDirs, tempDir } from './testing/fixtures.ts';
 import { hashFiles, sha256 } from './tree.ts';
 import type { BundleFile } from './tree.ts';
 
 const pin = pinFor('https://example.org/upstream.git', 'a'.repeat(40), 'v1.2.3');
 const ours = { commit: 'b'.repeat(40), dirty: false };
+
+// The fixture dist plus the source.html `overlay` would write for `ours`.
+const sourcedDist = (dirty = false): string => {
+	const dist = distFixture();
+	writeFileSync(join(dist, 'source.html'), renderSourceOffer({ pin, ourRepo: 'https://example.org/ours', ourCommit: ours.commit, ourDirty: dirty, licenseFiles: [] }));
+	return dist;
+};
 
 const options = (artifactDir: string, out: string, verify: (dist: string) => void = () => {}): ImportOptions => ({ artifactDir, out, pin, pinLabel: 'pin.json', verify });
 
@@ -40,7 +48,7 @@ describe('importBundle', () => {
 	afterAll(removeTempDirs);
 
 	test('installs a packaged bundle into an existing empty --out with modes 0644/0755 and leaves no staging dir', async () => {
-		const dist = distFixture();
+		const dist = sourcedDist();
 		const artifact = tempDir('packaged');
 		await packageBundle(dist, artifact, pin, ours);
 		const out = outPath();
@@ -81,13 +89,34 @@ describe('importBundle', () => {
 
 	test('a failing verify leaves --out absent and removes the staging dir', async () => {
 		const artifact = tempDir('packaged');
-		await packageBundle(distFixture(), artifact, pin, ours);
+		await packageBundle(sourcedDist(), artifact, pin, ours);
 		const out = outPath();
 		expect(() => importBundle(options(artifact, out, d => {
 			expect(readdirSync(d)).toContain('index.html');
 			throw new Error(`${d} failed verification`);
 		}))).toThrow(/failed verification/);
 		expect(leftovers(out)).toEqual([]);
+	});
+
+	test('refuses a source.html that links another commit, before installing anything', async () => {
+		const dist = sourcedDist();
+		writeFileSync(join(dist, 'source.html'), readFileSync(join(dist, 'source.html'), 'utf8').replaceAll(ours.commit, 'c'.repeat(40)));
+		const artifact = tempDir('packaged');
+		await packageBundle(dist, artifact, pin, ours);
+		const out = outPath();
+		expect(() => importBundle(options(artifact, out, () => { throw new Error('verify must not run'); }))).toThrow(/source\.html[\s\S]*c{40}[\s\S]*b{40}/);
+		expect(leftovers(out)).toEqual([]);
+	});
+
+	test('refuses a manifest without a valid notestead commit and dirty flag', async () => {
+		const artifact = tempDir('packaged');
+		await packageBundle(sourcedDist(), artifact, pin, ours);
+		const manifestPath = join(artifact, manifestName);
+		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+		manifest.notestead.commit = 'abc123';
+		writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+		writeFileSync(join(artifact, sumsName), [artifactName(pin), manifestName].sort().map(name => `${sha256(readFileSync(join(artifact, name)))}  ${name}\n`).join(''));
+		expect(() => importBundle(options(artifact, outPath()))).toThrow(/"notestead"/);
 	});
 
 	test('a decompression bomb stops at the bound the manifest allows', () => {

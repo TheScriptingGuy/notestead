@@ -5,7 +5,7 @@
 // writes test-results/l20-scan.json. The runner is `--runner <name>` or the env var NOTESTEAD_RUNNER, else a
 // `test-results-e2e-<runner>` folder name, else `local`; the run id is GITHUB_RUN_ID, else `local`.
 // Files under test-results/e2e-firefox/ (the non-gating Firefox characterisation, M2-S7 D12) are left out and named in the output. Paths with a `sens` segment (QA's sensitivity runs, which inject faults on purpose, e.g. test-results/verify/m2-s3/sens/…) are
-// not scanned: an injected fault is not an occurrence (review M2-S3-r1 F2). A file that is not valid JSON is named on stderr and skipped. It never fails the job: it exits 0 unless an input directory cannot be read.
+// not scanned: an injected fault is not an occurrence (review M2-S3-r1 F2). Nor are paths with a `stale-stack` segment: an earlier local run's stack logs, moved aside by globalSetup (Q-H1). A file that is not valid JSON is named on stderr and skipped. It never fails the job: it exits 0 unless an input directory cannot be read.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scanL20 } from '../../support/l20Scan.ts';
@@ -15,7 +15,7 @@ const found = function* (dir: string): Generator<string> {
 	for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
 		const path = join(dir, entry.name);
 		if (entry.isDirectory()) yield* found(path);
-		else if (/web-sqlite.*\.json$/.test(entry.name) && !/(^|[/\\])sens\d*([/\\]|$)/.test(path)) yield path;
+		else if (/web-sqlite.*\.json$/.test(entry.name) && !/(^|[/\\])(sens\d*|stale-stack)([/\\]|$)/.test(path)) yield path;
 	}
 };
 

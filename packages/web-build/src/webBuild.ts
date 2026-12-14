@@ -2,6 +2,7 @@
 //   overlay <dist> [--pin <file>]
 //   verify [--upstream <git-dir>] [--pin <file>] <dist>
 //   package <dist> --out <dir> [--pin <file>]
+//   dev-reoverlay <dist> [--pin <file>]   (development only; docs/test-plans/M2-S13.md)
 //   build --out <dir> [--work <dir>] [--pin <file>]
 //   notices <upstream-tree> --bundle <dist> --out <file> [--exceptions <file>]   (docs/test-plans/M1-S9.md)
 //   import <artifact-dir> --out <dist> [--pin <file>] [--upstream <git-dir>]      (docs/test-plans/M1-S4.md)
@@ -11,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildUpstreamBundle, childEnv } from './build.ts';
+import { devOverlay } from './devReoverlay.ts';
 import { importBundle } from './importBundle.ts';
 import type { CommandRunner } from './build.ts';
 import type { Output } from './checkPin.ts';
@@ -24,6 +26,7 @@ import type { Pin } from './pin.ts';
 import { ourRepoUrl, ourSource } from './provenance.ts';
 import { pinRelativePath } from './repoRoot.ts';
 import { renderSourceOffer } from './sourceOffer.ts';
+import { checkSourceOffer, devMarkerFile, devMarkerProblem } from './sourceOfferCheck.ts';
 import { loadStandardTexts } from './spdxTexts.ts';
 import { listFiles, requireDirectory } from './tree.ts';
 import { defaultCacheDir, ensureUpstreamTree } from './upstreamCopy.ts';
@@ -42,6 +45,7 @@ const usages: Record<string, string> = {
 	overlay: 'overlay <dist> [--pin <file>]',
 	verify: 'verify [--upstream <git-dir>] [--pin <file>] <dist>',
 	package: 'package <dist> --out <dir> [--pin <file>]',
+	'dev-reoverlay': 'dev-reoverlay <dist> [--pin <file>]   (development only: package refuses its result)',
 	build: 'build --out <dir> [--work <dir>] [--pin <file>]',
 	notices: 'notices <upstream-tree> --bundle <dist> --out <file> [--exceptions <file>]',
 	import: 'import <artifact-dir> --out <dist> [--pin <file>] [--upstream <git-dir>]',
@@ -126,9 +130,19 @@ const runNotices = (tree: string, bundle: string, out: string, exceptionsPath: s
 	deps.out.info(`notices: OK. ${result.entries} entries written to ${out}.`);
 };
 
+// Development only (M2-AC34): refreshes the CSS and source.html of an overlaid dist and marks it so `package` refuses it.
+const runDevOverlay = (dist: string, pin: Pin, deps: WebBuildDeps): void => {
+	const context = overlaySetup(deps.repoRoot, pin, deps.env ?? process.env);
+	for (const change of devOverlay(dist, context)) deps.out.info(`dev-reoverlay: ${change}`);
+	deps.out.info(`dev-reoverlay: OK. ${dist} is a development dist now; \`package\` will refuse it (run \`build\` for a release).`);
+};
+
 const runPackage = async (dist: string, outDir: string, pin: Pin, deps: WebBuildDeps): Promise<void> => {
 	requireDirectory(dist, 'dist');
 	const ours = ourSource(deps.repoRoot);
+	const markerProblem = devMarkerProblem(dist, existsSync(join(dist, devMarkerFile)));
+	if (markerProblem !== null) throw new Error(markerProblem);
+	checkSourceOffer(existsSync(join(dist, 'source.html')) ? readFileSync(join(dist, 'source.html'), 'utf8') : null, pin, ours, dist);
 	const result = await packageBundle(dist, outDir, pin, ours);
 	deps.out.info(`package: OK. ${result.tarball} (${result.files} files, ${result.bytes} bytes before compression), SHA256SUMS and bundle-manifest.json in ${outDir}.`);
 	if (ours.dirty) deps.out.info(`package: note: the working tree of ${deps.repoRoot} has uncommitted changes (bundle-manifest.json notestead.dirty = true).`);
@@ -185,7 +199,7 @@ export const runWebBuild = async (argv: string[], deps: WebBuildDeps): Promise<n
 			allowPositionals: true,
 		});
 		const allowed: Record<string, string[]> = {
-			overlay: ['pin'], verify: ['pin', 'upstream'], package: ['pin', 'out'], build: ['pin', 'out', 'work'], notices: ['bundle', 'out', 'exceptions'], import: ['pin', 'out', 'upstream'],
+			overlay: ['pin'], 'dev-reoverlay': ['pin'], verify: ['pin', 'upstream'], package: ['pin', 'out'], build: ['pin', 'out', 'work'], notices: ['bundle', 'out', 'exceptions'], import: ['pin', 'out', 'upstream'],
 		};
 		for (const key of Object.keys(values)) {
 			if (!allowed[command].includes(key)) throw new UsageError(`option --${key} is not valid for ${command}`);
@@ -200,6 +214,7 @@ export const runWebBuild = async (argv: string[], deps: WebBuildDeps): Promise<n
 		const dist = positionals.length === 1 ? resolve(positionals[0]) : '';
 		if (command === 'notices') runNotices(dist, resolve(values.bundle ?? ''), resolve(values.out ?? ''), values.exceptions === undefined ? undefined : resolve(values.exceptions), deps);
 		else if (command === 'overlay') runOverlay(dist, pin, deps);
+		else if (command === 'dev-reoverlay') runDevOverlay(dist, pin, deps);
 		else if (command === 'verify') runVerify(dist, pin, values.upstream === undefined ? null : resolve(values.upstream), deps);
 		else if (command === 'package') await runPackage(dist, resolve(values.out ?? ''), pin, deps);
 		else if (command === 'import') runImport(dist, resolve(values.out ?? ''), pin, pinPath, values.upstream === undefined ? null : resolve(values.upstream), deps);
