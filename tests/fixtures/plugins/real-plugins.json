@@ -1,5 +1,5 @@
 {
-	"_comment": "M2-AC32 real-plugin pins (ADR-0011 R14; docs/test-plans/M2-S12b.md §M2-AC32, WO-N0). Metadata only, never plugin bytes. Each file is downloaded at test time from https://raw.githubusercontent.com/joplin/plugins/<commit>/plugins/<id>/plugin.jpl into a temp dir and checked against sha256 before anything runs. publishHash is the _publish_hash of manifests.json at that commit; M2-AC32-NET04 compares version and publishHash with master nightly. role: run (a menu command is run, command), refused (the repackager refuses it, module and entry), pending (no command selected yet, question).",
+	"_comment": "M2-AC32 real-plugin pins (ADR-0011 R14, R15; docs/test-plans/M2-S12b.md §M2-AC32, WO-N0). Metadata only, never plugin bytes. Each file is downloaded at test time from https://raw.githubusercontent.com/joplin/plugins/<commit>/plugins/<id>/plugin.jpl into a temp dir and checked against sha256 before anything runs. publishHash is the _publish_hash of manifests.json at that commit; M2-AC32-NET04 compares version and publishHash with master nightly. role: run (a menu command is run, command; its label is matched exactly), refused (the repackager refuses it, module and entry). R15 (Q-A6) replaced Tagging with LLM Text Cleaner.",
 	"repository": "joplin/plugins",
 	"plugins": [
 		{
@@ -12,13 +12,13 @@
 			"command": { "name": "formatTable", "label": "Format Table" }
 		},
 		{
-			"id": "io.github.jackgruber.copytags",
-			"version": "1.0.3",
-			"sha256": "bc1730eb3aafc5b03cf875935619df8fd3ac0d5cdeca1500006cb0ded4dad501",
-			"publishHash": "sha256:bc1730eb3aafc5b03cf875935619df8fd3ac0d5cdeca1500006cb0ded4dad501",
+			"id": "io.github.nand0san.llm-text-cleaner",
+			"version": "1.1.4",
+			"sha256": "82beac95f735a0db4dd39e5ac0b88a4c4ded8022681fddfb43ea15b3168b77c0",
+			"publishHash": "sha256:82beac95f735a0db4dd39e5ac0b88a4c4ded8022681fddfb43ea15b3168b77c0",
 			"commit": "f049daa90d2cd7c6b3a5b93bae8232427c096e24",
-			"role": "pending",
-			"question": "Q-A6 (docs/test-plans/M2-S12b.md): both commands (CopyAllTags, TaggingDialog) have enabledCondition noteListHasNotes, a desktop-only when-clause key, so the web app shows them disabled; no runnable command"
+			"role": "run",
+			"command": { "name": "llmTextCleaner.clean", "label": "Clean LLM Markdown" }
 		},
 		{
 			"id": "io.github.jackgruber.backup",

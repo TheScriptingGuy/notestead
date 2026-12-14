@@ -85,7 +85,7 @@ ${plugin(`${register('cmdOwn')}
 			expectPreludeCallShape(run);
 		});
 
-		test('m2-ac29-p08 locations (R10, pending S12-UD3): every location but folderContextMenu and tagContextMenu is mirrored, an unknown future location too; a command found only in those two gets a "folder or tag context menu" line', async () => {
+		test('m2-ac29-p08 locations (R10, confirmed by the user, S12-UD3): every location but folderContextMenu and tagContextMenu is mirrored, an unknown future location too; a command found only in those two gets a "folder or tag context menu" line', async () => {
 			const mirrored = ['file', 'edit', 'view', 'note', 'tools', 'help', 'context', 'noteListContextMenu', 'editorContextMenu', 'someFutureLocation'];
 			const commands = mirrored.map(l => `cmd_${l}`);
 			const run = await withPrelude(plugin(`${register(...commands, 'cmdFolder', 'cmdTag', 'cmdFolderMenu', 'cmdBoth')}

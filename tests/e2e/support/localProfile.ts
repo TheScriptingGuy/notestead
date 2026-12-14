@@ -307,3 +307,34 @@ export const clearSiteData = async (webApp: WebApp, opts: { storageTypes?: strin
 		await probe.close();
 	}
 };
+
+// The sha256s (lowercase hex) of every OPFS file named `baseName`, read now from a second same-origin page that runs no app code
+// while the app page stays open (unlike `localFilesNamed`). A file the app still has open counts as `unreadable: <error name>`,
+// so a caller polling for a value retries it. Never returns content.
+export const localFileSha256sNow = async (webApp: WebApp, baseName: string): Promise<string[]> => {
+	const probe = await openProbe(webApp);
+	try {
+		return await probe.evaluate(async wanted => {
+			interface Handle { kind: string; entries?: () => AsyncIterable<[string, Handle]>; getFile?: () => Promise<{ arrayBuffer: () => Promise<ArrayBuffer> }> }
+			const g = globalThis as unknown as { navigator: { storage: { getDirectory: () => Promise<Handle> } }; crypto: { subtle: { digest: (a: string, d: ArrayBuffer) => Promise<ArrayBuffer> } } };
+			const sums: string[] = [];
+			const walk = async (dir: Handle): Promise<void> => {
+				for await (const [name, handle] of dir.entries?.() ?? []) {
+					if (handle.kind === 'directory') await walk(handle);
+					else if (name === wanted) {
+						try {
+							const digest = new Uint8Array(await g.crypto.subtle.digest('SHA-256', await (await handle.getFile?.())!.arrayBuffer()));
+							sums.push(Array.from(digest, b => b.toString(16).padStart(2, '0')).join(''));
+						} catch (error) {
+							sums.push(`unreadable: ${(error as { name?: string }).name ?? 'error'}`);
+						}
+					}
+				}
+			};
+			await walk(await g.navigator.storage.getDirectory());
+			return sums;
+		}, baseName);
+	} finally {
+		await probe.close();
+	}
+};

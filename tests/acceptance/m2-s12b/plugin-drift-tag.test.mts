@@ -18,14 +18,14 @@ const listTests = (env: Record<string, string>): { status: number | null; stdout
 };
 
 describe('M2-AC32 @plugin-drift stays out of every run but the scheduled nightly', () => {
-	it('PD-01 the default list has no M2-AC32 test; NOTESTEAD_NETWORK_TESTS=1 adds NET01 and NET03 but not NET04; with NOTESTEAD_PLUGIN_DRIFT=1 too, NET04 is listed', () => {
+	it('PD-01 the default list has no M2-AC32 test; NOTESTEAD_NETWORK_TESTS=1 adds NET01, NET02 and NET03 but not NET04; with NOTESTEAD_PLUGIN_DRIFT=1 too, NET04 is listed', () => {
 		const none = listTests({});
 		assert.equal(none.status, 0, `playwright test --list exited ${none.status}: ${none.stderr.slice(0, 500)}`);
 		assert.ok(none.stdout.includes('M2-AC30-01'), 'positive control: the per-commit M2-S12b tests are listed');
 		assert.ok(!none.stdout.includes('M2-AC32'), 'no M2-AC32 test by default');
 		const network = listTests({ NOTESTEAD_NETWORK_TESTS: '1' });
 		assert.equal(network.status, 0, `playwright test --list exited ${network.status}: ${network.stderr.slice(0, 500)}`);
-		for (const id of ['M2-AC32-NET01', 'M2-AC32-NET03']) assert.ok(network.stdout.includes(id), `${id} is listed with NOTESTEAD_NETWORK_TESTS=1`);
+		for (const id of ['M2-AC32-NET01', 'M2-AC32-NET02', 'M2-AC32-NET03']) assert.ok(network.stdout.includes(id), `${id} is listed with NOTESTEAD_NETWORK_TESTS=1`);
 		assert.ok(!network.stdout.includes('M2-AC32-NET04'), 'NET04 stays out with NOTESTEAD_NETWORK_TESTS=1 alone (bump PRs)');
 		const driftOnly = listTests({ NOTESTEAD_PLUGIN_DRIFT: '1' });
 		assert.ok(!driftOnly.stdout.includes('M2-AC32-NET04'), 'NET04 needs the network too');
