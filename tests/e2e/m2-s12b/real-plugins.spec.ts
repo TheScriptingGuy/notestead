@@ -145,7 +145,10 @@ test.describe('M2-S12b real plugins (nightly)', () => {
 		await test.step('run it with the cursor in the table; after one web and one headless sync, REST: the table is aligned, its cells and the text around it unchanged', async () => {
 			await note.startEditing();
 			const frame = await note.editorFrame();
-			await frame.locator('.cm-line', { hasText: 'ccc' }).click();
+			// At the pin the editor renders a Markdown table as upstream's table widget (editor/CodeMirror/extensions/rendering/
+			// renderTables.ts), not as `.cm-line`s; focusing a cell moves the editor's selection into that cell (its `onfocus`), which
+			// is the cursor Table Formatter reads. Found at VERIFY (2026-12-14): the `.cm-line` locator never matched.
+			await frame.getByRole('cell', { name: 'ccc', exact: true }).click();
 			await note.menuAction(command.label);
 			await app.backToList();
 			await syncWebThenHeadless(app, webNetwork, stack, headlessService);
