@@ -96,6 +96,8 @@ Contents:
 - The `ci.yml` arm64 `tests 1 / fail 1` block is the T90 interlock NEG, which is designed to fail. It is not a failure.
 
 ### 2.1 Gaps found (with owners)
+*Status after round 1 (2026-12-14): G1, G2, G3, G4 and G6 are closed by QA records, and G9's counts are recorded in their home plans. See §6. G5 (= r1 C1), G7 and G8 remain open.*
+
 - **G1 (QA, major for the record, as in M1 close-out C1):** `M2-S1.md` and `M2-S2.md` have no x64 row per criterion.
   - x64 passed in proof run 5 (40102184409). STATUS line 12 says "the M2-S1/M2-S2 x64 rows pass".
   - It is on record only as aggregate counts in `DNS-1.md` and `CI-M2-S2-x64-arm64.md`.
@@ -412,6 +414,64 @@ Owners: QA, SE (senior engineer), ci-cd, architect, orchestrator, user. "Open pe
 | **FLAKE-1** | **Reopen** (QA owner) before more E2E work lands on the upgrade path. | The reopen trigger fired three times on x64 since the reopen merge, two of them in unreviewed nightly runs. One was a 25-minute wait the watch did not bound, and one is the first CI C-stall, whose data L22 and U21 are waiting for. The artifacts expire from 2027-01-08. M3 (headless) does not depend on it, so it can run alongside M3's first story. |
 | **FLAKE-3** | **Continue (closed).** | 0 of 20 first attempts since the fix. |
 | **Firefox smoke (M2-AC18)** | **Continue as non-gating, and do not plan promotion.** Write the counting rule so that scheduled `main` runs count. | Never 3 green in a row on either runner. The best was 2 on x64, in 22 `main` runs, and both runners have been red since 2026-12-13 with WEB-SQLITE-1 (U24). A fresh look makes sense only at a Firefox, Playwright or upstream change that touches OPFS. An option for the user, not a recommendation: run the smoke nightly only, to save about 6 minutes per e2e job. |
+
+## 6. Round 1 fixes (QA, 2026-12-14; lead review `docs/reviews/M2-closeout-r1.md`)
+Docs only: no test run and no push. All the evidence is in `~/joplin-web-app-work/ci-evidence/m2-closeout/`. `logs/` now also holds `ci-49238129845.log` and `ci-49278873123.log`.
+
+### What QA recorded
+| Finding | Where | What |
+|---|---|---|
+| **C2** (G1, G2) | `M2-S1.md`, `M2-S2.md`, `M2-S3.md`: new section "x64 (CI) record (M2 close-out, 2026-12-14)" | Each criterion on x64 and arm64, with durations, from proof runs 40102184409 (S1, S2) and 44545010017 (S3), plus the `main` re-check 49247671512. Every result is at attempt 1. x64 sign-off YES for all three stories. Every PENDING-CI line in the three plans is annotated "Superseded 2026-12-14". |
+| **C3** (G4) | `M2-S12b.md`: "Confirming CI run for the conditional sign-off" | ci 49238129845 (Jest 1082 of 1082 on both runners, so U06 passes; acceptance 351 of 351) and e2e 49238129869 (Chromium 92 of 92 on both, no retry) at `7601be5`, which contains `748e500` and `abaedac`. The sign-off is now unconditional for M2-AC29 to M2-AC31. |
+| **C4**, L20 | `M2-S3.md`: "L20 occurrences on CI since the 2026-11-13 decision" | All 14 CI occurrences, with database, startup, test, `rc` and statement. 8 of them are marked as recorded for the first time. |
+| **C4**, L26 | `M2-S3.md` §"L26 occurrences" | Occurrence 2 (49145487812, x64) added to the table, with its condition check and the window at the close-out (1 in 12 per runner on `main`). The two missing pre-timeline failures, 45407529185 and 46260194220, are added. |
+| **C4**, L25 and FLAKE-1 | `FLAKE-1.md`: "M2 close-out record" | The six L25 occurrences in run order, with the renumbering. The three M2-AC15-02 cache-fill failures. The three reopen-trigger runs, with their evidence and the expiry dates. The L22 shape counts. |
+| **C8** (G6) | `M2-S13.md` | The S13-C17 and S13-D08 cells now show PASS from main ci 49278873123, and the "not pushed" cells are gone. A short section records the run. |
+| **C5** (G3) | `M2-S4.md`, `M2-S5.md`, `M2-S6.md`, `M2-S8.md`, `M2-S9.md`, `M2-S10.md`, `M2-S11.md`, `M2-S12a.md`, `SEARCH-1.md`, `DNS-2.md` | Each superseded PENDING-CI line (31 lines in these ten plans) now ends with "*(Superseded 2026-12-14, M2 close-out: …, see §…)*". The original text is kept as history. |
+
+### `main` e2e 49278873188 (`e1b4a95`, the merge head of all M2 work)
+**Not finished.** At 12:07 UTC both test jobs (`ubuntu-26.04`, `ubuntu-26.04-arm`) were `in_progress`; the `bundle` job succeeded. Its result, and any tie occurrence in it, is still to be appended. That is r1's tag condition 1.
+
+### Corrections for the orchestrator: `docs/backlog/STATUS.md`
+1. **L25 numbering.**
+   - Line 193 (e2e 48027924330): "**L25 occurrence 3** (arm64)" becomes **occurrence 4**.
+   - Line 202 (e2e 49036979990): "**L25 occurrence 4**" becomes **occurrence 5**, and "L25 count is now 4 (arm64 3, x64 1)" becomes "**6 (arm64 5, x64 1)**".
+   - Add occurrence 3 (47832817596, scheduled, arm64) and occurrence 6 (49145487812, push, arm64).
+   - Source: `FLAKE-1.md`, "M2 close-out record".
+2. **L20.** The x64 count in STATUS stops at 2, or 3 with 47813167089's "candidate". It becomes 14 CI occurrences since 2026-11-13: arm64 5, x64 9, at most 2 per runner-run, no HARD STOP. 47813167089 is confirmed. Source: `M2-S3.md`, "L20 occurrences on CI".
+3. **L26.** Line 197 has "occurrence 1, … rate arm64 1/6, x64 0/6". Add occurrence 2 (49145487812, x64) and the window of 1 in 12 per runner on `main`.
+4. **FLAKE-1.** The reopen trigger fired on 48354783568, 49009638682 (the first CI C-stall) and 49264905186. The artifacts expire 2027-01-08 to 2027-01-13. Line 206 calls the last one only "watch for recurrence".
+5. **Firefox x64 tally.** "x64 pass 1 of 3" (line 180) is stale. It is 0 of 3 on both runners, with a best streak of 2 on x64, counting scheduled runs (§3.6).
+6. **New flake for the QA queue:** arm64 `H-COI-02` in 49145487812 ("Target page, context or browser has been closed"), not yet classified.
+7. **The S12b and S13 open items** are closed by C3 and C8 (above).
+
+### Corrections for the architect: `docs/architecture/ARCHITECTURE.md` §9
+These are text corrections to match the counts. Rule changes wait for the user (r1 D1 to D4).
+1. **L20, "x64" bullet (line 299):** "The x64 *rate* is still unknown" no longer holds.
+   - x64 had 9 qualifying occurrences in 38 e2e runs on `ubuntu-26.04` (8 runs with at least one), against arm64's 2 in the same 38 runs. Before 26.04: arm64 3 in 23, x64 0 in 23.
+   - The x64 split is 7 on the log database and 2 on the main one (reads `SELECT notes` and `SELECT resources`), plus 1 main-database write that impaired startup: `INSERT notes`, M2-AC26-02, 49251693767.
+   - Add the arm64 CI occurrences to the rate data (`M2-S3.md` table #1, #2, #3, #5, #10).
+2. **L20, test-run policy (line 311):** "the HARD STOP rule above stays arm64-only until the x64 rate is known". The x64 rate is now measured, at most 2 per run. Whether the rule extends to x64 is the user's decision D1.
+3. **L22:**
+   - "Shape (a) has been seen on arm64 only so far": the first x64 shape (a) is 49264905186 (uncommitted reload, a 25-minute timeout).
+   - "Counts in FLAKE-1 … up to `main` e2e 47911660958": add CI (b) x64 49009638682, which the C-stall handling recovered and which then failed at "the local profile opens". It is still not the "C-stall and pass" proof.
+   - Add (a) x64 1.
+   - The cause of (b): FU-F1-6's `sw-stall.json` now exists (49009638682, expires 2027-01-11).
+4. **L25, "Evidence" bullet (line 337):** "The CI rates are unknown: one known occurrence on each runner" no longer holds.
+   - The count is 6: arm64 5, x64 1.
+   - Since the diagnostic, arm64 has 4 in 19 first attempts on `main` (21.1 %, Wilson 8.5 to 43.3 %), above the review line. x64 has 1 in 19.
+   - The mitigation question is the user's D2.
+5. **L26, "In CI" (line 359):**
+   - "three times before the AC35 timeline existed" becomes five: add 45407529185 and 46260194220, both scheduled runs on `ubuntu-24.04-arm`;
+   - add **occurrence 2**: 49145487812, `ubuntu-26.04`, attempt 1, `overlap`, retry passed;
+   - the window is 1 in 12 per runner on `main`.
+6. **L26, "Measured" (line 355):** "the deciding condition … ending inside a run (8 of 8)". Occurrence 2's decryption ended 52 ms after the run's end, and 46481747200's ended 28 ms after it. Qualify the wording: within the timing resolution, or "a decrypted save during the run".
+
+### Still open after round 1
+- **C1 / G5, M2-AC32 NET01 to NET04 on CI:** waits for the user's choice between a `network=true` dispatch and the nightly (D8). QA records both runners when it runs.
+- **Tag condition 1:** the result of e2e 49278873188.
+- **Tag conditions 4 and 5:** the STATUS and ARCHITECTURE corrections above (orchestrator, architect).
+- **Not blocking the tag:** G7 (D7, CC-CHAR), G8 (C6: DNS-2 web-log watch, ci-cd and QA, before M3), the user decisions D1 to D9, and the follow-ups in §4.
 
 ## Disputes
 (none)
