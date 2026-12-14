@@ -161,6 +161,25 @@ describe('M2-AC33 import and package refuse a source.html that disagrees with bu
 		assertRefused(r, out, [/source\.html/, /dirty/, /false/, /development build/i], 'dirty: false with the statement');
 	});
 
+	// RU-30 (ADR-0010): "under upstream" is the upstream repository URL followed by "/", so a repository whose name merely starts with
+	// upstream's (a fork named `joplin-fork` next to it) is one of ours. A bare `startsWith(upstream)` would skip that link.
+	it('S13-C17 NEG (RU-30): a link into a repository whose URL only starts with upstream\'s counts as ours; at another commit it is refused', () => {
+		const upstream = pin.web.repo.replace(/\.git$/, '').replace(/\/+$/, '');
+		const html = fixture().clean;
+		const upstreamRefs = [...html.matchAll(/\bhref="([^"]*)"/g)].map(m => m[1])
+			.filter(href => href.startsWith(`${upstream}/tree/`) || href.startsWith(`${upstream}/blob/`));
+		assert.ok(upstreamRefs.length > 0 && upstreamRefs.every(href => !href.includes(c())),
+			`fixture: F3's source.html links upstream's own repo at the upstream commit (S13-C01/C02 import it, so upstream links are not ours): ${JSON.stringify(upstreamRefs)}`);
+		const o = otherCommit(c());
+		const forkHref = `${upstream}-fork/tree/${o}`;
+		const anchor = /\n([ \t]*)<h2>Licences<\/h2>/.exec(html);
+		assert.ok(anchor, 'fixture: source.html has <h2>Licences</h2>');
+		const tampered = `${html.slice(0, anchor.index)}\n${anchor[1]}<p><a href="${forkHref}">a fork</a></p>${html.slice(anchor.index)}`;
+		const out = outDir('c17');
+		const r = runImport('S13-C17-import-prefix-fork-other', artifactWith('c17', tampered, { commit: c(), dirty: false }), out, [], story);
+		assertRefused(r, out, [/source\.html/, escape(o), escape(c())], `${forkHref} is ours (RU-30) and names another commit`);
+	});
+
 	// ---- package: the producer can't write an inconsistent artifact ----
 
 	const packageOut = (label: string): string => join(tempDir(`${label}-pkg`), 'artifact');
