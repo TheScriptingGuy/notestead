@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { findRepoRoot } from './repoRoot.ts';
 
 export const officialRepository = 'joplin/plugins';
-// M2-AC32's three plugins (docs/backlog/M2.md §M2-S12): two that run a menu command, one the repackager refuses.
-export const pinnedIds = ['net.rmusin.joplin-table-formatter', 'io.github.jackgruber.copytags', 'io.github.jackgruber.backup'];
+// M2-AC32's three plugins (docs/backlog/M2.md §M2-S12; ADR-0011 R14, R15): two that run a menu command, one the repackager refuses.
+export const pinnedIds = ['net.rmusin.joplin-table-formatter', 'io.github.nand0san.llm-text-cleaner', 'io.github.jackgruber.backup'];
 
 export interface PluginPin {
 	id: string;
@@ -16,11 +16,10 @@ export interface PluginPin {
 	sha256: string;
 	publishHash: string;
 	commit: string;
-	role: 'run' | 'refused' | 'pending';
+	role: 'run' | 'refused';
 	command?: { name: string; label: string };
 	module?: string;
 	entry?: string;
-	question?: string;
 	url?: string;
 }
 
@@ -57,10 +56,8 @@ export const pinProblems = (doc: unknown): string[] => {
 			if (typeof p.command?.name !== 'string' || p.command.name === '' || typeof p.command.label !== 'string' || p.command.label === '') problems.push(`${at}: a run pin needs command.name and command.label`);
 		} else if (p.role === 'refused') {
 			if (typeof p.module !== 'string' || typeof p.entry !== 'string') problems.push(`${at}: a refused pin needs module and entry`);
-		} else if (p.role === 'pending') {
-			if (typeof p.question !== 'string' || p.question === '') problems.push(`${at}: a pending pin needs the open question`);
 		} else {
-			problems.push(`${at}: role must be run, refused or pending`);
+			problems.push(`${at}: role must be run or refused`);
 		}
 	}
 	return problems;
