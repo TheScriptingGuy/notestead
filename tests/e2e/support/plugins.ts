@@ -1,10 +1,11 @@
 // Plugin helpers for the web app (docs/test-plans/M2-S4.md): the repository prefixes of the network policy, and the flows over the page objects.
-import { test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import type { TestInfo } from '@playwright/test';
 import { waitFor } from '../../support/poll.ts';
 import { redactText } from '../../support/redact.ts';
 import { attachText } from './fixtures.ts';
 import type { WebApp } from './fixtures.ts';
+import { localFileSha256sNow } from './localProfile.ts';
 import type { NetEntry } from './network.ts';
 import type { JoplinWebApp, NoteScreen, PluginsScreen } from './pages/joplinWebApp.ts';
 import { knownSecretsNow } from './typeLikeUser.ts';
@@ -56,6 +57,20 @@ export const installPluginFromFile = async (plugins: PluginsScreen, path: string
 	await plugins.installFromFileButton().click();
 	await (await chooser).setFiles(path);
 	await plugins.installedHeading(before + 1).waitFor({ timeout: timeoutMs });
+};
+
+// "Install from file" over an installed plugin with the same id: upstream replaces it, so the count stays 1 (PluginService.ts:678-705).
+// ADR-0011 R9: upstream never replaces a loaded plugin in memory, so nothing about the plugin is read before a reload. The install
+// is done when OPFS holds exactly `sha256` under `<id>.jpl` (a data condition, read while the app page stays open; a file the app
+// still has open is retried). Then the page is reloaded and the app is waited for; the caller makes new page objects.
+export const replacePluginFromFile = async (webApp: WebApp, plugins: PluginsScreen, path: string, id: string, sha256: string, waitForApp: () => Promise<void>, timeoutMs = 120_000): Promise<void> => {
+	if (!(await plugins.installFromFileButton().isVisible())) await plugins.advancedSettings().click();
+	const chooser = plugins.page.waitForEvent('filechooser', { timeout: 30_000 });
+	await plugins.installFromFileButton().click();
+	await (await chooser).setFiles(path);
+	await expect.poll(async () => localFileSha256sNow(webApp, `${id}.jpl`), { message: `OPFS holds the new ${id}.jpl (the install finished)`, timeout: timeoutMs, intervals: [1_000] }).toEqual([sha256]);
+	await plugins.page.reload();
+	await waitForApp();
 };
 
 // The plugin runs when its note toolbar command ("Open Recurrence Dialog") is in the open note's action menu. A fresh menu is

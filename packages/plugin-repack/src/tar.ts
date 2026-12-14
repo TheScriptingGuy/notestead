@@ -130,7 +130,14 @@ export const readTar = (input: Uint8Array): TarEntry[] => {
 		if (input.length - offset < blockSize) {
 			throw new ArchiveError('not-a-tar', 'The archive is not a valid tar file (it ends inside a header block).');
 		}
-		if (isZeroBlock(input, offset)) break;
+		if (isZeroBlock(input, offset)) {
+			// Other readers (node-tar, upstream's extractor) keep reading after a lone zero block, so anything but zeros after it is
+			// data this scan would not have seen.
+			for (let i = offset + blockSize; i < input.length; i++) {
+				if (input[i] !== 0) throw new ArchiveError('ambiguous-archive', `The archive has data after the end of the archive (a non-zero byte at offset ${i}); the plugin would be ambiguous.`);
+			}
+			break;
+		}
 		if (!checksumMatches(input, offset)) {
 			throw new ArchiveError('not-a-tar', offset === 0 ? 'This file is not a tar archive (the first header has a bad checksum).' : 'The archive is not a valid tar file (a header has a bad checksum).');
 		}
@@ -149,7 +156,13 @@ export const readTar = (input: Uint8Array): TarEntry[] => {
 			pendingLongName = decoder().decode(cString(data, 0, data.length));
 			continue;
 		}
-		if (typeflag === 'K' || typeflag === 'g') continue;
+		if (typeflag === 'g') {
+			// A global size or path changes how other readers read the entries after it; other keys (comment, mtime) are harmless.
+			const global = parsePax(data);
+			if (global.has('size') || global.has('path')) throw new ArchiveError('not-a-tar', 'The archive has a pax global record with a size or path, which changes how every later entry is read, so the file is refused.');
+			continue;
+		}
+		if (typeflag === 'K') continue;
 		if (typeflag === 'x') {
 			pendingPax = parsePax(data);
 			continue;
@@ -204,15 +217,30 @@ export const headerWithSize = (header: Uint8Array, size: number): Uint8Array => 
 	return out;
 };
 
-// `input` with the entry [headerStart, end) replaced by `header`, `data` and zero padding to a whole block, and one extra zero
+export interface Replacement { entry: TarEntry; header: Uint8Array; data: Uint8Array }
+
+// `input` with each entry [headerStart, end) replaced by its `header`, `data` and zero padding to a whole block, and one extra zero
 // block at the very end (ADR-0011 R9): the output is always larger than the input. Upstream reuses an earlier extraction of
 // the same plugin id when the file's size and mtime are unchanged, so a same-size repack would never replace the original.
-export const replaceEntry = (input: Uint8Array, entry: TarEntry, header: Uint8Array, data: Uint8Array): Uint8Array => {
-	const padded = Math.ceil(data.length / blockSize) * blockSize;
-	const out = new Uint8Array(entry.headerStart + blockSize + padded + (input.length - entry.end) + blockSize);
-	out.set(input.subarray(0, entry.headerStart), 0);
-	out.set(header, entry.headerStart);
-	out.set(data, entry.headerStart + blockSize);
-	out.set(input.subarray(entry.end), entry.headerStart + blockSize + padded);
+export const replaceEntries = (input: Uint8Array, replacements: Replacement[]): Uint8Array => {
+	const sorted = [...replacements].sort((a, b) => a.entry.headerStart - b.entry.headerStart);
+	const padded = (r: Replacement): number => Math.ceil(r.data.length / blockSize) * blockSize;
+	let total = input.length + blockSize;
+	for (const r of sorted) total += blockSize + padded(r) - (r.entry.end - r.entry.headerStart);
+	const out = new Uint8Array(total);
+	let from = 0;
+	let to = 0;
+	for (const r of sorted) {
+		out.set(input.subarray(from, r.entry.headerStart), to);
+		to += r.entry.headerStart - from;
+		out.set(r.header, to);
+		out.set(r.data, to + blockSize);
+		to += blockSize + padded(r);
+		from = r.entry.end;
+	}
+	out.set(input.subarray(from), to);
 	return out;
 };
+
+export const replaceEntry = (input: Uint8Array, entry: TarEntry, header: Uint8Array, data: Uint8Array): Uint8Array =>
+	replaceEntries(input, [{ entry, header, data }]);

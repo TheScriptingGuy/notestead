@@ -5,6 +5,21 @@ import type { TarEntry } from './tar.ts';
 
 export interface Blocker { module: string; entry: string }
 export interface Warning { feature: string; entry: string }
+// Where the root index.js calls a menu API that the web app does not render (ADR-0011 phase 1b).
+export interface MenuFinding { api: 'views.menus' | 'views.menuItems'; entry: string }
+
+const menuApis: { api: MenuFinding['api']; pattern: RegExp }[] = [
+	{ api: 'views.menus', pattern: /\bviews\s*\.\s*menus\s*\.\s*create\s*\(/ },
+	{ api: 'views.menuItems', pattern: /\bviews\s*\.\s*menuItems\s*\.\s*create\s*\(/ },
+];
+
+// Only the root index.js: the prelude is put there, and a webview or content script runs elsewhere.
+export const scanMenus = (entries: TarEntry[]): MenuFinding[] => {
+	const index = entries.find(e => !e.isDirectory && e.name === 'index.js');
+	if (!index) return [];
+	const text = new TextDecoder('utf-8').decode(index.data);
+	return menuApis.filter(m => m.pattern.test(text)).map(m => ({ api: m.api, entry: index.name }));
+};
 
 // A module a plugin loads with require(...) or joplin.require(...), in any quoting.
 const requireOf = (names: string): RegExp => new RegExp(String.raw`\brequire\s*\(\s*(['"\`])(?:${names})\1\s*\)`);

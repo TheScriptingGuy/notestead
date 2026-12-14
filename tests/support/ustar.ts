@@ -104,6 +104,9 @@ const paxRecord = (key: string, value: string): Buffer => {
 	return Buffer.from(`${len}${body}`, 'utf8');
 };
 
+// The data of a pax extended header: one record per key, in the given order (for a pax global header, typeflag 'g', M2-S12b LF2).
+export const paxRecords = (records: Record<string, string>): Buffer => Buffer.concat(Object.entries(records).map(([k, v]) => paxRecord(k, v)));
+
 export const ustarRaw = (entries: RawTarEntry[], opts: { trailer?: boolean } = {}): Buffer => {
 	const parts: Buffer[] = [];
 	for (const entry of entries) {

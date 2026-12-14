@@ -11,13 +11,17 @@ import { ustar } from '../../support/ustar.ts';
 import type { TarEntry } from '../../support/ustar.ts';
 
 export type CanaryVariant = 'no-platforms' | 'desktop' | 'mobile';
-export const canaryCommands = ['nstCanaryAppend', 'nstCanaryShared', 'nstCanaryMenuItem', 'nstCanaryNested'] as const;
+export const canaryCommands = ['nstCanaryAppend', 'nstCanaryShared', 'nstCanaryMenuItem', 'nstCanaryNested', 'nstCanaryReport'] as const;
 export type CanaryCommand = typeof canaryCommands[number];
 export const canaryMarkerWord = 'NSTCANARYWORD';
 export const canaryName = 'Notestead test canary';
-// The labels the note's action menu shows once the canary runs on web (its two noteToolbar buttons), and the menu-only ones that
-// phase 1a never renders (M2-AC27 NEG 1b).
-export const canaryToolbarLabels = ['Notestead canary: append marker', 'Notestead canary: shared'];
+// The labels the note's action menu shows once the canary runs on web (its three noteToolbar buttons), and the menu-only ones that
+// phase 1a never renders (M2-AC27 NEG 1b, M2-AC30-N01). With the menu script (phase 1b) the two menu-only commands get buttons too
+// (canaryMenuCommandLabels); the two menu labels never do, and nstCanaryUndeclared has no label at all (it is never registered).
+export const canaryToolbarLabels = ['Notestead canary: append marker', 'Notestead canary: shared', 'Notestead canary: report'];
+export const canaryMenuCommandLabels = ['Notestead canary: menu item', 'Notestead canary: nested item'];
+export const canaryMenuLabels = ['Notestead canary menu', 'Notestead canary submenu'];
+export const canaryStartLine = (run: string): string => `nst-canary started ${run}`;
 export const canaryMenuOnlyLabels = ['Notestead canary: menu item', 'Notestead canary: nested item', 'Notestead canary menu', 'Notestead canary submenu'];
 
 export interface CanaryOptions {

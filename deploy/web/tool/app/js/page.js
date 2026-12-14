@@ -21,6 +21,8 @@ const changesList = byId('changes');
 const actions = byId('actions');
 let generation = 0;
 let blobUrl;
+// Where the acknowledgement and the download button of the current result live (after the menu option, if there is one).
+let ackArea;
 const add = (parent, tag, text) => {
     const node = document.createElement(tag);
     if (text !== undefined)
@@ -37,6 +39,7 @@ const clear = () => {
         box.hidden = true;
     for (const node of [details, changesList, actions])
         node.replaceChildren();
+    ackArea = undefined;
     warningsBox.querySelector('ul')?.replaceChildren();
     verdict.textContent = '';
 };
@@ -52,12 +55,12 @@ const showPlugin = (plugin) => {
     details.hidden = false;
 };
 const fileName = (plugin) => `${plugin.id}-${plugin.version}-web-repack.jpl`.replace(/[^A-Za-z0-9._-]/g, '_');
-const offerDownload = (result) => {
-    const label = add(actions, 'label');
+const offerDownload = (result, area) => {
+    const label = add(area, 'label');
     const tick = add(label, 'input');
     tick.type = 'checkbox';
     label.append(`I understand the risk for ${result.plugin.id}`);
-    const button = add(actions, 'button', 'Download repacked plugin');
+    const button = add(area, 'button', 'Download repacked plugin');
     button.type = 'button';
     button.disabled = true;
     tick.addEventListener('change', () => {
@@ -77,7 +80,52 @@ const offerDownload = (result) => {
         link.remove();
     });
 };
-const show = (result) => {
+// The Changes list, the acknowledgement and the download button of an output. Anything shown for an earlier state of the page's
+// options is removed first, so an acknowledgement never carries over to a different list of changes.
+const showOutput = (result) => {
+    if (blobUrl !== undefined)
+        URL.revokeObjectURL(blobUrl);
+    blobUrl = undefined;
+    changesList.replaceChildren();
+    for (const change of result.changes) {
+        const item = add(changesList, 'li');
+        add(item, 'code', change.key);
+        item.append(`: ${change.description}`);
+    }
+    changesBox.hidden = false;
+    const area = ackArea ?? actions;
+    area.replaceChildren();
+    offerDownload(result, area);
+};
+const offerMenuOption = (bytes, mine) => {
+    const box = add(actions, 'div');
+    const label = add(box, 'label');
+    const tick = add(label, 'input');
+    tick.type = 'checkbox';
+    tick.checked = true;
+    label.append('Add the menu script');
+    add(box, 'p', 'This plugin adds items to menus, which the web app does not show. The menu script is a short script put in front of the plugin\'s index.js. It lists each menu command in the note action menu and gives the plugin a stand-in for require("os"). Untick it to repack without the script.');
+    ackArea = add(actions, 'div');
+    tick.addEventListener('change', () => {
+        // The acknowledgement was for the other list of changes: it goes away at once, then the new output is shown.
+        ackArea?.replaceChildren();
+        void (async () => {
+            try {
+                const next = await repackPlugin(bytes, { menus: tick.checked });
+                if (mine === generation && next.status === 'ok')
+                    showOutput(next);
+            }
+            catch {
+                if (mine !== generation)
+                    return;
+                clear();
+                region.hidden = false;
+                verdict.textContent = processingFailed;
+            }
+        })();
+    });
+};
+const show = (result, bytes, mine = generation) => {
     region.hidden = false;
     showPlugin(result.plugin);
     if (result.status === 'refused') {
@@ -92,13 +140,9 @@ const show = (result) => {
                 add(list, 'li', `${w.feature} in ${w.entry}`);
         warningsBox.hidden = false;
     }
-    for (const change of result.changes) {
-        const item = add(changesList, 'li');
-        add(item, 'code', change.key);
-        item.append(`: ${change.description}`);
-    }
-    changesBox.hidden = false;
-    offerDownload(result);
+    if (result.menusOffered && bytes)
+        offerMenuOption(bytes, mine);
+    showOutput(result);
 };
 const choose = async () => {
     const mine = ++generation;
@@ -109,9 +153,11 @@ const choose = async () => {
     try {
         // The size is compared with the cap before the file is read in any way.
         const tooLarge = checkInputSize(file.size);
-        const result = tooLarge ?? await repackPlugin(new Uint8Array(await file.arrayBuffer()));
+        const bytes = tooLarge ? undefined : new Uint8Array(await file.arrayBuffer());
+        // The menu script is on by default; it is only added when the plugin uses menus (menusOffered).
+        const result = tooLarge ?? await repackPlugin(bytes, { menus: true });
         if (mine === generation)
-            show(result);
+            show(result, bytes, mine);
     }
     catch {
         // Anything that goes wrong (for example out of memory) ends here: a fixed text, no output, no download control.

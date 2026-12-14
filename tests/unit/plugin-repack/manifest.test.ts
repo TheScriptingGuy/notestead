@@ -89,11 +89,12 @@ describe('M2-AC23 the manifest change (unit)', () => {
 	});
 
 	// ADR-0011 R9 (D-SE-1): upstream's web installer reuses an earlier extraction when the .jpl's size and mtime are unchanged, so a
-	// repack of the same size as its original would load the old manifest. The no-platforms canary is 9216 B and its manifest change
-	// stays inside its 512-byte block, so only the extra zero block after the end-of-archive marker makes the output larger.
-	test('m2-ac23-u11 the output is strictly larger than the input, also when the manifest change stays inside its 512-byte block (the no-platforms canary, 9216 B); the extra bytes are zero blocks after the trailer (R9)', async () => {
+	// repack of the same size as its original would load the old manifest. The no-platforms canary is 10 240 B (9216 B before the
+	// M2-S12b canary changes; recomputed there) and its manifest change stays inside its 512-byte block, so only the extra zero block
+	// after the end-of-archive marker makes the output larger.
+	test('m2-ac23-u11 the output is strictly larger than the input, also when the manifest change stays inside its 512-byte block (the no-platforms canary, 10 240 B); the extra bytes are zero blocks after the trailer (R9)', async () => {
 		const input = canary();
-		expect(input.length).toBe(9216);
+		expect(input.length).toBe(10_240);
 		const records = (b: Uint8Array): ReturnType<typeof tarRecords> => tarRecords(Buffer.from(b));
 		const header = (b: Uint8Array): Buffer => (records(b).entries.find(e => e.name === 'manifest.json') as { header: Buffer }).header;
 		const out = await repack(input);

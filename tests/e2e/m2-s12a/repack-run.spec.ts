@@ -4,6 +4,10 @@
 // CodeMirror 5-style content script decorates the marker word, and all of it survives a reload. Its views.menus items are never
 // rendered (L2). Installing the original over it makes it "Incompatible" again (reversible). M2-AC27-02 is the NEG: the original,
 // unrepacked, never runs. One session for run, reload and reverse (D3). Needs the real upstream bundle (NOTESTEAD_WEB_ARTIFACT).
+// M2-S12b (docs/test-plans/M2-S12b.md, "Changes to M2-S12a tests"): the page now pre-selects the menu option for the canary, so step 1
+// unticks it and checks at the data level that the download is the phase 1a repack (index.js unchanged, changes ["platforms"]). NEG 1b
+// is M2-AC30-N01, and the canary's report on a second note R is M2-AC31-E01: upstream's global was set before the plugin ran and is
+// replaceable, read through REST (the contract the menu script relies on), and without the menu script require('os') still throws.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +23,7 @@ import { JoplinWebApp, NoteScreen, appStartTimeoutMs } from '../support/pages/jo
 import type { PluginsScreen } from '../support/pages/joplinWebApp.ts';
 import { RepackTool } from '../support/pages/RepackTool.ts';
 import { buildCanaryJpl, canaryMarkerWord } from '../support/pluginCanary.ts';
+import { tarRecords } from '../../support/tarRecords.ts';
 import type { CanaryPlugin } from '../support/pluginCanary.ts';
 import { attachPluginConsole, enablePluginSupport, installPluginFromFile, pluginRepositoryPrefixes } from '../support/plugins.ts';
 import { clearSiteDataResponses, downloadRepacked, recordRequests, sha256 } from '../support/repackFlows.ts';
@@ -41,6 +46,24 @@ const seedNote = (dataApi: DataApi, folderOf: string, run: string): { id: string
 };
 
 const bodyOf = (dataApi: DataApi, id: string): string => String(ok(dataApi.get(`/notes/${id}?fields=body`), `GET /notes/${id}`).body);
+
+// A second note R for the canary's report (M2-AC31-E01).
+const seedReportNote = (dataApi: DataApi, siblingId: string, run: string): { id: string; title: string } => {
+	const parentId = String(ok(dataApi.get(`/notes/${siblingId}?fields=parent_id`), 'GET the seeded note').parent_id);
+	const title = `Notestead canary report ${run}`;
+	const id = String(ok(dataApi.request('POST', '/notes', { title, body: `report ${run}`, parent_id: parentId }), 'POST /notes (R)').id);
+	return { id, title };
+};
+
+// ADR-0011's two assumptions about upstream's global, as the canary reports them (M2-AC31-E01); a false one is upstream drift.
+const assumptionDrift = (report: Record<string, unknown>): string[] =>
+	(['joplinSet', 'replaceable'] as const).filter(f => report[f] !== true).map(f => `ADR-0011 prelude assumption changed upstream: ${f} (${JSON.stringify(report[f])})`);
+
+const entryOf = (jpl: Buffer, name: string): Buffer => {
+	const e = tarRecords(jpl).entries.find(x => x.name === name);
+	if (!e) throw new Error(`no ${name} in the archive`);
+	return e.content;
+};
 
 // Every note (trash included) whose body holds a marker of this run.
 const notesWithMarker = (dataApi: DataApi, canary: CanaryPlugin): string[] =>
@@ -91,17 +114,23 @@ test.describe('M2-S12a a repacked plugin runs on web', () => {
 			const note1 = e2eeAccount.notes?.[0];
 			if (!folder || !note1) throw new Error('the account has no seeded folder and note');
 			const n = seedNote(dataApi, note1.id, run);
+			const r = seedReportNote(dataApi, note1.id, run);
 			let repacked: { path: string; bytes: Buffer } = { path: '', bytes: Buffer.alloc(0) };
 
-			await test.step('1. repack the canary in the tool page and download it', async () => {
+			await test.step('1. repack the canary in the tool page with the menu option off (phase 1a) and download it', async () => {
 				const page = await webApp.context.newPage();
 				const tool = new RepackTool(page);
 				await tool.open(webApp.baseURL);
 				await tool.choose(canary.path);
+				await expect(tool.acknowledgement(canary.id)).toBeVisible();
+				// M2-AC29 shows the option for the canary (M2-AC29-E01 asserts that); here only its off state matters, proven below
+				if (await tool.menuOption().count() > 0) await tool.menuOption().uncheck();
 				const out = join(dir, 'out');
 				mkdirSync(out);
 				const d = await downloadRepacked(tool, canary.id, out);
 				repacked = { path: d.path, bytes: d.bytes };
+				expect(entryOf(repacked.bytes, 'index.js').equals(entryOf(canary.bytes, 'index.js')), 'the download is a phase 1a repack: index.js unchanged').toBe(true);
+				expect((JSON.parse(entryOf(repacked.bytes, 'manifest.json').toString('utf8')) as { notestead_repack?: { changes?: unknown } }).notestead_repack?.changes).toEqual(['platforms']);
 				await page.close();
 			});
 
@@ -127,12 +156,22 @@ test.describe('M2-S12a a repacked plugin runs on web', () => {
 				for (const l of canary.menuOnlyLabels) expect(names, `${label}: "${l}" is not in the action menu`).not.toContain(l);
 			};
 
-			await test.step('4-5. run "append marker"; after one web and one headless sync, REST has exactly one marker', async () => {
+			await test.step('4-5. run "append marker" on N and "report" on R; after one web and one headless sync, REST has exactly one marker on N; M2-AC31-E01 the report holds both assumptions true and upstream\'s os error', async () => {
 				await runAndCheck('first run');
 				await note.menuAction('Notestead canary: append marker');
 				await app.backToList();
+				await app.openFolder(folder);
+				await app.openNote(r.title);
+				await note.waitOpen();
+				await note.menuAction('Notestead canary: report');
+				await app.backToList();
 				await syncWebThenHeadless(app, webNetwork, stack, headlessService);
 				await expect.poll(() => bodyOf(dataApi, n.id), { message: 'N\'s body holds exactly the marker word and one marker', timeout: 60_000, intervals: [1_000] }).toBe(`${canaryMarkerWord}\n${canary.markers.nstCanaryAppend}`);
+				const marker = `${canary.markers.nstCanaryReport} `;
+				const line = await waitFor('R\'s body to hold the report line', async () => bodyOf(dataApi, r.id).split('\n').find(l => l.startsWith(marker)), { timeoutMs: 60_000, intervalMs: 1_000 });
+				const report = JSON.parse(line.slice(marker.length)) as Record<string, unknown>;
+				expect(assumptionDrift(report), 'M2-AC31-E01: ADR-0011\'s assumptions hold at this pin').toEqual([]);
+				expect(report.os, 'NEG: without the menu script require(\'os\') throws upstream\'s error (the stub of M2-AC30-01 is the prelude\'s work)').toBe('error: Unable to require module os on mobile.');
 			});
 
 			const decorated = async (): Promise<void> => {
@@ -147,7 +186,7 @@ test.describe('M2-S12a a repacked plugin runs on web', () => {
 
 			await test.step('6. the content script decorates the marker word in the editor', decorated);
 
-			await test.step('NEG 1b. no views.menus item is rendered in the top frame, menu open or closed', async () => {
+			await test.step('M2-AC30-N01 (NEG 1b) phase 1a only: no views.menus item is rendered in the top frame, menu open or closed', async () => {
 				await app.openFolder(folder);
 				await app.openNote(n.title);
 				await note.waitOpen();

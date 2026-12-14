@@ -1,0 +1,34 @@
+{
+	"_comment": "M2-AC32 real-plugin pins (ADR-0011 R14, R15; docs/test-plans/M2-S12b.md §M2-AC32, WO-N0). Metadata only, never plugin bytes. Each file is downloaded at test time from https://raw.githubusercontent.com/joplin/plugins/<commit>/plugins/<id>/plugin.jpl into a temp dir and checked against sha256 before anything runs. publishHash is the _publish_hash of manifests.json at that commit; M2-AC32-NET04 compares version and publishHash with master nightly. role: run (a menu command is run, command; its label is matched exactly), refused (the repackager refuses it, module and entry). R15 (Q-A6) replaced Tagging with LLM Text Cleaner.",
+	"repository": "joplin/plugins",
+	"plugins": [
+		{
+			"id": "net.rmusin.joplin-table-formatter",
+			"version": "1.2.1",
+			"sha256": "a039efd9892e65605df939fa7f5427871e6904ed2545280bf87e40231bb5441e",
+			"publishHash": "sha256:a039efd9892e65605df939fa7f5427871e6904ed2545280bf87e40231bb5441e",
+			"commit": "f049daa90d2cd7c6b3a5b93bae8232427c096e24",
+			"role": "run",
+			"command": { "name": "formatTable", "label": "Format Table" }
+		},
+		{
+			"id": "io.github.nand0san.llm-text-cleaner",
+			"version": "1.1.4",
+			"sha256": "82beac95f735a0db4dd39e5ac0b88a4c4ded8022681fddfb43ea15b3168b77c0",
+			"publishHash": "sha256:82beac95f735a0db4dd39e5ac0b88a4c4ded8022681fddfb43ea15b3168b77c0",
+			"commit": "f049daa90d2cd7c6b3a5b93bae8232427c096e24",
+			"role": "run",
+			"command": { "name": "llmTextCleaner.clean", "label": "Clean LLM Markdown" }
+		},
+		{
+			"id": "io.github.jackgruber.backup",
+			"version": "1.5.1",
+			"sha256": "21c8a86849aeeb2a2ebe717a7a5e97811f434d30574eb9a04cc29b692c7963dd",
+			"publishHash": "sha256:21c8a86849aeeb2a2ebe717a7a5e97811f434d30574eb9a04cc29b692c7963dd",
+			"commit": "f049daa90d2cd7c6b3a5b93bae8232427c096e24",
+			"role": "refused",
+			"module": "child_process",
+			"entry": "index.js"
+		}
+	]
+}

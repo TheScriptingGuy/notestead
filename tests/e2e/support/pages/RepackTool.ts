@@ -59,8 +59,15 @@ export class RepackTool {
 		return this.page.getByRole('checkbox', { name: `I understand the risk for ${id}`, exact: true });
 	}
 
+	// Every risk acknowledgement on the page, whatever plugin it names (M2-S12b: the menu option is a checkbox too, and is not one).
 	public anyAcknowledgement(): Locator {
-		return this.page.getByRole('checkbox');
+		return this.page.getByRole('checkbox', { name: /^I understand the risk for / });
+	}
+
+	// The phase 1b menu option (docs/test-plans/M2-S12b.md M2-AC29-E01): shown only when the plugin's root index.js uses views.menus
+	// or views.menuItems, and checked by default.
+	public menuOption(): Locator {
+		return this.page.getByRole('checkbox', { name: 'Add the menu script', exact: true });
 	}
 
 	public downloadButton(): Locator {
