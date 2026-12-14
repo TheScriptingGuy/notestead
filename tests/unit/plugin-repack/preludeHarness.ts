@@ -44,6 +44,8 @@ export interface HarnessOptions {
 	pluginId?: string;
 	// how long the run must be quiet (no call, no pending reply) before it counts as settled
 	idleMs?: number;
+	// an onStart that never settles (M2-AC29-P17): it does not count as a pending reply, so the run can be quiet while it waits
+	onStartMayHang?: boolean;
 }
 
 export type ViewKind = 'toolbarButton' | 'menuItem' | 'menu';
@@ -121,7 +123,7 @@ interface FakeState {
 }
 
 // The upstream-shaped fake of `window.joplin` (G2). Exported for the harness's own tests (pre-h-02).
-export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'rejectCreate' | 'pluginId'> = {}): { joplin: unknown; state: FakeState } => {
+export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'rejectCreate' | 'pluginId' | 'onStartMayHang'> = {}): { joplin: unknown; state: FakeState } => {
 	let counter = 0;
 	const pluginId = opts.pluginId ?? defaultPluginId;
 	const state: FakeState = {
@@ -152,7 +154,8 @@ export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'reject
 		case 'plugins.register': {
 			const script = args[0] as { onStart?: () => unknown } | undefined;
 			if (script && typeof script.onStart === 'function') {
-				state.pending++;
+				const counted = opts.onStartMayHang ? 0 : 1;
+				state.pending += counted;
 				setImmediate(() => {
 					state.onStartCalls++;
 					state.onStartOutcome = 'pending';
@@ -161,7 +164,7 @@ export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'reject
 						result = (script.onStart as () => unknown)();
 					} catch {
 						state.onStartOutcome = 'rejected';
-						state.pending--;
+						state.pending -= counted;
 						state.lastActivity = Date.now();
 						return;
 					}
@@ -170,7 +173,7 @@ export const createJoplinFake = (opts: Pick<HarnessOptions, 'declared' | 'reject
 					}, () => {
 						state.onStartOutcome = 'rejected';
 					}).finally(() => {
-						state.pending--;
+						state.pending -= counted;
 						state.lastActivity = Date.now();
 					});
 				});

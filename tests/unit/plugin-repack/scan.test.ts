@@ -71,7 +71,8 @@ describe('M2-AC24 blockers and warnings (unit)', () => {
 	test('m2-ac24-u06 NEG: a clean plugin has no blocker, no warning, and is repacked', async () => {
 		const input = fixturePlugin('clean');
 		const scan = await api.scanPlugin(new Uint8Array(input));
-		expect(scan).toEqual({ blockers: [], warnings: [], verdict: 'no blocker found' });
+		// D-SE-b1 (M2-S12b): phase 1b adds menus and menusOffered to every scan; stated exactly, so any other new field still fails.
+		expect(scan).toEqual({ blockers: [], warnings: [], verdict: 'no blocker found', menus: [], menusOffered: false });
 		expect(expectOk(await repack(input)).warnings).toEqual([]);
 	});
 

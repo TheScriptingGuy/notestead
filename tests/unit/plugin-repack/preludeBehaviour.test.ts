@@ -164,6 +164,34 @@ ${register('cmdR')}
 			expect(prefixedLines(run, prefix())).toEqual([]);
 			expect(pluginCalls(run)).toEqual(pluginCalls(baseline));
 		});
+
+		// R11.3 as ruled: buttons wait for onStart to settle. A plugin that never calls plugins.register (upstream allows it:
+		// JoplinPlugins.register only starts onStart), or whose onStart never settles (upstream does not await onStart, so a plugin
+		// may wait there on a dialog or a loop), gets no button. This pins that it then runs exactly as phase 1a: nothing breaks, its
+		// calls pass through, no false fail-safe line. Whether it should get buttons is Q-A7 for the architect (test plan).
+		test('m2-ac29-p17 no settled onStart (R11.3; Q-A7): without plugins.register, or with an onStart that never settles, the plugin\'s calls pass through unchanged, nothing breaks, no fail-safe line, and no prelude button', async () => {
+			const noRegister = `
+${register('cmdTop').replace(/^\t\t/gm, '')}
+await joplin.views.menuItems.create('miTop', 'cmdTop');
+__nstMark('top-end');
+`;
+			const neverSettles = plugin(`${register('cmdHang')}
+		await joplin.views.menuItems.create('miHang', 'cmdHang');
+		__nstMark('before-hang');
+		await new Promise(() => {});`);
+			for (const [name, original, mark] of [['no plugins.register', noRegister, 'top-end'], ['onStart never settles', neverSettles, 'before-hang']] as const) {
+				const opts = { onStartMayHang: true };
+				const baseline = await runPlugin(original, opts);
+				const run = await withPrelude(original, opts);
+				expect({ name, scriptError: run.scriptError }).toEqual({ name, scriptError: undefined });
+				expect({ name, onStart: run.onStartOutcome }).toEqual({ name, onStart: name === 'no plugins.register' ? 'not called' : 'pending' });
+				expect({ name, marks: run.marks.map(m => m.value) }).toEqual({ name, marks: [mark] });
+				expect({ name, calls: pluginCalls(run) }).toEqual({ name, calls: pluginCalls(baseline) });
+				expect({ name, buttons: run.preludeButtons() }).toEqual({ name, buttons: [] });
+				expect({ name, menu: run.noteActionMenu() }).toEqual({ name, menu: [] });
+				for (const reason of failSafeReasons) expect({ name, reason, lines: run.console.filter(c => c.text.includes(reason)).map(c => c.text) }).toEqual({ name, reason, lines: [] });
+			}
+		});
 	});
 
 	describe('m2-ac30 menu commands in the note action menu (unit, prelude harness)', () => {
