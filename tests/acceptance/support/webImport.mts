@@ -69,9 +69,16 @@ export const manifestFiles = (tree: Tree): ManifestFile[] => [...tree.entries()]
 	.map(([path, content]) => ({ path, sha256: sha256(content), size: content.length }))
 	.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
-export const manifestFor = (pin: Pin, files: ManifestFile[]): BundleManifest & { notestead: { commit: string; dirty: boolean } } => ({
+export interface NotesteadSource {
+	commit: string;
+	dirty: boolean;
+}
+
+// `notestead` defaults to HEAD and a clean tree. Since M2-AC33 `import` checks source.html against it, a fixture whose source.html
+// came from an overlay run passes the `notestead` of that run (the packaged artifact's manifest), so only the property under test is wrong.
+export const manifestFor = (pin: Pin, files: ManifestFile[], notestead: NotesteadSource = { commit: headCommit(), dirty: false }): BundleManifest & { notestead: NotesteadSource } => ({
 	upstream: { repo: pin.web.repo, tag: pin.web.tag, commit: pin.web.commit },
-	notestead: { commit: headCommit(), dirty: false },
+	notestead: { commit: notestead.commit, dirty: notestead.dirty },
 	files,
 });
 
@@ -155,10 +162,10 @@ export const treeEntries = (tree: Tree): TarEntry[] =>
 
 // Writes a complete artifact into `dir` (created): a zstd-compressed ustar of `entries`, a manifest listing
 // `listed`, and a SHA256SUMS that matches both, so only the property under test is wrong.
-export const writeHandmadeArtifact = (dir: string, entries: TarEntry[], listed: ManifestFile[], pin: Pin = readPin()): string => {
+export const writeHandmadeArtifact = (dir: string, entries: TarEntry[], listed: ManifestFile[], pin: Pin = readPin(), notestead?: NotesteadSource): string => {
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, artifactName(pin)), zstdCompressSync(ustar(entries)));
-	writeManifest(dir, manifestFor(pin, listed));
+	writeManifest(dir, manifestFor(pin, listed, notestead));
 	resum(dir, pin);
 	return dir;
 };

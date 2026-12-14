@@ -13,13 +13,13 @@ import { after, before, describe, it } from 'node:test';
 import { assertExitNonZero, assertExitZero, describeRun, makeTempDir, readPin, removeDir, run } from '../support/repo.mts';
 import type { Pin, RunResult } from '../support/repo.mts';
 import { sha256 } from '../support/upstream.mts';
-import { artifactName, attempt, materialize, readTree, settled, upstreamPublicBundle } from '../support/webBundle.mts';
+import { artifactName, attempt, readTree, settled, upstreamPublicBundle } from '../support/webBundle.mts';
 import type { Attempt, Tree } from '../support/webBundle.mts';
 import {
 	absentOrEmpty, copyArtifact, describeDir, manifestFiles, noticesName, overlaidServable, readManifest, resum, runImport,
 	story, treeEntries, upstreamArgs, webBuild, writeHandmadeArtifact, writeManifest,
 } from '../support/webImport.mts';
-import type { ManifestFile, TarEntry } from '../support/webImport.mts';
+import type { ManifestFile, NotesteadSource, TarEntry } from '../support/webImport.mts';
 
 interface Fixture {
 	// F3 overlaid (passes verify) and the artifact `package` wrote for it.
@@ -71,8 +71,11 @@ describe('M1-AC28 web-build import (fixture F3: overlaid upstream public files +
 	const handmade = (label: string, extra: TarEntry[], listedExtra: ManifestFile[], { extraFirst = false } = {}): string => {
 		const base = treeEntries(fixture().tree);
 		const entries = extraFirst ? [...extra, ...base] : [...base, ...extra];
+		// The packaged artifact's `notestead` (the overlay run's commit and dirty state), so M2-AC33's source.html check passes and
+		// each NEG is refused for its own reason only.
+		const notestead = readManifest(fixture().artifact).notestead as NotesteadSource;
 		return writeHandmadeArtifact(join(tempDir(label), 'artifact'), entries, [...manifestFiles(fixture().tree), ...listedExtra]
-			.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)));
+			.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), pin, notestead);
 	};
 
 	const outDir = (label: string): string => join(tempDir(`${label}-out`), 'dist');
@@ -227,12 +230,14 @@ describe('M1-AC28 web-build import (fixture F3: overlaid upstream public files +
 	});
 
 	it('I21 NEG: a consistent artifact of an un-overlaid bundle fails import\'s verify step, leaving --out empty', () => {
+		// Hand-written since M2-S13: `package` refuses a dist without a consistent source.html (M2-AC33, docs/test-plans/M2-S13.md I1),
+		// and import checks source.html before it extracts. So the un-overlaid bundle carries F3's source.html (consistent with the
+		// manifest) and only verify (upstream icons, upstream environment.js) can refuse it.
 		const tree = upstreamPublicBundle();
 		tree.set(noticesName, Buffer.from('Third-party notices (M1-S4 fixture placeholder)\n'));
-		const dist = materialize('m1s4-i21-unoverlaid', tree);
-		temps.push(dist);
-		const art = join(tempDir('i21'), 'artifact');
-		assertExitZero(webBuild('I21-package-unoverlaid', 'package', [dist, '--out', art]));
+		tree.set('source.html', fixture().tree.get('source.html') ?? Buffer.alloc(0));
+		const notestead = readManifest(fixture().artifact).notestead as NotesteadSource;
+		const art = writeHandmadeArtifact(join(tempDir('i21'), 'artifact'), treeEntries(tree), manifestFiles(tree), pin, notestead);
 		const out = outDir('i21');
 		assertRefused(runImport('I21-import-unoverlaid', art, out), out, [/icons\/icon-[^\s]*\.png|environment\.js/], 'verify fails on the imported bundle');
 	});

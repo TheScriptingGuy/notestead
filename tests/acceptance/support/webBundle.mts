@@ -269,7 +269,7 @@ export interface BundleManifestFile {
 
 export interface BundleManifest {
 	upstream?: { repo?: unknown; tag?: unknown; commit?: unknown };
-	notestead?: { commit?: unknown };
+	notestead?: { commit?: unknown; dirty?: unknown };
 	files?: BundleManifestFile[];
 }
 
