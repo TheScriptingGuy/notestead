@@ -10,7 +10,7 @@ import ts from 'typescript';
 export interface BuiltFile { name: string; content: string }
 
 // The library sources and the page script, in a fixed order.
-const sources = ['constants', 'manifest', 'scan', 'tar', 'index'];
+const sources = ['constants', 'manifest', 'prelude', 'scan', 'tar', 'index'];
 
 // Imports are flattened into one directory: `../src/index.ts` and `./tar.ts` become `./index.js` and `./tar.js`. The two JSON
 // imports become `./pin.js` and `./package.js`, modules that export only the fields the library reads: the page's CSP has

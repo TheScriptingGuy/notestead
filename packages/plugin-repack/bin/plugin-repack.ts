@@ -7,12 +7,12 @@ import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { repackPlugin } from '../src/index.ts';
 
-const usage = 'usage: plugin-repack <in.jpl> --out <out.jpl> [--json]';
+const usage = 'usage: plugin-repack <in.jpl> --out <out.jpl> [--json] [--menus]';
 
 const main = async (argv: string[]): Promise<number> => {
 	let parsed;
 	try {
-		parsed = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: 'string' }, json: { type: 'boolean' } } });
+		parsed = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: 'string' }, json: { type: 'boolean' }, menus: { type: 'boolean' } } });
 	} catch (error) {
 		process.stderr.write(`plugin-repack: ${(error as Error).message}\n${usage}\n`);
 		return 2;
@@ -30,12 +30,13 @@ const main = async (argv: string[]): Promise<number> => {
 		process.stderr.write(`plugin-repack: cannot read ${inputPath}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`);
 		return 2;
 	}
-	const result = await repackPlugin(new Uint8Array(bytes));
+	const result = await repackPlugin(new Uint8Array(bytes), { menus: parsed.values.menus === true });
 	if (result.status === 'refused') {
 		if (parsed.values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
 		process.stderr.write(`plugin-repack: refused (${result.code}): ${result.reason}\n`);
 		return 3;
 	}
+	if (parsed.values.menus && !result.menusOffered) process.stderr.write('plugin-repack: --menus ignored: no menu API (views.menus or views.menuItems) found in index.js\n');
 	// Written to a temp file next to the target, then renamed, so a failure never leaves a partial or replaced output.
 	const temp = join(dirname(outPath), `.plugin-repack-${randomBytes(6).toString('hex')}.tmp`);
 	try {
