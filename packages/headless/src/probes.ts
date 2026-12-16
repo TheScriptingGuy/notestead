@@ -1,8 +1,8 @@
 // HTTP readiness probes on public interfaces only:
 // - the sync target's `GET <JOPLIN_SERVER_URL>/api/ping` (Joplin Server API: `{"status":"ok",…}`);
 // - the CLI Data API's `GET /ping` on 127.0.0.1 (REST Data API: the text `JoplinClipperServer`).
-// Waiting is always for a condition (a successful probe), with a deadline; never a fixed sleep.
-import { setTimeout as delay } from 'node:timers/promises';
+// Waiting is always for a condition (a successful probe), with a deadline; never a fixed sleep. Timers are the global
+// setTimeout (not node:timers/promises) so that fake timers drive them in tests.
 
 export interface ProbeResult {
 	ok: boolean;
@@ -65,6 +65,6 @@ export const waitUntilReady = async (probe: () => Promise<ProbeResult>, options:
 		last = await probe();
 		if (last.ok) return;
 		if (Date.now() >= deadline) throw new Error(`not ready after ${options.timeoutMs} ms (last: ${last.detail})`);
-		await delay(options.intervalMs ?? 250);
+		await new Promise<void>(resolve => setTimeout(resolve, options.intervalMs ?? 250));
 	}
 };

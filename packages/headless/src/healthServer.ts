@@ -1,5 +1,5 @@
 // The supervisor's HTTP endpoint on :8090 (ADR-0003 Decision 6, ADR-0006). M1-S5 serves only `GET /healthz`:
-//   503 {"state":"starting"} until the initial sync and decryption succeeded and the Data API answers,
+//   503 {"state":"starting"} (or "degraded" / "stopping") until the initial sync and decryption succeeded and the Data API answers,
 //   200 {"state":"ready","lastSync":"<ISO-8601 UTC>"} after that.
 // Nothing of the CLI's Data API is relayed (the gateway is opt-in and M3); every other path is 404.
 import { createServer } from 'node:http';
@@ -7,8 +7,10 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { SyncStatus } from './syncStrategy.ts';
 
 export const healthBody = (status: SyncStatus): { code: number; body: Record<string, string> } => {
-	if (status.state === 'ready' && status.lastSync) return { code: 200, body: { state: 'ready', lastSync: status.lastSync } };
-	return { code: 503, body: { state: status.state === 'ready' ? 'starting' : status.state } };
+	if (status.state === 'serving' && status.lastSync) return { code: 200, body: { state: 'ready', lastSync: status.lastSync } };
+	// `syncing` and `cycling` (the Data API is down; M3-AC9 gives the latter its own body) read as `starting`.
+	const state = status.state === 'degraded' || status.state === 'stopping' ? status.state : 'starting';
+	return { code: 503, body: { state } };
 };
 
 const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: boolean, extraHeaders: Record<string, string> = {}): void => {
