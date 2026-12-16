@@ -201,6 +201,8 @@ describe('M3-AC1 supervisor state machine (fake timers, scripted CLI)', () => {
 		await advance(1_000);
 		expect(cli.starts('sync').filter(e => e.t >= cycleStart)).toHaveLength(1);
 		expect(state()).toBe('cycling');
+		// D1: the scripted cycle takes ~11 s of fake time (sync 6 s + decrypt 5 s); the clock must pass it before the await.
+		await advance(15_000);
 		await cycle;
 		await untilState('serving', 30_000);
 		expect(cli.serving()).toBe(true);
@@ -389,6 +391,27 @@ describe('M3-AC1 supervisor state machine (fake timers, scripted CLI)', () => {
 		expectCleanExit(t);
 		await advance(120_000);
 		expect(startsSince(m)).toEqual([]);
+	});
+
+	test('u14 (ADR-0003 A3): degraded recovers by itself: the next attempt (≤ 60 s later) that succeeds serves again, /healthz 200, and the crash window is cleared', async () => {
+		let healthySync = false;
+		const s = await boot(name => (name === 'sync' && !healthySync ? { kind: 'exit', signal: 'SIGKILL', afterMs: 100 } : healthy(name)));
+		const degradedAt = await untilState('degraded', 120_000);
+		healthySync = true; // the fault has gone away (for example a transient OOM kill)
+		const servedAt = await untilState('serving', 60_000 + slackMs + 1_000);
+		expect(servedAt - degradedAt).toBeLessThanOrEqual(60_000 + slackMs + 1_000);
+		expect((await healthz(s.health)).status).toBe(200);
+		// The window was cleared: one crash right after recovery (well inside 120 s of the earlier five) is an ordinary
+		// crash, restarted after 1 s, not a return to `degraded`.
+		const m = mark();
+		cli.currentServer()?.crash({ code: 1 });
+		await advance(0);
+		expect(state()).not.toBe('degraded');
+		await advance(1_000 + slackMs);
+		expect(startsSince(m).length).toBeGreaterThanOrEqual(1);
+		await untilState('serving', 30_000);
+		expect(statesAtStart.filter(x => x.t > servedAt).map(x => x.state)).not.toContain('degraded');
+		expect(exits).toEqual([]);
 	});
 
 	test('u13: SIGTERM while degraded → exit 0 in under 10 s', async () => {
