@@ -393,6 +393,63 @@ describe('M3-AC1 supervisor state machine (fake timers, scripted CLI)', () => {
 		expect(startsSince(m)).toEqual([]);
 	});
 
+	// ADR-0003 A2 "where the check runs in a cycle", implemented in M3-S1 ahead of M3-AC3 (test plan §Round 3).
+	test('u15 (A2): a cycle whose target check fails is skipped: the server is never stopped, no sync runs, the state stays serving (/healthz 200); it retries with backoff and cycles once the target is back', async () => {
+		let targetUp = true;
+		const checks: { t: number; state: string }[] = [];
+		const s = await boot(healthy, async () => {
+			checks.push({ t: Date.now(), state: sup?.strategy.status().state ?? 'none' });
+			return targetUp ? { ok: true, detail: 'ok' } : { ok: false, detail: 'ECONNREFUSED' };
+		});
+		await untilState('serving', 30_000);
+		const server = cli.currentServer();
+		targetUp = false;
+		const m = mark();
+		const checksBefore = checks.length;
+		const cycle = requestSync(s);
+		let settled = false;
+		void cycle.then(() => {
+			settled = true;
+		});
+		await advance(10_000); // the first check and retries after 1, 2 and 4 s
+		const outage = checks.slice(checksBefore);
+		expect(outage.length).toBeGreaterThanOrEqual(3);
+		expect(outage.map(c => c.state).filter(x => x !== 'serving')).toEqual([]);
+		expect(outage[2].t - outage[1].t).toBeGreaterThanOrEqual(2_000); // backoff, not a tight loop
+		expect(server?.signals).toEqual([]);
+		expect(server?.running).toBe(true);
+		expect(startsSince(m)).toEqual([]);
+		expect(state()).toBe('serving');
+		expect((await healthz(s.health)).status).toBe(200);
+		expect(settled).toBe(false); // the requested cycle hasn't happened yet
+
+		targetUp = true;
+		await advance(10_000);
+		await cycle;
+		expect(server?.signals.map(x => x.signal)).toEqual(['SIGTERM']);
+		expect(startsSince(m).filter(e => e.name === 'sync')).toHaveLength(1);
+		await untilState('serving', 30_000);
+		expect(exits).toEqual([]);
+	});
+
+	test('u16 (A2): a requestSync during a failing cycle\'s retry joins it: one sync when the target is back, no second cycle queued', async () => {
+		let targetUp = true;
+		const s = await boot(healthy, async () => (targetUp ? { ok: true, detail: 'ok' } : { ok: false, detail: 'ECONNREFUSED' }));
+		await untilState('serving', 30_000);
+		targetUp = false;
+		const m = mark();
+		const first = requestSync(s);
+		await advance(2_000); // the cycle is now retrying (backing off)
+		const second = requestSync(s);
+		await advance(1_000);
+		targetUp = true;
+		await advance(30_000);
+		await Promise.all([first, second]);
+		await advance(120_000);
+		expect(startsSince(m).filter(e => e.name === 'sync')).toHaveLength(1);
+		expect(state()).toBe('serving');
+	});
+
 	test('u14 (ADR-0003 A3): degraded recovers by itself: the next attempt (≤ 60 s later) that succeeds serves again, /healthz 200, and the crash window is cleared', async () => {
 		let healthySync = false;
 		const s = await boot(name => (name === 'sync' && !healthySync ? { kind: 'exit', signal: 'SIGKILL', afterMs: 100 } : healthy(name)));
