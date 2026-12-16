@@ -882,3 +882,15 @@ All three are M2-AC16-03 at attempt 1, with the retry passing, on heads that con
   - the C-stall "handled and passed" proof that L22 (b), ADR-0005 and U21 wait for. 49009638682 handled the stall but failed at the next step;
   - the late-branch end-to-end proof.
 - **L22 counts for the architect:** shape (b) has one handled x64 occurrence (49009638682). Shape (a) has its first x64 occurrence (49264905186).
+
+
+## FLAKE-1 reopened (user decision 2026-12-16, M2 milestone review)
+- **Reopened now, QA owner, alongside M3's first story** (`docs/backlog/STATUS.md`, "User decisions 2026-12-16"). The trigger is the three x64 runs in "M2 close-out record" above.
+- **First, whatever else is scheduled:** collect the artifacts of 49009638682 (the first CI C-stall, `sw-stall.json`, for FU-F1-6) and of 48354783568 and 49264905186 before **2027-01-08**. The x64 copies are already in `~/joplin-web-app-work/ci-evidence/<run>/x64/` (downloaded 2026-12-14); the arm64 artifacts of those runs are not.
+- **Scope for the reopened plan:**
+  - classify the three failures;
+  - bound the watch for the uncommitted-reload case (49264905186 waited 25 min);
+  - FU-F1-4, FU-F1-5 and FU-F1-6;
+  - the FLAKE-1 r2 lead minors.
+- **L25 is not reopened:** the user did not select it. Its tie stays as written, and M2-AC15-02 is not brought under it. Adding the `first-visit` diagnostic to M2-AC15-02, so that its failures can at least be classified, stays a QA follow-up.
+- **No new trigger in the `main` runs after the close-out data:** 49278873188 (push), 49372849270 and 49672125360 (nightlies) had no M2-AC16-03, M2-AC15-01 or M2-AC15-02 failure on either runner.
