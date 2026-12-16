@@ -356,7 +356,7 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			// Absence window (strategy §3), fails at the first 200. ADR-0003 A2: the supervisor's own session probe is reset, so
 			// no `joplin sync` should start; the window runs until the 4th reset session login + 60 s (backoff 1, 2, 4 s: the
 			// supervisor has refused four times by then). If a sync does run (the pre-A2 product), it runs until that sync
-			// has ended + 60 s (≥ 4× decrypt + server start on the Pi). 300 s after start if neither anchor is seen.
+			// has ended + 60 s, bounded by the 15 min wait (≥ 4× decrypt + server start on the Pi). 300 s after start if neither anchor is seen.
 			const proxyEvents = (): { t: number; mode: string; method: string; path: string; action: string }[] => containerLogs(proxy).split('\n')
 				.filter(l => l.startsWith('{')).map(l => JSON.parse(l) as { t: number; mode: string; method: string; path: string; action: string });
 			const sessionResets = (): number[] => proxyEvents().filter(l => l.mode === 'ping-only' && l.method === 'POST' && /\/api\/sessions$/.test(l.path) && l.action === 'reset').map(l => l.t);
@@ -364,15 +364,19 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			const violation = await waitFor('the end of the absence window', async () => {
 				const ok = healthLines(observer ?? '').find(l => l.status === 200);
 				if (ok) return `reported ready while every sync route was reset: ${JSON.stringify(ok)}`;
-				syncEnded ??= lifetimes(trace.events()).find(l => isCliLife(l) && commandOf(l) === 'sync' && l.gone !== undefined)?.gone;
+				const syncLives = lifetimes(trace.events()).filter(l => isCliLife(l) && commandOf(l) === 'sync');
+				syncEnded ??= syncLives.find(l => l.gone !== undefined)?.gone;
+				// The CLI's own sync also logs in through the proxy, so reset logins anchor the window only while no sync ran.
 				const fourth = sessionResets()[3];
-				const end = syncEnded !== undefined ? syncEnded + 60_000 : fourth !== undefined ? fourth + 60_000 : started + 300_000;
+				const end = syncLives.length > 0
+					? (syncEnded !== undefined ? syncEnded + 60_000 : Number.POSITIVE_INFINITY)
+					: fourth !== undefined ? fourth + 60_000 : started + 300_000;
 				return Date.now() > end ? 'none' : undefined;
 			}, { timeoutMs: 15 * 60_000, intervalMs: 1_000 });
 			const syncs = lifetimes(trace.events()).filter(l => isCliLife(l) && commandOf(l) === 'sync');
 			trace.stop();
 			const pingOnly = proxyEvents().filter(l => l.mode === 'ping-only');
-			writeJson(hs, 'ac1-ping-only', { syncEnded, started, syncs: syncs.length, health: healthLines(observer).slice(-50), proxy: pingOnly.slice(0, 200) }, [user.password, master]);
+			writeJson(hs, 'ac1-ping-only', { syncEnded: syncEnded ?? null, started, syncs: syncs.length, health: healthLines(observer).slice(-50), proxy: pingOnly.slice(0, 200) }, [user.password, master]);
 			expect(violation).toBe('none');
 			// ADR-0003 A2: the session probe failed, so no `joplin sync` was started at all.
 			expect(syncs.map(l => ({ pid: l.pid, first: l.first }))).toEqual([]);
