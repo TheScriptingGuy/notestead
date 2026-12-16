@@ -10,8 +10,9 @@
 //   ac2-init: PID 1 of the container as run is a reaping init; an orphan re-parented to it is reaped.
 //   ac2-init-control (harness control): the same orphan in a container without an init stays a zombie, so the
 //     tracer does see zombies.
-//   ac1-ping-only (ADR-0003 A1): a sync target whose /api/ping answers while every sync route is reset never makes the
-//     supervisor report ready (positive control: the same proxy in pass mode lets it reach ready first).
+//   ac1-ping-only (ADR-0003 A1, A2): a sync target whose /api/ping answers while every sync route is reset never makes the
+//     supervisor report ready, and no `joplin sync` starts, because the supervisor's session probe fails first
+//     (positive control: the same proxy in pass mode lets it reach ready first).
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -352,25 +353,34 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			h2 = startHeadless(hs2, { label: 'ac1-pingonly', env: envFor(user), password: user.password, master, volume, gate: true, extraArgs: m3Args });
 			const trace = await startTrace(h2.name, gateFile);
 			const started = Date.now();
-			// Absence window (strategy §3): until the first CLI `sync` has ended + 60 s (≥ 4× decrypt + server start on the Pi),
-			// or 300 s after start if no sync ends. Fails at the first 200.
+			// Absence window (strategy §3), fails at the first 200. ADR-0003 A2: the supervisor's own session probe is reset, so
+			// no `joplin sync` should start; the window runs until the 4th reset session login + 60 s (backoff 1, 2, 4 s: the
+			// supervisor has refused four times by then). If a sync does run (the pre-A2 product), it runs until that sync
+			// has ended + 60 s (≥ 4× decrypt + server start on the Pi). 300 s after start if neither anchor is seen.
+			const proxyEvents = (): { t: number; mode: string; method: string; path: string; action: string }[] => containerLogs(proxy).split('\n')
+				.filter(l => l.startsWith('{')).map(l => JSON.parse(l) as { t: number; mode: string; method: string; path: string; action: string });
+			const sessionResets = (): number[] => proxyEvents().filter(l => l.mode === 'ping-only' && l.method === 'POST' && /\/api\/sessions$/.test(l.path) && l.action === 'reset').map(l => l.t);
 			let syncEnded: number | undefined;
 			const violation = await waitFor('the end of the absence window', async () => {
 				const ok = healthLines(observer ?? '').find(l => l.status === 200);
 				if (ok) return `reported ready while every sync route was reset: ${JSON.stringify(ok)}`;
 				syncEnded ??= lifetimes(trace.events()).find(l => isCliLife(l) && commandOf(l) === 'sync' && l.gone !== undefined)?.gone;
-				const end = syncEnded !== undefined ? syncEnded + 60_000 : started + 300_000;
+				const fourth = sessionResets()[3];
+				const end = syncEnded !== undefined ? syncEnded + 60_000 : fourth !== undefined ? fourth + 60_000 : started + 300_000;
 				return Date.now() > end ? 'none' : undefined;
 			}, { timeoutMs: 15 * 60_000, intervalMs: 1_000 });
+			const syncs = lifetimes(trace.events()).filter(l => isCliLife(l) && commandOf(l) === 'sync');
 			trace.stop();
-			const proxyLog = containerLogs(proxy).split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l) as { mode: string; path: string; action: string });
-			const pingOnly = proxyLog.filter(l => l.mode === 'ping-only');
-			writeJson(hs, 'ac1-ping-only', { syncEnded, started, health: healthLines(observer).slice(-50), proxy: pingOnly.slice(0, 200) }, [user.password, master]);
+			const pingOnly = proxyEvents().filter(l => l.mode === 'ping-only');
+			writeJson(hs, 'ac1-ping-only', { syncEnded, started, syncs: syncs.length, health: healthLines(observer).slice(-50), proxy: pingOnly.slice(0, 200) }, [user.password, master]);
 			expect(violation).toBe('none');
-			// Controls: the observer got answers; in ping-only mode pings were forwarded and sync routes were attempted and reset.
+			// ADR-0003 A2: the session probe failed, so no `joplin sync` was started at all.
+			expect(syncs.map(l => ({ pid: l.pid, first: l.first }))).toEqual([]);
+			// Controls: the observer got answers; in ping-only mode pings were forwarded and session logins were attempted
+			// (≥ 2: it retried) and reset.
 			expect(healthLines(observer).filter(l => l.status === 503).length).toBeGreaterThan(0);
 			expect(pingOnly.some(l => l.action === 'forward' && /\/api\/ping$/.test(l.path))).toBe(true);
-			expect(pingOnly.some(l => l.action === 'reset')).toBe(true);
+			expect(sessionResets().length).toBeGreaterThanOrEqual(2);
 		} finally {
 			if (h) stopHeadless(hs2, h);
 			if (h2) stopHeadless(hs2, h2);
