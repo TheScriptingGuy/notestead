@@ -96,7 +96,7 @@ Contents:
 - The `ci.yml` arm64 `tests 1 / fail 1` block is the T90 interlock NEG, which is designed to fail. It is not a failure.
 
 ### 2.1 Gaps found (with owners)
-*Status after round 1 (2026-12-14): G1, G2, G3, G4 and G6 are closed by QA records, and G9's counts are recorded in their home plans. See §6. G5 (= r1 C1), G7 and G8 remain open.*
+*Status after round 1 (2026-12-14): G1, G2, G3, G4 and G6 are closed by QA records, and G9's counts are recorded in their home plans (§6). Update 2026-12-16: G5 is closed, because M2-AC32 ran in the nightlies (§7). G7 is decided (CC-CHAR goes to the nightly). G8 remains open.*
 
 - **G1 (QA, major for the record, as in M1 close-out C1):** `M2-S1.md` and `M2-S2.md` have no x64 row per criterion.
   - x64 passed in proof run 5 (40102184409). STATUS line 12 says "the M2-S1/M2-S2 x64 rows pass".
@@ -472,6 +472,63 @@ These are text corrections to match the counts. Rule changes wait for the user (
 - **Tag condition 1:** the result of e2e 49278873188.
 - **Tag conditions 4 and 5:** the STATUS and ARCHITECTURE corrections above (orchestrator, architect).
 - **Not blocking the tag:** G7 (D7, CC-CHAR), G8 (C6: DNS-2 web-log watch, ci-cd and QA, before M3), the user decisions D1 to D9, and the follow-ups in §4.
+
+## 7. Round 2 inputs (QA, 2026-12-16): the merge-head run, the first nightlies, and the user's decisions
+Docs only, no push. The three new logs are in `~/joplin-web-app-work/ci-evidence/m2-closeout/logs/`, and `MANIFEST.sha256` is regenerated over all 64 e2e run logs, the two `ci-*.log` files and `runs.tsv` (67 entries; the stale in-progress row of 49278873188 was replaced by its final row).
+
+### `main` e2e 49278873188 (`e1b4a95`, push): green (tag condition 1 met)
+- **Gated Chromium:** 92 of 92 on `ubuntu-26.04` and on `ubuntu-26.04-arm`, with no retry and no failed attempt. So no L20, L25 or L26 occurrence and no FLAKE-1 trigger.
+- **Firefox (non-gating):** red on both runners (WEB-SQLITE-1): x64 1 failed and 1 passed; arm64 1 failed and 1 flaky.
+
+### Nightlies 49372849270 (2026-12-14) and 49672125360 (2026-12-15), both at `e1b4a95`
+Both conclude `failure`, only because of M2-AC32-NET04 (below). The Chromium totals per runner are 98 tests, including the `@network` ones.
+- **M2-AC32 (C1 / G5): PASS on x64 and arm64.** NET01, NET02 and NET03 pass at attempt 1 on both runners in both nightlies. The table is in `M2-S12b.md`, "M2-AC32 on CI: the first two nightlies".
+- **NET04 failed on both attempts on both runners in both nightlies. Classified as real upstream drift**, not a test bug.
+  - Every attempt reports `plugin changed upstream: io.github.jackgruber.backup 1.5.1 → 1.6.0`.
+  - `joplin/plugins` master published Backup 1.6.0 in `a306e27060` at 2026-12-14 05:14 UTC, after our pin commit `f049daa9`. The `_publish_hash` is now `sha256:8e25344c…`; the pin is `sha256:21c8a868…`.
+  - This is the drift alarm (ADR-0011 R14) working as designed.
+  - **Follow-up (QA): re-pin Backup to 1.6.0** after a Pi check that 1.6.0 is still refused for `child_process` in `index.js` (NET03's NEG). Otherwise the nightly stays red and masks other failures.
+- **M2-AC10:** PASS on both runners in both nightlies.
+- **Other failures in these nightlies:**
+  - **arm64 `M2-AC20-E03`** (49372849270, job 151950202824), attempt 1, 118 s. At step "web sync, headless sync" after Empty trash, `syncWebOnce` could not click the `Sidebar` button (`locator.click`, 60 s, `joplinWebApp.ts:86`, `welcome.spec.ts:241`). The retry passed. There are no browser SQLite failure lines in the block, so it is not L20. **Unclassified; it goes to the QA flake queue** with H-COI-02. The artifact is in that run until about 2027-01-13.
+  - **Firefox (non-gating), WEB-SQLITE-1:** red on both runners in both nightlies. 49372849270: x64 1 failed and 1 flaky, arm64 1 failed and 1 passed. 49672125360: x64 1 failed and 1 passed, arm64 2 failed.
+- **No tie occurrence in either nightly:** no L20 line in any Chromium block, and no M2-AC6, M2-AC15 or M2-AC16-03 failure.
+
+### Updated windows (with the three new `main` runs)
+- **L20:** still 14 CI occurrences. x64 has 9 in 41 runs on 26.04, arm64 2 in 41 on 26.04 (5 in 64 overall).
+- **L25:** arm64 4 in 22 first attempts on `main` since the diagnostic (18.2 %, Wilson 7.3 to 38.5 %); x64 1 in 22 (4.5 %).
+- **L26:** 1 in 15 first attempts on `main` per runner (6.7 %, Wilson 1.2 to 29.8 %).
+- **Firefox:** 0 of 3 on both runners. Three more red results on each runner, so there is still no streak.
+
+### The user's decisions (2026-12-16; `docs/backlog/STATUS.md`, "User decisions 2026-12-16")
+Recorded where the rules live.
+
+| Decision | Recorded in |
+|---|---|
+| **L20:** continue the tie. The third-occurrence HARD STOP now also applies to **x64**, and **every run counts**, nightlies and branch runs included | `M2-S3.md`, "Tie rules after the M2 milestone review" (the old x64 bullets are marked superseded); `docs/testing/strategy.md`, the WEB-SQLITE-1 rule |
+| **L26:** continue, plus the L25-style HARD STOP (a qualifying `overlap` failure on both attempts on one runner in one run, or any Pi occurrence) | `M2-S3.md`, same section; `docs/testing/strategy.md`, the L26 tie |
+| **FLAKE-1:** reopened now, alongside M3, QA owner. Collect 49009638682's artifacts before 2027-01-08 | `FLAKE-1.md`, "FLAKE-1 reopened" |
+| **L25 reopen: not selected.** The tie stays as written, and M2-AC15-02 is not brought under it | `FLAKE-1.md` and `M2-S3.md` (notes) |
+| **P1 process fix** (tie ledger, per-run tie summary, weekly run review): **not selected** | this section; `M2-S3.md` (note) |
+| **Characterisation specs** (M2-AC37, H-SWU-01, FL1-C01) go on the scheduled nightly (ci-cd CC-CHAR). That closes G7 as a decision, and the work is open for ci-cd | this section |
+| Network dispatch approved but not needed (the nightlies ran M2-AC32). FLAKE-3 stays closed. Firefox stays non-gating, with no promotion plan | this section |
+
+### What still blocks `m2-done`
+QA sees nothing QA-owned still blocking. Against the lead's r1 list:
+1. 49278873188 is green. **Met.**
+2. M2-AC32 has run on both runners. **Met** for the behaviour (NET01 to NET03). NET04 is red because of real upstream drift, which is a pin to update, not a criterion failure. Whether the tag waits for the re-pin, so that the nightly is green again, is the lead's and the orchestrator's call. QA recommends re-pinning first (small, QA-owned, one Pi check), so that the first M3 nightlies start green.
+3. QA records C2, C3, C4 and C8. **Done** (§6).
+4. STATUS corrections. **Done** by the orchestrator (`340c534`).
+5. **The ARCHITECTURE §9 corrections** for L20, L22, L25 and L26 (§6 list) and the two new tie rules (L20 x64 HARD STOP, L26 HARD STOP). **Open, architect.**
+6. Lead round 2.
+
+Not blocking the tag:
+- G8 (DNS-2 web-log watch, before M3);
+- CC-CHAR (ci-cd);
+- the Backup re-pin, if the lead accepts the tag with the drift alarm red;
+- the M2-AC20-E03 and H-COI-02 flakes (QA queue);
+- the FLAKE-1 reopen (with M3);
+- the follow-ups in §4.
 
 ## Disputes
 (none)
