@@ -291,6 +291,8 @@ export interface Headless {
 	volume: string;
 	secretsDir: string;
 	secrets: Secret[];
+	// false when the volume was passed in (HeadlessOptions.volume): stopHeadless then leaves it for the caller.
+	ownsVolume?: boolean;
 }
 
 export interface HeadlessOptions {
@@ -300,6 +302,10 @@ export interface HeadlessOptions {
 	master: Secret;
 	// Hold the image's own entrypoint until the process watcher is attached (see the test plan, M1-AC14).
 	gate?: boolean;
+	// Reuse this profile volume (the next start of the same profile, M3-AC2) instead of creating a fresh one.
+	volume?: string;
+	// Extra `podman run` arguments placed before the image (for example another fixture mount).
+	extraArgs?: string[];
 }
 
 export const headlessHardening = ['--init', '--read-only', '--tmpfs', '/tmp', '--cap-drop=ALL', '--security-opt', 'no-new-privileges', '--memory', '768m'];
@@ -312,15 +318,15 @@ export const startHeadless = (hs: HeadlessStack, opts: HeadlessOptions): Headles
 	writeFileSync(join(secretsDir, 'joplin_password'), `${opts.password.value}\n`, { mode: 0o444 });
 	writeFileSync(join(secretsDir, 'e2ee_master_password'), opts.master.value, { mode: 0o444 });
 	const name = containerName(hs.stack, `headless-${opts.label}`);
-	const volume = `nst-${hs.stack.suite}-data-${opts.label}-${runId()}`;
-	podman(['volume', 'create', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, volume]);
+	const volume = opts.volume ?? `nst-${hs.stack.suite}-data-${opts.label}-${runId()}`;
+	if (!opts.volume) podman(['volume', 'create', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, volume]);
 	const ip = `${hs.back.prefix}.${hosts.headless}`;
 	const args = ['run', '-d', '--name', name, '--network', hs.back.name, '--ip', ip, '--network-alias', 'headless',
 		'--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, ...headlessHardening,
 		'-v', `${volume}:/data`,
 		'-v', `${join(secretsDir, 'joplin_password')}:/run/secrets/joplin_password:ro,Z`,
 		'-v', `${join(secretsDir, 'e2ee_master_password')}:/run/secrets/e2ee_master_password:ro,Z`,
-		'-v', `${inContainerDir}:${inContainerMount}:ro,Z`];
+		'-v', `${inContainerDir}:${inContainerMount}:ro,Z`, ...(opts.extraArgs ?? [])];
 	for (const [key, value] of Object.entries(opts.env)) args.push('-e', `${key}=${value}`);
 	if (opts.gate) {
 		const config = JSON.parse(podman(['image', 'inspect', '--format', '{{json .Config}}', image]).stdout) as { Entrypoint?: string[] | null; Cmd?: string[] | null };
@@ -332,7 +338,7 @@ export const startHeadless = (hs: HeadlessStack, opts: HeadlessOptions): Headles
 	}
 	hs.stack.containers.push(name);
 	podman(args);
-	return { name, ip, volume, secretsDir, secrets: [opts.password, opts.master] };
+	return { name, ip, volume, secretsDir, secrets: [opts.password, opts.master], ownsVolume: !opts.volume };
 };
 
 // Writes the container's log (secrets scrubbed, token= redacted), removes it, its volume and the secrets dir.
@@ -341,7 +347,7 @@ export const stopHeadless = (hs: HeadlessStack, h: Headless | undefined): void =
 	writeFileSync(join(hs.stack.logsDir, `${h.name}.log`), scrub(containerLogs(h.name), h.secrets));
 	podman(['rm', '-f', '-t', '0', h.name], { allowFail: true });
 	hs.stack.containers = hs.stack.containers.filter(c => c !== h.name);
-	podman(['volume', 'rm', '-f', h.volume], { allowFail: true });
+	if (h.ownsVolume !== false) podman(['volume', 'rm', '-f', h.volume], { allowFail: true });
 	rmSync(h.secretsDir, { recursive: true, force: true });
 };
 
