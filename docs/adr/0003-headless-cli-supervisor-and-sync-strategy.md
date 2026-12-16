@@ -143,3 +143,79 @@ If a CLI bump rewords or re-localises the report, or changes the ping shape, the
 **Verification:**
 - `packages/headless/src/syncOutcome.test.ts` (unit, every branch);
 - M1-AC15 and `ac15-neg` (contract: a refused target never reaches `ready` within 300 s), on arm64 and x64 (`docs/test-plans/M1-S5.md`, CI run 38881804121).
+
+## Amendment (2026-12-16, Q6: health and availability during cycles)
+This answers Q6 of `docs/test-plans/M3-S1.md` (branch `feat/M3-S1-supervisor`, §New question and the QA sign-off's finding 3), which must be settled before M3-S2 makes cycles periodic. It is an architect ruling: it touches no upstream interface and no CLAUDE.md rule. It builds on A2 (the target check runs before the server is stopped) and A3 (crash versus failure, `degraded`), which arrive with M3-S1's merge; on `main` before that merge the letters A2–A5 are not yet present.
+
+### A6. `/healthz` is service health, the Data API's outage stays inside the supervisor, and a failed cycle serves the last good data again
+**The problem.** As built in M3-S1, `/healthz` projects every state other than `serving` with a `lastSync` onto 503 (`packages/headless/src/healthServer.ts`, `healthBody`). Once M3-S2 runs a cycle every `SYNC_INTERVAL`, every cycle (16–19 s on the Pi, S3) reads 503 `starting`. The test stack's healthcheck (interval 2 s, retries 3) turns `unhealthy` after ~6 s of it, and a production healthcheck shaped like it would too. Four consequences, in falling order of weight:
+1. An operator who configures restart-on-unhealthy (podman `--health-on-failure=restart`, quadlet `HealthOnFailure=`, docker "autoheal", a Kubernetes liveness probe) gets a container killed mid-`joplin sync` every 5 min, which is exactly the interrupted-settings-save hazard ADR-0003 exists to avoid.
+2. Monitoring flaps every cycle, which trains the user to ignore it.
+3. The harness's readiness rule ("headless is ready when `/healthz` is 200", `tests/stack/restartReady.ts`) and M1-AC18's self-test would misread a cycle as "not ready" or a failure.
+4. "Starting" is simply false after the first success.
+
+A second gap was found while reading the cycle loop for this ruling (`packages/headless/src/stopTheWorldStrategy.ts` on `feat/M3-S1-supervisor`, `recover`/`attempt`): once a cycle has stopped `server start`, an attempt that then fails or crashes (a negative A1 verdict, a crash of `sync` or `decrypt`) leaves the Data API **down until a later attempt succeeds**. A target that drops out mid-sync and stays down for hours therefore takes the Data API and MCP down for hours, although A3 says that "the Data API keeps serving the last good data". A2's check-before-stop removed this for a target that is already down when the cycle starts, not for one that fails during the sync. The health semantics can't be decided without it, because it decides how long a "cycle" outage can last.
+
+**Decision.**
+
+**1. Two questions, two places.**
+- `/healthz` answers *"is this service working as intended, or does it need attention?"*. Container healthchecks, compose and monitoring use it.
+- *"Is the CLI's Data API up at this instant?"* is not a probe question, because no consumer should route away from `headless` during a cycle: the supervisor stays up and queues the calls (Decision 2, M3-AC4). It is answered by `/status` (`apiUp`, `outageSince`, M3-AC9) and by the `/healthz` body's `state`.
+- **No separate readiness endpoint** (`/readyz`). Its only consumers would be load balancers and Kubernetes readiness probes, and both would do the wrong thing with it: take `headless` out of service every 5 min while it is queueing correctly. If a future Kubernetes chart needs one, it maps both its readiness and liveness probes to `/healthz` and gives the startup probe a long budget for the initial sync.
+
+**2. The `/healthz` projection** (replaces the M1-S5/M3-S1 rule "everything but `serving` is 503"; `GET` and `HEAD`, `Cache-Control: no-store`, as built):
+
+| Supervisor situation | HTTP | Body |
+|---|---|---|
+| No successful attempt yet (`starting`, `syncing`, the initial backoff) | 503 | `{"state":"starting"}` (M1-AC15 unchanged) |
+| Data API up (`serving`), whatever the last attempt's result | 200 | `{"state":"ready","lastSync":…}` (M1-AC15 unchanged) |
+| After the first success, the Data API down inside an attempt (a requested cycle, a crash recovery, a serve-back) for at most `HEALTH_STALL_AFTER` | 200 | `{"state":"syncing","lastSync":…,"since":…}` |
+| The same outage, longer than `HEALTH_STALL_AFTER` | 503 | `{"state":"stalled","lastSync":…,"since":…}` |
+| `degraded` (A3; reasons `crash-loop`, `e2ee-password`, `sync-auth`) | 503 | `{"state":"degraded","reason":…}` (A5) |
+| `stopping` | 503 | `{"state":"stopping"}` |
+
+- `lastSync` is the end of the last successful sync (unchanged meaning); `since` is when the Data API went down (ISO-8601 UTC).
+- `HEALTH_STALL_AFTER`: default **900 s**, accepted range 300–3600 s; outside it the supervisor refuses to start, naming the setting (as for `CYCLE_QUEUE_TIMEOUT`). Reason for the default: the longest legitimate outage we know is A1's retrying sync (~112 s) plus decrypt and restart (~10 s), or a large attachment delta; 900 s leaves room for a Pi downloading a few hundred MB, and still turns a wedged `sync` or `decrypt` (they have no timeout of ours) into a visible signal within 15 min.
+- **`stalled` is a signal, not an action.** The supervisor logs it once and does not kill the child. Killing a long legitimate `joplin sync` drops its settings save at exit (`app.ts:428-430`, Context), so the next attempt redoes the whole delta and can loop. The operator (or a deliberately configured restart-on-unhealthy) decides.
+- A target that stays down is **not** unhealthy: cycles are skipped before the stop (A2), the Data API keeps serving, and `/healthz` stays 200 `ready`. Restarting the container can't fix that, and after a restart the initial attempt would fail its check and serve nothing. How stale the data is shows in `/status` (`lastSync`, `lastSync.result`, `lastSync.error`). Whether the user wants staleness to turn `/healthz` unhealthy is open question **O15** (ARCHITECTURE §14.2); this ruling's default is no.
+
+**3. Serve-back: a failed or crashed attempt after the first success ends with the Data API serving again.**
+- Invariant: *after the first successful attempt, the Data API is down only inside an attempt.*
+- When an attempt that has stopped `server start` ends in a failure or a crash, the supervisor, before it waits out the backoff, runs `joplin e2ee decrypt --force` (only if `joplin sync` ran in that attempt, so items it fetched are not served encrypted; its result is logged, and a crash counts as a crash) and then `server start --quiet` with a fresh token and waits for `/ping`, exactly the tail of a successful cycle. The state returns to `serving`, `lastSync` keeps its value, and `/status.lastSync.result` is `failed` with the reason. The next attempt follows the existing backoff and starts with A2's check, so a target that is still down causes no further outage.
+- A crash of `server start` during serve-back is a crash (A3): it counts toward `degraded`, and the Data API stays down until an attempt succeeds. That is the one case in which the outage can outlast an attempt, and `degraded` (503) covers it.
+- The initial attempt has no last good data: before the first success nothing is served, and `/healthz` keeps 503 `starting` (M1-AC15 holds).
+- Cost: a serve-back adds ~5–10 s (one or two CLI starts on the Pi) to the failed attempt's outage. It needs no login, so A2's budget is unchanged.
+
+**4. What callers see during an outage** (the supervisor is up throughout, so nothing in front of it changes):
+- **The `web` proxy** (`/mcp`, `/api` → supervisor `:8090`) relays as it does now. It uses **no active health check** (Caddy `health_uri`) on these upstreams, and any response-header timeout it sets on them must exceed 90 s, the largest `CYCLE_QUEUE_TIMEOUT` (M3-AC4) and `MCP_SYNC_WAIT_MAX` (M4-AC14). `web`'s own health doesn't depend on `headless`, and nothing `depends_on` `headless` being healthy.
+- **Data API gateway** (M3-S6) and internal Data API calls: queued; after `CYCLE_QUEUE_TIMEOUT`, `503` with `Retry-After` and a JSON body `{"error":"Notestead is syncing with the Joplin Server; retry in N s"}`. `Retry-After` is an integer number of seconds: `clamp(ceil((outageMsP50 − elapsed) / 1000), 5, 60)`, with 20 s standing in for `outageMsP50` before the first measured cycle.
+- **MCP** (M4): the MCP endpoint stays available during cycles. `initialize`, `ping`, notifications, `tools/list`, `sync_status` and `sync_now` answer without waiting for the Data API; `tools/list` is served from the upstream list captured at the last successful `server start`, never fetched per request. `tools/call` for every other tool queues like any Data API call. On queue timeout it returns a **tool result with `isError: true`** (HTTP 200, a JSON-RPC result, not a JSON-RPC or HTTP error) whose text says that Notestead is syncing with the Joplin Server, that nothing was changed, and to retry in N s (the same N as `Retry-After`). Reason: MCP clients surface HTTP 5xx and JSON-RPC errors as a broken connection, and some disable the server; a tool error reaches the model, which can retry. A cycle outage is **not** "passthrough unavailable": it never triggers ADR-0004's REST fallback, which would hit the same stopped Data API.
+
+**5. Healthcheck settings** (compose `healthcheck`, ADR-0006 amendment 2026-10-05). With 200 during cycles, the cycle length no longer constrains them; what constrains them is the Pi under a cycle's CPU load (three CLI starts) and the probe's own cost (each probe execs a Node process).
+- **Production** (`deploy/compose.yaml`, M5-AC16): `interval: 30s`, `timeout: 10s`, `retries: 3`, `start_period: 30m` (the initial sync of a large E2EE account on a Pi), no `start_interval` (not portable across podman-compose and docker compose). **No restart-on-unhealthy is configured, and the deploy guide advises against adding one**: after startup, `/healthz` is 503 only for `degraded` (which retries by itself, A3), `stalled` (where a kill loses the sync's settings save) and `stopping`.
+- **Test stack** (`tests/stack/compose.headless.yaml`, QA's): `interval: 2s`, `timeout: 5s`, `retries: 3`, `start_period: 600s` stay. They now double as a regression trap: a cycle that reads 503 turns the container `unhealthy` within ~6 s.
+- Readiness in tests: a test that needs the Data API up waits for the body `state: "ready"` (or `/status.apiUp`), **never for HTTP 200 alone**, since 200 now also means `syncing`. QA updates `waitForReady` (`tests/contract/support/headless.ts`) and the harness rules in `tests/stack/restartReady.ts` with M3-S2's RED; their `lastSync`-after-restart rule is unaffected (it only applies before the first success, where 200 still means `ready`).
+
+**Alternatives considered.**
+- **Keep 503 during cycles and stretch the healthcheck** (`retries × interval` > the longest cycle). It needs an upper bound on the cycle, which doesn't exist (a slow sync, a large delta), so it would either be ~10 min blind or still flap. It also keeps "starting" as a false body. Rejected.
+- **Reuse upstream as-is.** Upstream has no health endpoint for the CLI; `GET /ping` on the Data API answers only while `server start` runs, so it is down for every cycle by construction. It is what *we* use internally for "API up" (Decision 2 step 6), not a service health signal.
+- **A separate `/readyz` (503 during cycles) next to a 200-always `/livez`.** The conventional split, but every consumer of a readiness signal would route away from a supervisor that queues correctly; the instant "API up" fact is in `/status` for those who want it. Rejected (Decision 1).
+- **200 for any state but `degraded`, with no stall rule.** A wedged `sync` would be green forever. Rejected.
+- **Kill the cycle at `HEALTH_STALL_AFTER`.** Rejected (see "a signal, not an action").
+- **No serve-back (keep the API down until a sync succeeds).** Simpler, and the data can't get older than the last success either way; but MCP and the gateway would be down for as long as the target is, contradicting A3 and L7. Rejected.
+- **MCP returns HTTP 503 with `Retry-After`.** Correct HTTP, but MCP clients treat it as a transport failure rather than something the model can act on. Rejected for MCP; kept for the REST gateway, whose clients are HTTP clients.
+
+**Consequences.**
+- A healthy, periodically cycling `headless` stays `healthy`; `unhealthy` after startup now means "needs a look": a crash loop, a wrong secret, or a stall.
+- The Data API's longest normal outage is one attempt (plus serve-back after a failure), not "until the target is back".
+- The `/healthz` body contract gains two states (`syncing`, `stalled`) and the field `since`. M1-AC15's two cases are unchanged.
+- Tests can no longer read "HTTP 200" as "Data API up" (see 5).
+- One new setting, `HEALTH_STALL_AFTER`.
+
+**Upgrade impact.** None upstream: no new consumed interface. The serve-back reuses commands from Decision 1 (`e2ee decrypt --force`, `server start --quiet`).
+
+**Verification** (M3-S2 carries all of it; criteria in `docs/backlog/M3.md`):
+- **M3-AC19** (`/healthz` during cycles): the projection table, unit under fake timers including the stall boundary; contract on the Pi with several timer cycles, a peer polling `/healthz` every 100 ms and podman's health status.
+- **M3-AC20** (serve-back): integration with fixture children and a contract case with a target that fails mid-sync.
+- **M3-AC4** (amended): the `Retry-After` value rule and the gateway's 503 body.
+- **M4-AC20** (MCP during a cycle) and **M5-AC16** (production healthcheck settings, no restart-on-unhealthy, the guide's advice).
