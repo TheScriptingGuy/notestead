@@ -46,19 +46,27 @@ the volume on an encrypted disk.
 
 ## Endpoints
 - `GET /healthz` on `0.0.0.0:8090`: `503 {"state":"starting"}` until the initial sync and decryption succeeded and the
-  Data API answers, then `200 {"state":"ready","lastSync":"<ISO-8601 UTC>"}`. Every other path is `404`.
+  Data API answers, then `200 {"state":"ready","lastSync":"<ISO-8601 UTC>"}`. `503 {"state":"degraded"}` after five
+  crashes of the CLI within two minutes. Every other path is `404`.
 - The CLI's Data API listens on `127.0.0.1:41184` only, so nothing outside the container's network namespace reaches it.
 
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses
 connections. The supervisor therefore requires all of: the target's public `GET /api/ping` answers
 `{"status":"ok"}` right before and right after the sync, exit code 0, a `Completed:` line and no `Last error:` line
-(the profile's locale is fixed to `en_GB`). A failed attempt keeps `/healthz` at 503 and is retried every 30 s.
+(the profile's locale is fixed to `en_GB`). A failed attempt keeps `/healthz` at 503 and is retried after 1 s, 2 s, 4 s … capped at 60 s.
+
+## Lifecycle
+States: `starting → syncing → serving ⇄ cycling → stopping`, and `degraded`. A CLI child that ends with a non-zero code
+or an unsent signal, or a `server start` that ends on its own, is a crash and restarts the cycle after the backoff;
+five crashes within two minutes make the state `degraded` (still one attempt per 60 s; a good one serves again). A
+sync target that is down backs off but never degrades. `strategy.requestSync(reason)` runs one stop-the-world cycle
+(its triggers are M3-S2).
 
 ## Exit codes
 `64` invalid configuration (the message names the variable or file, never a value), `70` the installed CLI doesn't
-match the pinned version, `73` the profile directory can't be created, `1` the CLI's `server start` exited.
-`SIGTERM` stops the CLI children and exits 0.
+match the pinned version, `73` the profile directory can't be created.
+`SIGTERM` stops the CLI children (SIGKILL after 3 s) and exits 0, well inside podman's 10 s stop timeout.
 
 ## Development
 `corepack yarn test` runs the unit tests (`src/*.test.ts`, with a fake CLI in `src/testing/`); the contract suite
