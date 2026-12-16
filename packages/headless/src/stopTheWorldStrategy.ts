@@ -14,7 +14,7 @@ import { existsSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CliExit, CliProcess } from './cliRunner.ts';
 import type { SupervisorConfig } from './config.ts';
-import { pingDataApi, pingSyncTarget, waitUntilReady } from './probes.ts';
+import { pingDataApi, pingSyncTarget, probeSession, waitUntilReady } from './probes.ts';
 import type { ProbeResult } from './probes.ts';
 import type { Redactor } from './redact.ts';
 import { judgeSync } from './syncOutcome.ts';
@@ -34,7 +34,8 @@ export interface StopTheWorldOptions {
 	// SIGKILL follows SIGTERM after this grace; shutdown must end well inside podman's 10 s stop timeout.
 	stopGraceMs?: number;
 	apiReadyTimeoutMs?: number;
-	pingTarget?: () => Promise<ProbeResult>;
+	// Replaces the default target check (A2: before = ping then session probe, after = ping only).
+	pingTarget?: (phase: 'before' | 'after') => Promise<ProbeResult>;
 	pingApi?: () => Promise<ProbeResult>;
 	newToken?: () => string;
 	now?: () => Date;
@@ -91,6 +92,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private crashTimes_: number[] = [];
 	private serverDied_ = false;
 	private cycleRequested_ = false;
+	private idle_ = false;
 	private waiters_: (() => void)[] = [];
 	private wakeIdle_: (() => void) | null = null;
 	private wakeUp_: AbortController = new AbortController();
@@ -122,7 +124,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		this.options_.log(`sync requested (${reason})`);
 		const done = new Promise<void>(resolve => this.waiters_.push(resolve));
 		// While the loop isn't idle (initial cycle, a cycle, a recovery) the request joins what is running.
-		if (this.state_ === 'serving') {
+		if (this.idle_) {
 			this.cycleRequested_ = true;
 			this.wakeIdle_?.();
 		}
@@ -182,11 +184,14 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private idle(): Promise<void> {
 		return new Promise<void>(resolve => {
 			if (this.stopping_ || this.serverDied_ || this.cycleRequested_) {
+				this.idle_ = false;
 				resolve();
 				return;
 			}
+			this.idle_ = true;
 			this.wakeIdle_ = () => {
 				this.wakeIdle_ = null;
+				this.idle_ = false;
 				resolve();
 			};
 		});
@@ -206,6 +211,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			if (this.stopping_) return false;
 			if (!outcome.failure) {
 				this.failures_ = 0;
+				this.crashTimes_ = [];
 				this.setState('serving');
 				return true;
 			}
@@ -217,19 +223,12 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		}
 	}
 
-	// One attempt: (stop the server,) import once, ping, sync, decrypt, serve.
+	// One attempt: import once, check the target (a cycle's check runs while the old server still serves, so a target
+	// that is down skips the cycle without an outage: ADR-0003 A2), stop the server, sync, decrypt, serve.
 	private async attempt(kind: 'initial' | 'cycle'): Promise<Outcome> {
 		const { config, dataApiPort, redactor } = this.options_;
-		const pingTarget = this.options_.pingTarget ?? (() => pingSyncTarget(config.serverUrl));
 		const now = this.options_.now ?? (() => new Date());
-		this.setState(kind === 'initial' ? 'starting' : 'cycling');
-
-		// Stop-the-world: nothing else may touch the profile while the CLI syncs.
-		const old = this.server_;
-		if (old) {
-			this.server_ = null;
-			await old.stop(this.options_.stopGraceMs ?? 3_000);
-		}
+		this.setState(kind === 'initial' ? 'starting' : this.server_ ? 'serving' : 'cycling');
 
 		if (!this.imported_) {
 			const token = (this.options_.newToken ?? (() => randomBytes(32).toString('hex')))();
@@ -239,15 +238,25 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			this.imported_ = true;
 		}
 
-		// No sync is started while the target doesn't answer (it would retry for minutes and still exit 0).
-		const before = await pingTarget();
-		if (!before.ok) return failed(`the sync target did not answer /api/ping before the sync (${before.detail})`);
+		// No sync is started while the target check fails (a sync against a target that drops its sync routes would
+		// run for minutes and still exit 0).
+		const before = await this.checkTarget('before');
+		if (!before.ok) return failed(before.reason);
+
+		// Stop-the-world: nothing else may touch the profile while the CLI syncs.
+		const old = this.server_;
+		if (old) {
+			this.server_ = null;
+			this.setState('cycling');
+			await old.stop(this.options_.stopGraceMs ?? 3_000);
+		}
 		this.setState(kind === 'initial' ? 'syncing' : 'cycling');
 		const synced = await this.runCli(['sync']);
 		if (isCrash(synced)) return crashed(`sync ${describeExit(synced)}`);
 		const syncEnded = now();
-		const after = await pingTarget();
-		const verdict = judgeSync({ before, run: synced, after });
+		// Ping only: the login budget (A2) allows one session probe per attempt.
+		const after = this.options_.pingTarget ? await this.options_.pingTarget('after') : await pingSyncTarget(config.serverUrl);
+		const verdict = judgeSync({ before: { ok: true, detail: 'ok' }, run: synced, after });
 		if (!verdict.ok) return failed(verdict.reason);
 
 		const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
@@ -259,6 +268,19 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		this.lastSync_ = syncEnded.toISOString();
 		this.options_.log(`ready: Data API up on 127.0.0.1:${dataApiPort}, last sync ${this.lastSync_}`);
 		return ok;
+	}
+
+	// The target check of ADR-0003 A2. The failure text carries the classification only.
+	private async checkTarget(phase: 'before'): Promise<{ ok: true } | { ok: false; reason: string }> {
+		const { config } = this.options_;
+		const injected = this.options_.pingTarget;
+		const ping = injected ? await injected(phase) : await pingSyncTarget(config.serverUrl);
+		if (!ping.ok) return { ok: false, reason: `the sync target did not answer /api/ping before the sync (${ping.detail})` };
+		if (!injected) {
+			const session = await probeSession(config.serverUrl, { email: config.username, password: config.syncPassword });
+			if (!session.ok) return { ok: false, reason: `the sync target refused the session probe before the sync (${session.detail})` };
+		}
+		return { ok: true };
 	}
 
 	private async startServer(): Promise<Outcome> {
