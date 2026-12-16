@@ -9,6 +9,7 @@ import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
 import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
+import type { CliLike } from './stopTheWorldStrategy.ts';
 import type { SyncStrategy } from './syncStrategy.ts';
 
 export const defaults = {
@@ -20,7 +21,7 @@ export const defaults = {
 };
 
 // sysexits(3), as the web entrypoint uses: 64 = bad configuration, 73 = cannot create the profile.
-export const exitCodes = { config: 64, cantCreate: 73, serverExited: 1 };
+export const exitCodes = { config: 64, cantCreate: 73 };
 
 // ADR-0006: the container runs a reaping init as PID 1 (`podman run --init`, compose `init: true`). Without one the
 // supervisor is PID 1 and CLI children it stopped are never reaped (zombies that hang the sync cycle, spike S3/S4).
@@ -38,7 +39,9 @@ export interface SupervisorOptions {
 	dataApiPort?: number;
 	// This process's pid (default process.pid); 1 means no init runs in the container.
 	pid?: number;
-	retryDelayMs?: number;
+	// Seams for tests: a stand-in for the CLI runner, and the Data API readiness probe.
+	cli?: CliLike;
+	pingApi?: () => Promise<ProbeResult>;
 	pingTarget?: () => Promise<ProbeResult>;
 	// Raw output sink; lines are redacted before they get here.
 	write: (line: string) => void;
@@ -50,7 +53,7 @@ export interface Supervisor {
 	strategy: SyncStrategy;
 	health: Server;
 	redactor: Redactor;
-	// Resolves when the initial cycle has succeeded (or the supervisor is shutting down).
+	// Resolves when the Data API is serving for the first time (or the supervisor is shutting down).
 	started: Promise<void>;
 	shutdown: (code?: number) => Promise<void>;
 }
@@ -82,7 +85,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		return null;
 	}
 
-	const cli = new CliRunner({ nodePath: options.nodePath ?? process.execPath, binPath: options.cliBinPath, profileDir, redactor, log, env: options.env });
+	const cli = options.cli ?? new CliRunner({ nodePath: options.nodePath ?? process.execPath, binPath: options.cliBinPath, profileDir, redactor, log, env: options.env });
 	let shuttingDown: Promise<void> | null = null;
 	let health: Server | null = null;
 	const shutdown = (code = 0): Promise<void> => {
@@ -90,7 +93,11 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 			shuttingDown = (async () => {
 				log(`shutting down (exit ${code})`);
 				await strategy.stop();
-				await new Promise<void>(resolve => (health ? health.close(() => resolve()) : resolve()));
+				await new Promise<void>(resolve => {
+					if (!health) return resolve();
+					health.close(() => resolve());
+					health.closeAllConnections();
+				});
 				options.exit(code);
 			})();
 		}
@@ -103,9 +110,8 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		dataApiPort: options.dataApiPort ?? defaults.dataApiPort,
 		redactor,
 		log,
-		retryDelayMs: options.retryDelayMs,
 		pingTarget: options.pingTarget,
-		onServerExit: () => void shutdown(exitCodes.serverExited),
+		pingApi: options.pingApi,
 	});
 
 	const host = options.healthHost ?? defaults.healthHost;
