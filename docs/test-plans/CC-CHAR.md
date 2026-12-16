@@ -124,3 +124,22 @@ The upload gate, `scan-l20` and the upload already cover `test-results/`. QA pro
   - Run 1 found that the step needs the `NETWORK`/`PLUGIN_DRIFT` lines (NT-03, PD-02) and must not name the tag in a comment (E4). The brief includes both.
   - Run 2: 71 of 71 pass.
 - `eslint --max-warnings 0` on the touched files, `tsc -p tests/acceptance/tsconfig.json` and `tsc -p tsconfig.json`: clean.
+
+### First scheduled nightly (QA, 2026-12-16): D6 watch rules read
+Run [49820176214](https://github.com/TheScriptingGuy/notestead/actions/runs/49820176214) (`e2e.yml`, schedule) on `1e5e566`, the CC-CHAR merge. Conclusion **success**. Logs and artifacts: `~/joplin-web-app-work/ci-evidence/49820176214/`.
+
+| Check (STATUS, D6) | `ubuntu-26.04` (x64) | `ubuntu-26.04-arm` | Verdict |
+|---|---|---|---|
+| `e2e-characterisation` step green, with exactly H-SWU-01 and FL1-C01 | 2 passed; junit 2 tests, 0 failures; `not-run.json` count 0 | same | OK |
+| Step wall time < 40 min | 8.1 min | 3.9 min | OK |
+| FL1-C01 < 12.5 min (review) / 20 min (hard stop) | 6.0 min | 2.3 min | OK |
+| H-SWU-01 duration | 2.6 min | 1.4 min | n/a |
+| Gated `e2e` tallies unchanged | 98 passed (46.5 min) | 97 passed + 1 flaky (31.6 min; NET01, see M2-S12b) | OK: 98 tests per runner, the same total as the previous nightly 49672125360 (97 passed + NET04's drift failure). Wall time 46.5 / 31.6 min, against 38.9 / 42.6 min then (job-to-runner mapping not read for the old run); no trend from one run |
+| Job < 240 min | 80 min | 57 min | OK |
+| `sw-switches` counts (into M2-S5's L22 record) | `C 2, R 0, N 2, M 2, unknown 0` | `C 3, R 0, N 2, M 1, unknown 0` | recorded |
+| FL1-C01 rows (into FLAKE-1's L25 record) | 30 visits: both lines 14, only-updated 16, neither 0, controlled 30, `/` cached 27, not cached 3 (all 3 controlled) | 30 visits: both lines 19, only-updated 11, neither 0, controlled 30, `/` cached 30 | recorded |
+| `dns-timeline.json` includes the characterisation stack, not double-counted | 9 stacks, `e2e-characterisation/stack` once, 0 stalls | same, 0 stalls | OK |
+| L20 scan | 0 occurrences | 0 occurrences | OK |
+
+Firefox smoke (non-gating, outside CC-CHAR): M2-AC18-02 failed on both attempts on each runner, M2-AC18-01 passed. This is the same as the previous nightly 49672125360 (M2-AC18-02 failed on both runners, and M2-AC18-01 also failed on one), so it is not new with CC-CHAR. It stays in the non-gating Firefox characterisation (user decision 2026-12-16).
+
