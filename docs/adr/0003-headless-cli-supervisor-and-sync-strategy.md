@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5 (see Amendments). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments). A2 adds one direct, authenticated Joplin Server call; it is in force for M3-S1, and the user is asked to confirm it as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.2 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -143,3 +143,93 @@ If a CLI bump rewords or re-localises the report, or changes the ping shape, the
 **Verification:**
 - `packages/headless/src/syncOutcome.test.ts` (unit, every branch);
 - M1-AC15 and `ac15-neg` (contract: a refused target never reaches `ready` within 300 s), on arm64 and x64 (`docs/test-plans/M1-S5.md`, CI run 38881804121).
+
+## Amendments (2026-12-16, M3-S1 rulings)
+These answer Q1–Q5 of `docs/test-plans/M3-S1.md` §Questions. Q5 (the reaping init) is recorded in ADR-0006. Upstream sources are read at the pins in `upstream/joplin-version.json`: tag `cli-v3.7.1` for the CLI and `@joplin/lib`, tag `server-v3.7.2` for the server.
+
+### A2. An authenticated pre-check closes the "ping answers, sync fails" case (Q3)
+**What the CLI offers: nothing that works.** No public CLI signal tells a sync whose requests all failed with retryable errors from a good sync that had nothing to do:
+- `Synchronizer.start()` records an error in the report only when `!shim.fetchRequestCanBeRetried(error)` (`upstream:packages/lib/Synchronizer.ts:1245-1248`). `ECONNRESET`, `network timeout` and `Network request failed` count as retryable, and so do `EAI_AGAIN`, `ETIMEDOUT` and `ECONNREFUSED` (`upstream:packages/lib/shim.ts:253-290`). Such errors reach only `logger.error` (`Synchronizer.ts:1236`), and the CLI's logger writes only to `log.txt`: the console target is added for `appType === 'desktop'` only (`upstream:packages/lib/BaseApplication.ts:795-800`).
+- The report then has a `Completed:` line and no `Last error:` (`Synchronizer.ts:216-230`). `command-sync.ts` never sets an exit code (`upstream:packages/app-cli/app/command-sync.ts:168-272`). That is exactly what QA's `ac1-ping-only` observed: 28 reset `POST /api/sessions` requests and `Completed: … (111s)`.
+- `SyncStartOptions.throwOnError` would surface the error (`Synchronizer.ts:62`, `:418`, `:1215`), but the CLI never sets it.
+- No other public command checks the target. `status` reads local tables only (`command-status.ts`, `ReportService.status`). `share list` calls `ShareService.maintenance()`, which swallows errors (`upstream:packages/lib/services/share/ShareService.ts:659-684`). `export-sync-status` is hidden and local. The `checkConfig` probe (`upstream:packages/lib/SyncTargetJoplinServer.ts:83-145`) isn't reachable from the CLI, and `require`ing it would break Decision 1.
+- `log.txt` stays rejected (A1): its text is internal and it can hold note titles.
+
+**Decision.** Before every `joplin sync` (the initial one and every cycle), the supervisor checks the target in two steps, and it fails closed:
+1. **The A1 ping.** `GET <JOPLIN_SERVER_URL>/api/ping` returns 200 `{"status":"ok",…}`. This is unchanged.
+2. **A session probe.** `POST <JOPLIN_SERVER_URL>/api/sessions`:
+   - Headers `Content-Type: application/json` and `Accept: application/json`; body `{"email":<sync.9.username>,"password":<joplin_password secret>}`; a 15 s timeout; `redirect: 'manual'`.
+   - It passes only on HTTP 200 with a JSON body whose `id` is a non-empty string. This is the same request upstream's client sends first (`upstream:packages/lib/JoplinServerApi.ts:103`), on the same base URL (`sync.9.path`), so it travels the same route as the sync: the `web` proxy and the user's front.
+   - The server side is `upstream:packages/server/src/routes/api/sessions.ts:20-37`. The route is public and goes through `limiterLoginBruteForce`.
+
+**The verdict** (`syncOutcome.ts`): A1 condition 1 becomes "ping **and** session probe pass". Conditions 2–5 are unchanged, and the post-sync check (condition 5) stays **ping only**, to keep the login budget below.
+
+**Where the check runs in a cycle.** It runs before the CLI server is stopped. A cycle whose check fails is skipped: the Data API keeps serving, the state stays `serving`, and the failure backoff (A3) applies. A target that is down then never causes an outage. M3-AC3's order is reworded to match.
+
+**Interface for the SE.** The strategy's existing `pingTarget` seam becomes `pingTarget(phase: 'before' | 'after') => Promise<ProbeResult>`.
+- The default for `'before'` runs ping, then the session probe. The default for `'after'` runs the ping only.
+- An injected `pingTarget` replaces both defaults. QA's unit and integration tests inject a zero-argument function, so they never reach the network and don't need to change.
+- The probe goes in `probes.ts`, next to `pingSyncTarget`, with its own `FetchLike` parameter for unit tests.
+- `ProbeResult.detail` carries a classification: `unreachable:<code>`, `http:<status>`, `auth:403` or `rate-limited:<retry-after s>`.
+
+**Security** (ADR-0008 holds; nothing new leaves the container):
+- The password goes only to `JOPLIN_SERVER_URL`, the destination the CLI already sends it to, over the same internal network. It's read from the in-memory config, never put in argv or env, and never logged.
+- The returned session `id` is a bearer credential. It's discarded at once: never stored, never logged, never reused.
+- The supervisor logs the method, the path `/api/sessions`, the status and the error code. It never logs headers or bodies. `JOPLIN_SERVER_URL` already has no query and no userinfo (`config.ts`), and the log line still goes through `redact.ts`.
+- The Data API token is not involved.
+- Session rows expire server-side after 12 h (`upstream:packages/server/src/models/SessionModel.ts:10`). There's no API logout route at server 3.7.2, so we leave them to expire, as upstream's clients do.
+
+**Login budget.** The server allows 10 session logins per minute per client IP, counting every request, not only failures (`upstream:packages/server/src/utils/request/limiterLoginBruteForce.ts`, `bruteForceLimiter.ts`). The client IP is `X-Real-IP`, which our `web` proxy sets per client (`deploy/web/Caddyfile`, `upstream:packages/server/src/utils/requestUtils.ts:166-169`).
+- A cycle costs 2 logins: the probe and the CLI's own login. The trigger scheduler (M3-S2) therefore starts cycles at least 30 s apart, which keeps normal operation at ≤ 4 logins per minute.
+- `requestSync()` itself (M3-S1) doesn't throttle.
+- Restart attempts after crashes aren't spaced (backoff 1, 2, 4, 8, 16 s), so a crash loop can reach the limit (5 attempts × 2 logins in ~31 s). The 429 that follows delays only the headless itself, because the limiter is keyed per client IP. The user's other devices are unaffected as long as the user's front keeps our `X-Real-IP`.
+- A 429 from the probe is a failure, not a crash. The next attempt waits `max(backoff, Retry-After)`.
+- The throwaway test server sets `JOPLIN_IS_TESTING=1`, which disables the limiter, so the spacing is a unit-tested property (M3-AC3).
+
+**Residual window (narrowed).** A1's accepted window is unchanged in kind: the routes fail after the probe, stay unreachable for the rest of the sync, and the post-sync ping still answers. The next cycle's probe catches it, so the delay is at most one cycle. The case `ac1-ping-only` tests (the routes broken before the sync) is now detected.
+
+**Rejected:**
+- **A post-sync session probe as well.** It makes 3 logins per cycle. Restart attempts after crashes (backoff 1, 2, 4, 8 s) aren't spaced, so a crash loop would cross upstream's 10 per minute well before `degraded`. The window it would close is the one A1 already accepts.
+- **Timing heuristics** (a failing sync takes ~2 min of retries). A slow server or a large delta looks the same.
+- **A sentinel item checked through `joplin status`.** It writes into the user's data, and it can't tell a no-op sync apart.
+- **Accepting the case as undetectable.** A1 promised the contract case. This is the fallback if the user rejects O14: A1 then records the case as a known limitation, and QA turns `ac1-ping-only` into a test that documents the limitation (the L6 pattern).
+
+**Upstream-first (replaces A1's proposal, which is more precise now).** U32: give `joplin sync` a non-zero exit code when the synchronizer caught any error, retryable ones included, for example by passing `throwOnError` (or a new `failOnError`) from `command-sync.ts` and by tracking `hasCaughtError` (`Synchronizer.ts:1206`). With that, the session probe, the pings and the report-line parsing could all go. The draft lives in ARCHITECTURE §10.1; the user files it.
+
+**Upgrade impact.** This adds one consumed interface: `POST /api/sessions` (request `{email,password}`, response `{id,user_id}`). It's the first call every Joplin client makes and has been stable since server 2.x (reuse map row 2, stability **High**). If it changes, the supervisor never becomes ready: fail-safe and visible. Detection: the M1-S5 `ac14`/`ac15` contract cases (ready through a real server) and `ac1-ping-only` with its pass-mode positive control.
+
+**Verification:** `ac1-ping-only` (contract, never ready behind the ping-only proxy; positive control ready in pass mode); unit tests of the probe in `packages/headless/src/probes.test.ts` (200 with an id passes; 200 without an id, 403, 429 with Retry-After, 5xx, reset and timeout fail with the right `detail`; no password, session id or body in any log line, NEG: a planted marker in the password is searched for in the output); M3-AC3 (the check before stopping the server, the 30 s spacing).
+
+### A3. Crash versus failure, and what `degraded` does (Q1, Q2)
+- **Q2: QA's Interpretation 1 is confirmed.**
+  - A **crash** is a CLI child that ends with a non-zero code, or by a signal the supervisor didn't send, or a `server start` that ends without being stopped.
+  - A **failure** is an attempt that ends without a crash and without success: the target check fails (A2), the sync verdict is negative (A1), or a probe times out.
+  - Failures and crashes share one backoff, `min(2^(n-1) s, 60 s)`, reset by a successful attempt. **Only crashes count toward `degraded`**: 5 in any 120 s window. A sync target that is down or misbehaving only backs off, however long it lasts. Before the first success the state stays `starting`/`syncing`. While serving, a failed cycle is skipped (A2) and the Data API keeps serving the last good data. `/status` (M3-S5) reports the last failure and the age of the last good sync.
+- **Q1: `degraded` recovers by itself.**
+  - In `degraded` the supervisor stays up, keeps `/healthz` at 503 `{"state":"degraded",…}`, and makes at most one attempt per 60 s.
+  - An attempt that succeeds (the Data API serves) returns it to `serving`, sets `/healthz` back to 200 and clears the crash window.
+  - Reasons: the typical crash cause on the Pi (an OOM kill under the container memory limit) is often transient. Podman restart policies don't act on a running container, and a healthcheck only reports, so "wait for a restart" would need an operator for a fault that has gone away. At one attempt per 60 s the loop can't burn resources.
+  - A crash during `degraded` keeps it there.
+  - Later degraded *reasons* that need an operator (`e2ee-password`, M3-AC5; `sync-auth`, A4) use the same at-most-once-per-60 s retry. Retrying is cheap, and it recovers when the fix is made on the server side.
+
+### A4. Authentication failures (Q4)
+**The text is derived from the source, not measured.**
+- A wrong email or password makes the server throw `ErrorForbidden('Invalid email or password')` (403, `upstream:packages/server/src/models/SessionModel.ts:50`).
+- The client turns the JSON `error` into a `JoplinApiError` with that message (`upstream:packages/lib/JoplinServerApi.ts:278-281`). `Synchronizer` adds it to the report as non-retryable, and `reportToLines` prints `error.toString()`. So CLI 3.7.1 prints `Last error: Error: Invalid email or password`, possibly mid-line, because the report lines are joined with spaces (`command-sync.ts:185-188`).
+- Variants:
+  - an account with MFA: `Error: Invalid authentication code` (`SessionModel.ts:53`);
+  - an application ID used as the username: `Error: Invalid application or application password` (`upstream:packages/server/src/models/ApplicationModel.ts:176`);
+  - a rate-limited login: `Error: Too many login attempts. Please try again in N seconds.` (429).
+
+**Decision: the supervisor doesn't match on this text.**
+- A `Last error:` line of any kind keeps failing the verdict (A1 condition 3), as today.
+- Authentication is classified from the A2 probe's **HTTP status** (`403` → `auth:403`). A status code is a more stable interface than an English message, and the probe sees it before the CLI does, without starting `joplin sync`.
+- No new consumed string.
+
+**Story placement.**
+- M3-S1 needs nothing beyond A2: a 403 is a failure like any other (A3) and backs off.
+- Classifying it as `degraded` with reason `sync-auth` is new criterion **M3-AC18 in M3-S4** (secrets and configuration). A wrong `joplin_password` secret is a configuration error, and that story already owns the secret files. M3-AC18 measures the real 403 against the throwaway server.
+
+### A5. Seams fixed by these rulings (for QA and the SE)
+- `pingTarget(phase)` (A2). The state names stay as in the AC.
+- A `degraded` `/healthz` body may carry `reason` (`crash-loop`, and later `e2ee-password`, `sync-auth`). Tests assert `state`, and `reason` only where an AC names it.

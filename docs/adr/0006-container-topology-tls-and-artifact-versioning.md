@@ -41,7 +41,7 @@
   - `--cap-drop=ALL`, `no-new-privileges`
   - memory limits (`web` 128 MiB, `headless` 768 MiB)
   - a healthcheck (in the compose file, not an image `HEALTHCHECK`; amendment of 2026-10-05)
-  - **a reaping init as PID 1** (`init: true` in compose / tini). Required by S3's zombie finding.
+  - **a reaping init as PID 1** (`init: true` in compose / tini). Required by S3's zombie finding. *Amended 2026-12-16:* the runtime's init, not one baked into the image (see Amendments).
 - **Volumes:**
   - `headless-data` (profile `0700`, pre-upgrade snapshots)
   - `caddy-data` (only with the ACME option)
@@ -152,3 +152,21 @@ Many catalogs (Umbrel, Unraid, TrueNAS) can't express the `internal: true` `back
   - **Revisit trigger:** the user's smoke test through the real tunnel (M5-AC11) reports a first web sync as unacceptably slow. A story then measures `encode` on `/joplin-server/api/*` only, under `--memory 128m` with C5 and the M1-AC11 rate-limit tests unchanged, and adopts it only if C5 still passes and the transfer time of a representative E2EE sync drops measurably.
 - **Healthcheck location.** The hardening item "a healthcheck" is met by a compose `healthcheck` per service, not by an image `HEALTHCHECK`: podman's default OCI image format drops `HEALTHCHECK` (with a warning), so it wouldn't be portable across podman and docker. The `web` image ships busybox `wget` for this (`deploy/web/README.md`). Verification moves to M1-AC18 (M1-S6), which now requires every service to be `healthy` before tests start, with a NEG.
 
+
+## Amendments (2026-12-16, M3-S1 Q5: which init reaps)
+**Question** (`docs/test-plans/M3-S1.md` Q5): does "the image runs with a reaping init" (M3-AC2) mean the runtime's init (`podman run --init`, compose `init: true`) or an init baked into the image (tini as `ENTRYPOINT`)?
+
+**Decision: the runtime's init.** The `headless` image does not carry an init of its own.
+- **The reaper.** Every way we ship the container sets the init: compose `init: true` (already in `tests/stack/compose.headless.yaml`, asserted by M1-S6 `ac18-compose-static`/`ac18`; M4/M5 carry it into the production compose and the docs). podman's `--init` injects `catatonit` as PID 1, docker's injects `docker-init` (tini).
+- **Forgetting the flag is visible, not silent.** As built in M1-S6, the supervisor logs `pidOneWarning` when it is PID 1 (`packages/headless/src/supervisor.ts`, contract `pid1-neg`/`pid1-pos`) and carries on.
+  - It doesn't refuse to start. Its own CLI children are direct children that it waits for. The remaining zombie risk is orphans that a CLI child leaves behind (S3), and the warning names it.
+  - Refusing to start would break `docker run` users on platforms whose UI has no init switch, for a risk the warning already names.
+- **M3-AC2 is read as:** "the container, as run by our compose (`init: true`), has a reaping init as PID 1". `ac2-init` tests exactly that.
+
+**Why not tini in the image:**
+- A baked `tini` plus the runtime flag gives two inits. tini then runs as PID 2 and needs `-s` (subreaper) to reap at all. Orphans are re-parented to it rather than to PID 1, so "PID 1 reaps" would no longer describe the container, and `ac2-init`'s assertion would have to change.
+- It adds a package to an image we keep minimal (arm64 + amd64), for a case the warning already covers.
+
+**Revisit trigger:** a supported deployment target (M5 catalogs, for example a NAS UI) that can't set an init. Then add `tini -s --` as the `ENTRYPOINT` (MIT licence, AGPL-compatible) and have QA's `ac2-init` accept "PID 1 or the image's subreaper".
+
+**Upgrade impact:** none; no upstream interface is involved.
