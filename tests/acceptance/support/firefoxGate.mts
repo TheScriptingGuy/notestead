@@ -5,6 +5,7 @@
 // applying it to the real file, the way browserGate.mts does for Chromium. Findings start with the rule's name (F1 to F8).
 import { isBrowserInstall, neutralisesSources, topLevelConjuncts } from './browserGate.mts';
 import type { GateJob, GateStep } from './browserGate.mts';
+import { nightlyCharacterisationId } from './nightlyCharacterisation.mts';
 
 export const isFirefoxInstall = (s: GateStep): boolean => /\bplaywright\s+install\b[^\n]*\bfirefox\b/.test(s.run ?? '');
 const isE2eStep = (s: GateStep): boolean => /\bplaywright\s+test\b/.test(s.run ?? '');
@@ -56,7 +57,8 @@ export const firefoxFindings = (jobs: GateJob[]): string[] => jobs.flatMap(job =
 		if (reason === '' || !reason.includes('ADR-0007 A6')) out.push(`F2: ${where(job, s)}: NOTESTEAD_FIREFOX_OFF_REASON must be set and name ADR-0007 A6 (found ${JSON.stringify(reason)})`);
 		if (install.id && (s.if ?? '').includes(`steps.${install.id}.`)) out.push(`F2: ${where(job, s)}: its if: must not depend on the Firefox install step`);
 		if (s.continueOnError) out.push(`F2: ${where(job, s)}: the gated E2E step must not have continue-on-error`);
-		if (s.env.NOTESTEAD_E2E_OUT !== undefined) out.push(`F2: ${where(job, s)}: the gated E2E step must not set NOTESTEAD_E2E_OUT (it writes the default results directory)`);
+		// The nightly characterisation step writes its own directory (docs/test-plans/CC-CHAR.md D2; its value is rule C3 of nightlyCharacterisation.mts).
+		if (s.env.NOTESTEAD_E2E_OUT !== undefined && s.id !== nightlyCharacterisationId) out.push(`F2: ${where(job, s)}: the gated E2E step must not set NOTESTEAD_E2E_OUT (it writes the default results directory)`);
 	}
 
 	// F3: the characterisation step

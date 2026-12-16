@@ -1,6 +1,7 @@
 // SEARCH-1 M2-AC37 (docs/test-plans/SEARCH-1.md D4 to D7, docs/backlog/M2.md §SEARCH-1): a characterisation, never gating, of the defect "a note
 // that is downloaded and decrypted while a search-index run is in progress stays out of the FTS index until the next trigger" in the real web bundle.
-// Tag @characterisation @search-1: it runs only with NOTESTEAD_CHARACTERISATION_TESTS=1 (playwright.config.ts), on the Pi, one variant per command:
+// Tag @characterisation @pi-campaign @search-1: it runs only with NOTESTEAD_CHARACTERISATION_TESTS=1 and never with CI set (playwright.config.ts;
+// docs/test-plans/CC-CHAR.md D3: no CI budget fits a campaign, so the nightly's characterisation step leaves it out), on the Pi, one variant per command:
 //   NOTESTEAD_CHARACTERISATION_TESTS=1 corepack yarn playwright test tests/e2e/search-1/search-index-overlap.spec.ts --grep S1-37-HELD
 // The titles start with the ID and a space so that --grep "S1-37-BULK " does not match S1-37-BULKCTL.
 //
@@ -510,9 +511,9 @@ const campaign = (id: keyof typeof PLANS, opts: { calibration?: boolean } = {}) 
 test.describe('SEARCH-1 search index overlap in the web app (characterisation)', () => {
 	test.describe.configure({ mode: 'default' });
 
-	test('S1-37-CAL calibration: 5 held attempts at 8.0 to 10.0 s after the arming click, then 2 bulk attempts', { tag: ['@characterisation', '@search-1'] }, campaign('CAL', { calibration: true }));
-	test('S1-37-HELD the held download: the target decrypts while the armed run is in progress', { tag: ['@characterisation', '@search-1'] }, campaign('HELD'));
-	test('S1-37-NEG the same flow with the release after the arming run ended', { tag: ['@characterisation', '@search-1'] }, campaign('NEG'));
-	test('S1-37-BULK a burst of N encrypted notes downloaded in one web sync', { tag: ['@characterisation', '@search-1'] }, campaign('BULK'));
-	test('S1-37-BULKCTL the bulk flow with N = 3', { tag: ['@characterisation', '@search-1'] }, campaign('BULKCTL'));
+	test('S1-37-CAL calibration: 5 held attempts at 8.0 to 10.0 s after the arming click, then 2 bulk attempts', { tag: ['@characterisation', '@pi-campaign', '@search-1'] }, campaign('CAL', { calibration: true }));
+	test('S1-37-HELD the held download: the target decrypts while the armed run is in progress', { tag: ['@characterisation', '@pi-campaign', '@search-1'] }, campaign('HELD'));
+	test('S1-37-NEG the same flow with the release after the arming run ended', { tag: ['@characterisation', '@pi-campaign', '@search-1'] }, campaign('NEG'));
+	test('S1-37-BULK a burst of N encrypted notes downloaded in one web sync', { tag: ['@characterisation', '@pi-campaign', '@search-1'] }, campaign('BULK'));
+	test('S1-37-BULKCTL the bulk flow with N = 3', { tag: ['@characterisation', '@pi-campaign', '@search-1'] }, campaign('BULKCTL'));
 });
