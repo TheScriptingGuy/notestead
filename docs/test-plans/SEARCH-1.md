@@ -686,3 +686,18 @@ Open items, none of them blocking:
 - the lead's check of the M2-AC38 text;
 - L26 occurrence 1 for the architect's L26 text and the milestone review;
 - STATUS's earlier item for ci-cd: no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS`, so AC37 has never run on CI.
+
+## Addendum: CC-CHAR (QA, 2026-12-16): M2-AC37 stays Pi-only; the CI-T-03 ruling revised
+- The user decided on 2026-12-16 that the `@characterisation` specs run in the scheduled nightly. **M2-AC37 (`S1-37-*`) is the exception, and it does not run on CI** (`docs/test-plans/CC-CHAR.md` D1):
+  - no CI budget fits a campaign (38 to 90 min against CI-T-03's 25 min);
+  - a CI-sized subset of one to three attempts cannot measure a rate. The Pi rate was 8 of 25, and CI's headless cycle would need its own calibration.
+  - The orchestrator reports this narrowing to the user. A CI campaign job with its own budget remains possible as a new story (CC-CHAR D1).
+- **D9 and A5 are superseded as follows:**
+  - the five S1-37 tests now also carry `@pi-campaign`, and `playwright.config.ts` excludes that tag whenever `CI` is set (CC-CHAR D3);
+  - the Pi commands above are unchanged (`NOTESTEAD_CHARACTERISATION_TESTS=1 … --grep S1-37-<variant>`).
+- **The CI-T-03 ruling is revised and not loosened** (CC-CHAR D4):
+  - E2 now requires `@pi-campaign`;
+  - E3 also checks the config with `CI` set and every opt-in variable at `1`;
+  - E4 no longer forbids `NOTESTEAD_CHARACTERISATION_TESTS`, because the nightly sets it for H-SWU-01 and FL1-C01. It now forbids naming the tag, `--grep-invert`/`grepInvert`, another Playwright config, and setting or unsetting `CI`.
+  - The 25-minute bound for every CI-run spec is unchanged. CI-T-03b holds 19 negative controls.
+- The open item "no workflow sets `NOTESTEAD_CHARACTERISATION_TESTS`, so AC37 has never run on CI" is closed: AC37 is not run on CI by decision. The sign-off row "x64 (CI): not planned" stands.

@@ -13,6 +13,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { parse } from 'yaml';
+import { isNightlyCharacterisation } from '../support/nightlyCharacterisation.mts';
 import { repoRoot } from '../support/repo.mts';
 
 const contract = 'docs/test-plans/M1-S8.md §e2e.yml contract';
@@ -167,11 +168,14 @@ describe('M1-AC22 e2e.yml (static)', () => {
 			const pw = playwrightSteps(jobsOn(jobs, runner));
 			assert.ok(pw.length > 0, `no step on ${runner} runs \`corepack yarn playwright test\``);
 			for (const { job, step, args } of pw) {
-				const bad = args.filter(a => forbiddenPw.some(f => a === f || a.startsWith(`${f}=`)));
+				// The nightly's characterisation step (docs/test-plans/CC-CHAR.md D2) is narrowed by design, to exactly `--grep @characterisation`;
+				// its other rules are CC-01 to CC-05. Any other argument, or the same arguments on another step, still counts as narrowing.
+				const characterisation = isNightlyCharacterisation(step.id, args);
+				const bad = characterisation ? [] : args.filter(a => forbiddenPw.some(f => a === f || a.startsWith(`${f}=`)));
 				assert.deepEqual(bad, [], `${where(job, step)} narrows the run`);
 				assert.ok((step.env.NOTESTEAD_WEB_ARTIFACT ?? '') !== '', `${where(job, step)}: NOTESTEAD_WEB_ARTIFACT is not set (the walking skeleton refuses fixture F3)`);
 			}
-			const missing = specFiles().filter(f => !pw.some(p => covers(filters(p.args, pwValued), f)));
+			const missing = specFiles().filter(f => !pw.some(p => !isNightlyCharacterisation(p.step.id, p.args) && covers(filters(p.args, pwValued), f)));
 			assert.deepEqual(missing, [], `specs not run on ${runner}`);
 		});
 

@@ -152,7 +152,7 @@ jobs:
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    timeout-minutes: 240
     permissions:
       contents: read
     steps:
@@ -330,6 +330,22 @@ jobs:
           NOTESTEAD_FIREFOX: '0'
           NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'
         run: corepack yarn playwright test
+
+      # CC-CHAR (user decision 2026-12-16, narrowed by docs/test-plans/CC-CHAR.md D1 to D5): H-SWU-01 and FL1-C01 run in the nightly only,
+      # in their own step with their own budget and results directory. It decides the job (no continue-on-error).
+      - name: E2E characterisation specs (nightly only)
+        id: e2e-characterisation
+        if: ${{ github.event_name == 'schedule' && !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' }}
+        timeout-minutes: 60
+        env:
+          NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
+          NOTESTEAD_NETWORK_TESTS: ${{ steps.network.outputs.enabled == 'true' && '1' || '0' }}
+          NOTESTEAD_PLUGIN_DRIFT: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          NOTESTEAD_CHARACTERISATION_TESTS: '1'
+          NOTESTEAD_E2E_OUT: test-results/e2e-characterisation
+          NOTESTEAD_FIREFOX: '0'
+          NOTESTEAD_FIREFOX_OFF_REASON: 'M2-AC18 Firefox is a non-gating characterisation (ADR-0007 A6)'
+        run: corepack yarn playwright test --grep @characterisation
 
       # ADR-0007 A6 (M2-S7 D6', D10): Firefox's two smoke tests run after the gated run, with their own results
       # directory, and never decide the job (continue-on-error). It is a test step, so the upload gate below comes after it

@@ -6,9 +6,11 @@
 // - Workers: 1 locally (the Pi's one-heavy-job rule); CI decides. Retries: 0 locally, 1 in CI (flake policy,
 //   docs/testing/strategy.md §6).
 // - @network tests (internet access) run only with NOTESTEAD_NETWORK_TESTS=1: nightly and on pin bumps in CI (docs/test-plans/M2-S4.md D8).
-// - @characterisation tests (H-SWU-01) run only with NOTESTEAD_CHARACTERISATION_TESTS=1: locally in a QA verify of a story that touches the worker,
-//   the bundle or deploy/web (docs/test-plans/M2-S5.md RU-25). RU-25's nightly CI run was never wired: no workflow sets the variable
-//   (docs/test-plans/SEARCH-1.md Asks A5), and while a CI-T-03 timeout exemption exists, CI-T-03a fails if one does.
+// - @characterisation tests (H-SWU-01, FL1-C01) run only with NOTESTEAD_CHARACTERISATION_TESTS=1: locally in a QA verify of a story that touches
+//   the worker, the bundle or deploy/web (docs/test-plans/M2-S5.md RU-25), and in CI in the scheduled nightly's own `e2e-characterisation` step
+//   (docs/test-plans/CC-CHAR.md D1, D2; CC-01 to CC-04).
+// - @pi-campaign tests (SEARCH-1 M2-AC37, S1-37-*: campaigns of 25 attempts, 65 to 90 min each) never run with CI set, whatever the variables say;
+//   on the Pi they run with NOTESTEAD_CHARACTERISATION_TESTS=1 (docs/test-plans/CC-CHAR.md D3; the CI-T-03 exemption's E3 checks it).
 // - Reports: the redacting reporter first (it redacts every attachment, the trace included, before anything copies
 //   it), then the not-run reporter, then list (console), HTML (playwright-report/) and JUnit (test-results/e2e/junit.xml) for CI.
 // - Not run counts as failed (M2-S1 r1 C3, docs/test-plans/M2-S5.md D9): when a `chromium` test fails, Playwright leaves the dependent
@@ -31,10 +33,12 @@ const ci = !!process.env.CI;
 // a scheduled run, not a per-commit gate (NOTESTEAD_CHARACTERISATION_TESTS=1; docs/test-plans/M2-S5.md RU-25).
 // @plugin-drift (M2-AC32-NET04, ADR-0011 R14) compares the real-plugin pins with master and runs in the scheduled nightly only
 // (NOTESTEAD_PLUGIN_DRIFT=1 as well as NOTESTEAD_NETWORK_TESTS=1), so a plugin release never blocks a Joplin bump PR.
+// @pi-campaign (docs/test-plans/CC-CHAR.md D3) is excluded whenever CI is set: no CI budget fits those campaigns, so no variable enables them there.
 const excludedTags = (env: NodeJS.ProcessEnv): RegExp | undefined => {
 	const tags = [
 		...(env.NOTESTEAD_NETWORK_TESTS === '1' ? [] : ['@network']),
 		...(env.NOTESTEAD_CHARACTERISATION_TESTS === '1' ? [] : ['@characterisation']),
+		...(env.NOTESTEAD_CHARACTERISATION_TESTS === '1' && !env.CI ? [] : ['@pi-campaign']),
 		...(env.NOTESTEAD_PLUGIN_DRIFT === '1' ? [] : ['@plugin-drift']),
 	];
 	return tags.length > 0 ? new RegExp(tags.join('|')) : undefined;

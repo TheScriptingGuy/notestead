@@ -5,10 +5,10 @@
 // has a timeout, every spec is bounded, a test plus its CI retry fits the run's global timeout, and the global timeout
 // ends Playwright at least four minutes before the E2E step does.
 // CI-T-01: playwright.config.ts uses the constants of tests/e2e/support/timeouts.ts. CI-T-02: the global timeout fits the
-// step limit of e2e.yml. CI-T-03: no spec sets a timeout above longSpecTimeoutMs (a describe's, a `setTimeout`'s, and also a per-test
+// step limit of e2e.yml (the gated `e2e` step, and the nightly's `e2e-characterisation` step, CC-CHAR D2). CI-T-03: no spec sets a timeout above longSpecTimeoutMs (a describe's, a `setTimeout`'s, and also a per-test
 // `{ timeout }` option, review CI-M2-S2-r1 C4); the M2-S2 specs use it. Only an exact (file, expression) pair of a spec that CI never
 // runs may exceed it (tests/acceptance/support/characterisationTimeouts.mts, conditions E1 to E4; CI-T-03a checks them on the repo,
-// CI-T-03b shows each one withdraws the exemption; docs/test-plans/SEARCH-1.md, "CI-T-03 ruling"). CI-T-04: two
+// CI-T-03b shows each one withdraws the exemption; docs/test-plans/SEARCH-1.md, "CI-T-03 ruling", revised by docs/test-plans/CC-CHAR.md D4). CI-T-04: two
 // attempts of the longest spec fit the global timeout.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -37,21 +37,24 @@ const loadTimeouts = async (): Promise<Timeouts> => {
 
 interface LoadedConfig { globalTimeout?: number; grepInvert?: unknown; use?: { actionTimeout?: number; navigationTimeout?: number } }
 
-// The config as Playwright would see it, evaluated with CI set or not (it reads process.env.CI when it is loaded), and with
-// NOTESTEAD_CHARACTERISATION_TESTS unset, as every CI run has it (CI-T-03a, E4), whatever the shell running this suite has.
-const loadConfig = async (ci: boolean): Promise<LoadedConfig> => {
-	const saved = process.env.CI;
-	const savedCharacterisation = process.env.NOTESTEAD_CHARACTERISATION_TESTS;
+// The config as Playwright would see it, evaluated with CI set or not (it reads process.env when it is loaded), with every
+// opt-in variable unset, whatever the shell running this suite has; or, with optIn, with each of them at '1': the most a
+// workflow can enable (CI-T-03a, E3; CC-CHAR D4).
+const optInVariables = ['NOTESTEAD_CHARACTERISATION_TESTS', 'NOTESTEAD_NETWORK_TESTS', 'NOTESTEAD_PLUGIN_DRIFT', 'NOTESTEAD_FIREFOX'];
+const loadConfig = async (ci: boolean, optIn = false): Promise<LoadedConfig> => {
+	const names = ['CI', ...optInVariables];
+	const saved = new Map(names.map(n => [n, process.env[n]]));
+	for (const n of names) delete process.env[n];
 	if (ci) process.env.CI = '1';
-	else delete process.env.CI;
-	delete process.env.NOTESTEAD_CHARACTERISATION_TESTS;
+	if (optIn) for (const n of optInVariables) process.env[n] = '1';
 	try {
-		const module = (await import(`${pathToFileURL(configPath).href}?ci=${ci}`)) as { default: LoadedConfig };
+		const module = (await import(`${pathToFileURL(configPath).href}?ci=${ci}&optIn=${optIn}`)) as { default: LoadedConfig };
 		return module.default;
 	} finally {
-		if (saved === undefined) delete process.env.CI;
-		else process.env.CI = saved;
-		if (savedCharacterisation !== undefined) process.env.NOTESTEAD_CHARACTERISATION_TESTS = savedCharacterisation;
+		for (const [n, v] of saved) {
+			if (v === undefined) delete process.env[n];
+			else process.env[n] = v;
+		}
 	}
 };
 
@@ -61,14 +64,19 @@ const specFiles = (dir: string): string[] => readdirSync(dir, { withFileTypes: t
 	return e.name.endsWith('.spec.ts') ? [path] : [];
 });
 
-// The e2e step of .github/workflows/e2e.yml (id: e2e) and its timeout-minutes.
-const e2eStepMinutes = (): number => {
+// The timeout-minutes of each step of .github/workflows/e2e.yml with this id (the gated `e2e` step; the nightly's `e2e-characterisation`).
+const stepMinutes = (id: string): number[] => {
 	const doc = parse(readFileSync(e2eWorkflow, 'utf8')) as { jobs?: Record<string, { steps?: { id?: string; 'timeout-minutes'?: unknown }[] }> };
-	const steps = Object.values(doc.jobs ?? {}).flatMap(j => j.steps ?? []).filter(s => s.id === 'e2e');
-	assert.equal(steps.length, 1, 'e2e.yml has exactly one step with id: e2e');
-	const minutes = steps[0]['timeout-minutes'];
-	assert.equal(typeof minutes, 'number', 'the e2e step has a numeric timeout-minutes');
-	return minutes as number;
+	const steps = Object.values(doc.jobs ?? {}).flatMap(j => j.steps ?? []).filter(s => s.id === id);
+	return steps.map(s => {
+		assert.equal(typeof s['timeout-minutes'], 'number', `the ${id} step has a numeric timeout-minutes`);
+		return s['timeout-minutes'] as number;
+	});
+};
+const e2eStepMinutes = (): number => {
+	const minutes = stepMinutes('e2e');
+	assert.equal(minutes.length, 1, 'e2e.yml has exactly one step with id: e2e');
+	return minutes[0];
 };
 
 // A timeout expression in a spec: a number, `longSpecTimeoutMs`, or a product/sum of them.
@@ -100,6 +108,7 @@ const exemptionInputs = async (exemption: TimeoutExemption): Promise<ExemptionIn
 		source: existsSync(path) ? readFileSync(path, 'utf8') : undefined,
 		grepInvertLocal: (await loadConfig(false)).grepInvert,
 		grepInvertCi: (await loadConfig(true)).grepInvert,
+		grepInvertCiOptIn: (await loadConfig(true, true)).grepInvert,
 		ciTexts: [
 			...githubFiles(join(repoRoot, '.github')).map((f): [string, string] => [relative(repoRoot, f), readFileSync(f, 'utf8')]),
 			...Object.entries(scripts).map(([name, text]): [string, string] => [`package.json scripts.${name}`, text]),
@@ -151,11 +160,13 @@ describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => 
 		assert.ok(t.navigationTimeoutMs > 0 && t.navigationTimeoutMs <= 120_000, `a navigation fails within two minutes (${t.navigationTimeoutMs} ms)`);
 	});
 
-	it('CI-T-02 the CI global timeout ends Playwright at least four minutes before the E2E step does', async () => {
+	it('CI-T-02 the CI global timeout ends Playwright at least four minutes before the E2E step (and the nightly characterisation step) does', async () => {
 		const t = await loadTimeouts();
-		const minutes = e2eStepMinutes();
-		const limit = (minutes - marginMinutes) * 60_000;
-		assert.ok(t.ciGlobalTimeoutMs <= limit, `ciGlobalTimeoutMs ${t.ciGlobalTimeoutMs / 60_000} min must be at most ${minutes - marginMinutes} min: the step has ${minutes} min and ${marginMinutes} min cover the reporters' onEnd/onExit and the upload gate (the global deadline also bounds globalTeardown; F-B1) (${plan} Budget)`);
+		const steps: [string, number][] = [['e2e', e2eStepMinutes()], ...stepMinutes('e2e-characterisation').map((m): [string, number] => ['e2e-characterisation', m])];
+		for (const [id, minutes] of steps) {
+			const limit = (minutes - marginMinutes) * 60_000;
+			assert.ok(t.ciGlobalTimeoutMs <= limit, `${id}: ciGlobalTimeoutMs ${t.ciGlobalTimeoutMs / 60_000} min must be at most ${minutes - marginMinutes} min: the step has ${minutes} min and ${marginMinutes} min cover the reporters' onEnd/onExit and the upload gate (the global deadline also bounds globalTeardown; F-B1) (${plan} Budget; docs/test-plans/CC-CHAR.md D2)`);
+		}
 	});
 
 	it('CI-T-03 no spec sets a timeout above longSpecTimeoutMs, and the three M2-S2 specs use it', async () => {
@@ -168,7 +179,7 @@ describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => 
 		}
 	});
 
-	it('CI-T-03a every timeout exemption is used, and holds: exact expression, only @characterisation tests, excluded by default, never enabled on CI', async () => {
+	it('CI-T-03a every timeout exemption is used, and holds: exact expression, only @pi-campaign tests, excluded locally by default and always with CI set, never bypassed by a workflow', async () => {
 		for (const e of timeoutExemptions) {
 			const problems = exemptionProblems(await exemptionInputs(e));
 			assert.deepEqual(problems, [], `${e.file}: the CI-T-03 exemption (${e.reason}) does not hold:\n${problems.join('\n')}`);
@@ -181,27 +192,37 @@ describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => 
 		assert.equal(exempt.length, timeoutExemptions.length, 'each listed exemption covers exactly one timeout');
 	});
 
-	// CI-T-03b: the negative controls of the exemption (docs/test-plans/SEARCH-1.md, "CI-T-03 ruling"). Synthetic inputs,
+	// CI-T-03b: the negative controls of the exemption (docs/test-plans/SEARCH-1.md, "CI-T-03 ruling"; CC-CHAR D4). Synthetic inputs,
 	// so each condition is shown to withdraw the exemption without editing the repo.
-	it('CI-T-03b a characterisation timeout exemption is withdrawn when any of its conditions fails (negative controls)', () => {
+	it('CI-T-03b a Pi-campaign timeout exemption is withdrawn when any of its conditions fails (negative controls)', () => {
 		const exemption: TimeoutExemption = { file: 'tests/e2e/x/long.spec.ts', expression: 'longMs()', reason: 'control' };
-		const tagged = (title: string): string => `test('${title}, with a comma', { tag: ['@characterisation', '@x'] }, run);`;
+		const tagged = (title: string): string => `test('${title}, with a comma', { tag: ['@characterisation', '@pi-campaign', '@x'] }, run);`;
 		const good = `const run = async () => { test.setTimeout(longMs()); };\ntest.describe('d', () => {\n${tagged('A')}\n${tagged('B')}\n});\n`;
-		const base: ExemptionInputs = { exemption, source: good, grepInvertLocal: /@network|@characterisation/, grepInvertCi: /@characterisation/, ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test']] };
-		assert.deepEqual(exemptionProblems(base), [], 'the control case itself holds');
-		assert.deepEqual(declaredTests(good), { total: 2, characterisation: 2 });
+		// The nightly's characterisation step (CC-CHAR D2) is allowed: it sets NOTESTEAD_CHARACTERISATION_TESTS and greps @characterisation.
+		const nightly = "      - id: e2e-characterisation\n        env:\n          NOTESTEAD_CHARACTERISATION_TESTS: '1'\n        run: corepack yarn playwright test --grep @characterisation";
+		const base: ExemptionInputs = { exemption, source: good, grepInvertLocal: /@network|@characterisation|@pi-campaign/, grepInvertCi: /@characterisation|@pi-campaign/, grepInvertCiOptIn: /@pi-campaign/, ciTexts: [['.github/workflows/e2e.yml', nightly], ['package.json scripts.test:contract', 'jest -c jest.contract.config.js'], ['.github/actions/setup/action.yml', '    description: >-\n      Node.js major for CI: 22 LTS']] };
+		assert.deepEqual(exemptionProblems(base), [], 'the control case itself holds (the nightly characterisation step, a jest -c script and prose that says "for CI:" included)');
+		assert.deepEqual(declaredTests(good), { total: 2, piCampaign: 2 });
 		const cases: [string, Partial<ExemptionInputs>, RegExp][] = [
 			['the spec is gone', { source: undefined }, /^E1 .* does not exist/],
 			['the expression was edited', { source: good.replace('longMs()', 'longMs() * 2') }, /^E1 .* no longer sets/],
-			['a CI-run test in the file (no tag)', { source: `${good}test('C', async () => {});\n` }, /^E2 .*1 of 3 tests are not tagged @characterisation/],
+			['a CI-run test in the file (no tag)', { source: `${good}test('C', async () => {});\n` }, /^E2 .*1 of 3 tests are not tagged @pi-campaign/],
+			['a nightly-run test in the file (@characterisation only)', { source: `${good}test('C', { tag: '@characterisation' }, run);\n` }, /^E2 .*1 of 3 tests are not tagged @pi-campaign/],
 			['a CI-run test in the file (another tag)', { source: `${good}test('C', { tag: '@network' }, run);\n` }, /^E2 .*1 of 3 tests/],
 			['a test.only without the tag', { source: `${good}test.only('C', run);\n` }, /^E2 .*1 of 3 tests/],
 			['no test at all', { source: 'test.setTimeout(longMs());\n' }, /^E2 .* declares no test/],
-			['the config runs characterisation tests locally', { grepInvertLocal: /@network/ }, /^E3 .*\(locally\)/],
+			['the config runs Pi campaigns locally by default', { grepInvertLocal: /@network/ }, /^E3 .*\(locally\)/],
 			['the config has no exclusion with CI set', { grepInvertCi: undefined }, /^E3 .*\(with CI set\)/],
-			['a workflow enables them', { ciTexts: [['.github/workflows/nightly.yml', "env:\n  NOTESTEAD_CHARACTERISATION_TESTS: '1'"]] }, /^E4 \.github\/workflows\/nightly\.yml mentions NOTESTEAD_CHARACTERISATION_TESTS/],
+			['the config runs Pi campaigns on CI once the opt-in variables are set', { grepInvertCiOptIn: /@network/ }, /^E3 .*every opt-in variable/],
+			['a workflow selects the tag', { ciTexts: [['.github/workflows/nightly.yml', 'run: corepack yarn playwright test --grep @pi-campaign']] }, /^E4 \.github\/workflows\/nightly\.yml mentions pi-campaign/],
 			['a workflow replaces the exclusion', { ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test --grep-invert @network']] }, /^E4 .* mentions --grep-invert/],
-			['a package.json script enables them', { ciTexts: [['package.json scripts.e2e', 'NOTESTEAD_CHARACTERISATION_TESTS=1 playwright test']] }, /^E4 package\.json/],
+			['a workflow loads another config', { ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test --config campaign.config.ts']] }, /^E4 .* mentions .*--config/],
+			['a workflow loads another config (-c)', { ciTexts: [['.github/workflows/e2e.yml', 'run: corepack yarn playwright test -c campaign.config.ts']] }, /^E4 .* mentions .*-c/],
+			['a workflow clears CI', { ciTexts: [['.github/workflows/e2e.yml', "        env:\n          CI: ''\n        run: corepack yarn playwright test"]] }, /^E4 .* mentions CI:/],
+			['a package.json script clears CI', { ciTexts: [['package.json scripts.e2e', 'CI= playwright test']] }, /^E4 package\.json .* mentions CI=/],
+			['a workflow unsets CI', { ciTexts: [['.github/workflows/e2e.yml', 'run: env -u CI corepack yarn playwright test']] }, /^E4 .* mentions -u CI/],
+			['a workflow unsets CI (unset)', { ciTexts: [['.github/workflows/e2e.yml', 'run: |\n  unset CI\n  corepack yarn playwright test']] }, /^E4 .* mentions unset CI/],
+			['a package.json script replaces the exclusion', { ciTexts: [['package.json scripts.e2e', 'playwright test --grep-invert x']] }, /^E4 package\.json/],
 		];
 		for (const [name, change, expected] of cases) {
 			const problems = exemptionProblems({ ...base, ...change });
