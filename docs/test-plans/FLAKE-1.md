@@ -894,3 +894,11 @@ All three are M2-AC16-03 at attempt 1, with the retry passing, on heads that con
   - the FLAKE-1 r2 lead minors.
 - **L25 is not reopened:** the user did not select it. Its tie stays as written, and M2-AC15-02 is not brought under it. Adding the `first-visit` diagnostic to M2-AC15-02, so that its failures can at least be classified, stays a QA follow-up.
 - **No new trigger in the `main` runs after the close-out data:** 49278873188 (push), 49372849270 and 49672125360 (nightlies) had no M2-AC16-03, M2-AC15-01 or M2-AC15-02 failure on either runner.
+
+## FL1-C01 in the scheduled nightly (CC-CHAR, QA, 2026-12-16)
+- FL1-C01 now runs in the nightly's own `e2e-characterisation` step on both runners, pending the ci-cd change of `docs/test-plans/CC-CHAR.md` (D1, D2).
+  - This answers the point "No CI characterisation run is requested now" above: the user asked for it on 2026-12-16.
+  - It asserts its controls only, as before. The 30 rows and their classes per runner go into the L25 record here (CC-CHAR D6).
+- **Duration watch:** 13.5 to 16 min on the Pi against a 25-min timeout.
+  - A CI run over 12.5 min is a QA review item.
+  - Over 20 min is a hard stop: QA rules on N before the next nightly.
