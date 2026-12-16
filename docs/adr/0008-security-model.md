@@ -121,3 +121,12 @@ A fifth fact since gate 1: 5. **The HTTPS front is Cloudflare Tunnel** (ADR-0006
 - In that deployment, Access is a required outer layer. The bearer token, the Origin allow-list, the rate limits, the trash-by-default rule and the `POST /notes` guards stay mandatory and unchanged.
 - **Open (O4):** if claude.ai connectors can only authenticate through OAuth (Access as the authorization server) and can't send our static bearer token, accepting a validated Access JWT in place of the bearer token on the tunnel path is a relaxation of this ADR. It needs the user's explicit approval and a further amendment, and is not assumed here.
 - Verification: M4-AC18, M5-AC14, M5-AC11 step 5 (all with negative controls).
+
+## Amendments (2026-12-16, M3-S1: the headless session probe)
+ADR-0003 A2 adds one more use of the sync password. Before each sync the supervisor sends `POST <JOPLIN_SERVER_URL>/api/sessions` with the account's email and password, to tell a working sync target from one whose `/api/ping` answers while its sync routes fail.
+- **Destination.** The password goes only where the CLI already sends it (`sync.9.path`), over the same internal network and `web` proxy. It comes from the supervisor's in-memory config, never argv, env or a file.
+- **The session id is a bearer credential.** It's discarded at once: never stored, logged or reused. It expires on the server after 12 h.
+- **Logs.** Method, path, status and error code only; never headers or bodies. Every line still passes through `redact.ts`. `web`'s access log already filters `X-Api-Auth`, and Caddy doesn't log request bodies.
+- **Data API token.** Not involved: it still never leaves the container.
+- **Login limiter.** The probe counts toward the server's 10 logins per minute per client IP (ADR-0003 A2 login budget).
+- **Verification:** the probe's unit tests (no password, session id or body in any log line, NEG: a planted marker in the password), M3-AC7's `/proc` and stdout probes (they cover the supervisor process).
