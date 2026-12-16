@@ -141,5 +141,5 @@ Run [49820176214](https://github.com/TheScriptingGuy/notestead/actions/runs/4982
 | `dns-timeline.json` includes the characterisation stack, not double-counted | 9 stacks, `e2e-characterisation/stack` once, 0 stalls | same, 0 stalls | OK |
 | L20 scan | 0 occurrences | 0 occurrences | OK |
 
-Firefox smoke (non-gating): 1 failed, 1 passed on each runner. It is outside CC-CHAR, and its owner reads it with M2-S7's characterisation.
+Firefox smoke (non-gating, outside CC-CHAR): M2-AC18-02 failed on both attempts on each runner, M2-AC18-01 passed. This is the same as the previous nightly 49672125360 (M2-AC18-02 failed on both runners, and M2-AC18-01 also failed on one), so it is not new with CC-CHAR. It stays in the non-gating Firefox characterisation (user decision 2026-12-16).
 
