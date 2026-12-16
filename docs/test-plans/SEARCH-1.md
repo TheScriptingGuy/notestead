@@ -266,7 +266,7 @@ Readiness for G1: AC35 and AC36 are green; the defect mechanism reproduces in No
 3. Each timeline parses, has exactly the D3 keys, a 32-hex `target`, at least one run, and a verdict in {`overlap`, `no-overlap`, `undetermined`}. `passed` must match the JUnit result of that attempt, and `headlessCycleMs` must equal the JUnit `cycle` annotation. No JUnit `search-timeline-error` annotation.
 4. WO-T: the tally tool on the downloaded artifacts prints `N timeline(s)`, one row per runner × verdict, and both D8 counts. P1 predicts that `overlap` attempts appear only where the headless cycle is near 8 to 10 s. **Any M2-AC6 failure with `no-overlap` is reported at once.**
 
-Until that run is recorded, M2-AC35 and M2-AC36 count as PASS on arm64 with x64 pending, under the definition of done. WO-4 needs no further gate from part 1.
+Until that run is recorded, M2-AC35 and M2-AC36 count as PASS on arm64 with x64 pending, under the definition of done. WO-4 needs no further gate from part 1. *(Superseded 2026-12-14, M2 close-out: x64 PASS, see post-campaign check item 6 and §"QA sign-off for SEARCH-1" (48027924330).)*
 
 ### Part 2: AC37 harness and calibration (WO-4, WO-5), executor (Sonnet), 2026-12-08, Pi arm64
 Branch `feat/SEARCH-1-ac37-browser`. Commits: `005ad5f` RED unit, `43c7f8c` RED spec, `c98f915` GREEN unit, `5774834` GREEN spec. Logs under `test-results/verify/search-1/wo4/` and `wo5/` (every log ends with `# duration N s; exit N`).

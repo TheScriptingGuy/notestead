@@ -835,3 +835,62 @@ FLAKE-1 reopens if M2-AC16-03 fails at attempt 1, on either runner, in any of th
    - The remaining "arm64 and x64" mentions are L20 (line 292), U21's second-shape paragraph (correct for (b)), U25 and U26. None of them comes from R11.
 
 **Next:** the lead's review of `feat/FLAKE-1-late-reload-watch`.
+
+## M2 close-out record (QA, 2026-12-14): L25 occurrences, the reopen trigger and M2-AC15-02
+- **Why this section exists:** lead review `docs/reviews/M2-closeout-r1.md` C4.
+- **Source:** the job logs of every e2e run since 2026-11-13, kept with the scripts in `~/joplin-web-app-work/ci-evidence/m2-closeout/`, plus the x64 artifacts of the three M2-AC16-03 runs below. The method is in `docs/test-plans/M2-closeout.md` §1.
+- **Two of the L25 occurrences and two of the three reopen triggers** came from scheduled or `main` runs that nobody reviewed, so this is their first record.
+
+### L25 occurrences, renumbered in run order
+Every one was attempt 1 and its retry passed. No run failed `first-visit-claim` on both attempts, and the Pi count is still 0 (FL1-C01 0 of 60), so no HARD STOP. The time after each `first-visit-claim` is how long after the last navigation started version 0 activated.
+
+| # | Run (event, date) | Runner | Classification | Earlier number |
+|---|---|---|---|---|
+| 1 | 47020085200 (schedule, 2026-12-03) | `ubuntu-26.04-arm` | F-d, unclassified (no diagnostic yet) | 1 |
+| 2 | 47813167089 (push, 2026-12-07) | `ubuntu-26.04` | `first-visit-claim`, 21 ms | 2 (above) |
+| 3 | **47832817596** (schedule, 2026-12-07) | `ubuntu-26.04-arm` | `first-visit-claim`, 15 ms | **new** |
+| 4 | 48027924330 (push, 2026-12-08) | `ubuntu-26.04-arm` | `first-visit-claim`, 8 ms | STATUS "3" |
+| 5 | 49036979990 (push, 2026-12-12) | `ubuntu-26.04-arm` | `first-visit-claim`, 20 ms | STATUS "4" |
+| 6 | **49145487812** (push, 2026-12-13) | `ubuntu-26.04-arm` | `first-visit-claim`, 15 ms | **new** |
+
+- **Count: 6.** arm64 5, x64 1.
+- **The review window**, from 47693369621, the first run with the diagnostic:
+  - arm64: **4 in 19 first attempts on `main`** (21.1 %, Wilson 95 % 8.5 to 43.3 %), or 4 in 28 counting the branch runs;
+  - x64: 1 in 19.
+- **Above the L25 review line** (about 1 in 10) on arm64. The architect's mitigation question is the user's decision D2 in `M2-closeout-r1`.
+
+### M2-AC15-02: the same cache-fill signature, outside the tie
+M2-AC15-02 failed at "Cache Storage `v1` holds every cacheable path of the online load" in three runs, each at attempt 1 with the retry passing:
+- 46141997311 (schedule, `ubuntu-24.04-arm`);
+- 47646950299 (schedule, `ubuntu-26.04-arm`);
+- 49129361057 (M2-S12a branch, `ubuntu-26.04`).
+
+The test has no `first-visit` diagnostic, so these are ordinary failures that cannot be classified. A QA follow-up adds the diagnostic. Whether M2-AC15-02 comes under the L25 tie is the user's call.
+
+### The reopen trigger fired three times on x64 (§"Reopen trigger")
+All three are M2-AC16-03 at attempt 1, with the retry passing, on heads that contain the reopen merge `b5f373c`. Evidence: `~/joplin-web-app-work/ci-evidence/<run>/x64/test-results/e2e/output/m2-s5-upgrade-M2-S5-bundle-1313e--changes-the-service-worker-chromium/`. **The artifacts expire between 2027-01-08 and 2027-01-13.**
+
+| Run (event) | What the evidence shows | Trigger item |
+|---|---|---|
+| 48354783568 (schedule, 2026-12-09, `5558e5e`) | `sw-settled.json`: settled after 7.2 s, `stall: false`. Then "the local profile opens" timed out after 60 s waiting for the `Add title` placeholder (`NoteScreen.waitOpen`, `upgrade.spec.ts:178`). The app had started (`browser-console-up.log`) | 4 |
+| 49009638682 (schedule, 2026-12-12, `c22ee93`) | **The first CI C-stall.** `sw-stall.json`: "Starting application after it: missing". The user reload was applied and the watch settled after 68.7 s (`stall: true`). Then the same `Add title` timeout | 3/4 |
+| 49264905186 (push, M2-S13 branch, 2026-12-14) | `Reloading page to make use of updated COOP/COEP Service Worker.` at 11:11:54. A `GET /` reached the container, but no main-frame navigation committed. The old page kept running, and the watch's verdict was `unknown`. The test ran to its 25-minute timeout (1 508 s), and no `sw-settled.json` was written. This is L22 shape (a), the uncommitted reload, **seen on x64 for the first time** | 1, 2, 5; and the wait was not bounded |
+
+- **Status:** FLAKE-1 **meets its reopen rule**. The timing of the reopen is the user's decision D4 (`M2-closeout-r1`).
+- **What has to be done before the artifacts expire**, whatever is decided: FU-F1-6, characterising the C-stall from 49009638682's `sw-stall.json`.
+- **Not yet shown:**
+  - the C-stall "handled and passed" proof that L22 (b), ADR-0005 and U21 wait for. 49009638682 handled the stall but failed at the next step;
+  - the late-branch end-to-end proof.
+- **L22 counts for the architect:** shape (b) has one handled x64 occurrence (49009638682). Shape (a) has its first x64 occurrence (49264905186).
+
+
+## FLAKE-1 reopened (user decision 2026-12-16, M2 milestone review)
+- **Reopened now, QA owner, alongside M3's first story** (`docs/backlog/STATUS.md`, "User decisions 2026-12-16"). The trigger is the three x64 runs in "M2 close-out record" above.
+- **First, whatever else is scheduled:** collect the artifacts of 49009638682 (the first CI C-stall, `sw-stall.json`, for FU-F1-6) and of 48354783568 and 49264905186 before **2027-01-08**. The x64 copies are already in `~/joplin-web-app-work/ci-evidence/<run>/x64/` (downloaded 2026-12-14); the arm64 artifacts of those runs are not.
+- **Scope for the reopened plan:**
+  - classify the three failures;
+  - bound the watch for the uncommitted-reload case (49264905186 waited 25 min);
+  - FU-F1-4, FU-F1-5 and FU-F1-6;
+  - the FLAKE-1 r2 lead minors.
+- **L25 is not reopened:** the user did not select it. Its tie stays as written, and M2-AC15-02 is not brought under it. Adding the `first-visit` diagnostic to M2-AC15-02, so that its failures can at least be classified, stays a QA follow-up.
+- **No new trigger in the `main` runs after the close-out data:** 49278873188 (push), 49372849270 and 49672125360 (nightlies) had no M2-AC16-03, M2-AC15-01 or M2-AC15-02 failure on either runner.
