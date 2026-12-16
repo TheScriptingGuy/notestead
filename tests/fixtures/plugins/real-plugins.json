@@ -22,10 +22,10 @@
 		},
 		{
 			"id": "io.github.jackgruber.backup",
-			"version": "1.5.1",
-			"sha256": "21c8a86849aeeb2a2ebe717a7a5e97811f434d30574eb9a04cc29b692c7963dd",
-			"publishHash": "sha256:21c8a86849aeeb2a2ebe717a7a5e97811f434d30574eb9a04cc29b692c7963dd",
-			"commit": "f049daa90d2cd7c6b3a5b93bae8232427c096e24",
+			"version": "1.6.0",
+			"sha256": "8e25344c8c7552a3cad76b282e5d18afc19a73df58fab6570cb6def71a8af6a2",
+			"publishHash": "sha256:8e25344c8c7552a3cad76b282e5d18afc19a73df58fab6570cb6def71a8af6a2",
+			"commit": "a306e270600814c2e6ca63f53fbc6bd4e99e4031",
 			"role": "refused",
 			"module": "child_process",
 			"entry": "index.js"
