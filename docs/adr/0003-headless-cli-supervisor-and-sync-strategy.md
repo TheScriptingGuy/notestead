@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments). A2 adds one direct, authenticated Joplin Server call; it is in force for M3-S1, and the user is asked to confirm it as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.2 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -148,6 +148,8 @@ If a CLI bump rewords or re-localises the report, or changes the ping shape, the
 These answer Q1–Q5 of `docs/test-plans/M3-S1.md` §Questions. Q5 (the reaping init) is recorded in ADR-0006. Upstream sources are read at the pins in `upstream/joplin-version.json`: tag `cli-v3.7.1` for the CLI and `@joplin/lib`, tag `server-v3.7.2` for the server.
 
 ### A2. An authenticated pre-check closes the "ping answers, sync fails" case (Q3)
+**Status:** accepted by the user on 2026-12-16 (O14) as a narrow exception to CLAUDE.md's rule that the Joplin Server sync API is used only through upstream's client. The exception covers this one request (`POST /api/sessions` for the target check) and nothing else.
+
 **What the CLI offers: nothing that works.** No public CLI signal tells a sync whose requests all failed with retryable errors from a good sync that had nothing to do:
 - `Synchronizer.start()` records an error in the report only when `!shim.fetchRequestCanBeRetried(error)` (`upstream:packages/lib/Synchronizer.ts:1245-1248`). `ECONNRESET`, `network timeout` and `Network request failed` count as retryable, and so do `EAI_AGAIN`, `ETIMEDOUT` and `ECONNREFUSED` (`upstream:packages/lib/shim.ts:253-290`). Such errors reach only `logger.error` (`Synchronizer.ts:1236`), and the CLI's logger writes only to `log.txt`: the console target is added for `appType === 'desktop'` only (`upstream:packages/lib/BaseApplication.ts:795-800`).
 - The report then has a `Completed:` line and no `Last error:` (`Synchronizer.ts:216-230`). `command-sync.ts` never sets an exit code (`upstream:packages/app-cli/app/command-sync.ts:168-272`). That is exactly what QA's `ac1-ping-only` observed: 28 reset `POST /api/sessions` requests and `Completed: … (111s)`.
@@ -192,7 +194,7 @@ These answer Q1–Q5 of `docs/test-plans/M3-S1.md` §Questions. Q5 (the reaping 
 - **A post-sync session probe as well.** It makes 3 logins per cycle. Restart attempts after crashes (backoff 1, 2, 4, 8 s) aren't spaced, so a crash loop would cross upstream's 10 per minute well before `degraded`. The window it would close is the one A1 already accepts.
 - **Timing heuristics** (a failing sync takes ~2 min of retries). A slow server or a large delta looks the same.
 - **A sentinel item checked through `joplin status`.** It writes into the user's data, and it can't tell a no-op sync apart.
-- **Accepting the case as undetectable.** A1 promised the contract case. This is the fallback if the user rejects O14: A1 then records the case as a known limitation, and QA turns `ac1-ping-only` into a test that documents the limitation (the L6 pattern).
+- **Accepting the case as undetectable** (record it as a known limitation and turn `ac1-ping-only` into a test that documents it, the L6 pattern). A1 promised the contract case, and the user chose detection by accepting O14 on 2026-12-16.
 
 **Upstream-first (replaces A1's proposal, which is more precise now).** U32: give `joplin sync` a non-zero exit code when the synchronizer caught any error, retryable ones included, for example by passing `throwOnError` (or a new `failOnError`) from `command-sync.ts` and by tracking `hasCaughtError` (`Synchronizer.ts:1206`). With that, the session probe, the pings and the report-line parsing could all go. The draft lives in ARCHITECTURE §10.1; the user files it.
 
