@@ -8,7 +8,7 @@
 //     after CYCLE_QUEUE_TIMEOUT it rejects with { status: 503, retryAfter, body: { error } };
 //   - supervisor.triggers.request(reason): the trigger scheduler (timer, write debounce, sync_now = 'manual'), cycles
 //     at least 30 s apart (ADR-0003 A2); strategy.requestSync stays unthrottled;
-//   - GET /status on the health server: { apiUp, outageSince?, lastSync: { result, error? }, … } (M3-AC19, M3-AC20).
+//   - GET /status on the health server: { apiUp, outageSince?, lastSync: { startedAt, finishedAt, result, error? } } (A7 §5).
 import { expect, jest } from '@jest/globals';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
@@ -136,8 +136,8 @@ export interface Ctx {
 export interface BootOptions {
 	script?: (name: string, n: number) => Behaviour;
 	env?: Record<string, string>;
-	// The target check; true = passes. Default: always passes.
-	target?: (phase: string) => Probe | boolean;
+	// The target check; true = passes; may be async (a slow check, ADR-0003 A7 §2). Default: always passes.
+	target?: (phase: string) => Probe | boolean | Promise<Probe | boolean>;
 }
 
 export interface Harness {
@@ -179,7 +179,7 @@ export const makeHarness = (prefix: string): Harness => {
 			pingApi: cli.pingApi,
 			pingTarget: async (phase?: 'before' | 'after') => {
 				checks.push({ t: Date.now(), phase: phase ?? 'unknown', state: sup?.strategy.status().state ?? 'none' });
-				const r = target(phase ?? 'unknown');
+				const r = await target(phase ?? 'unknown');
 				return typeof r === 'boolean' ? (r ? { ok: true, detail: 'ok' } : { ok: false, detail: 'ECONNREFUSED' }) : r;
 			},
 			secretsDir,
