@@ -138,6 +138,10 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private server_: CliProcess | null = null;
 	// The api.token imported in the current attempt; the server started after it runs with it.
 	private pendingToken_: string | null = null;
+	// A `sync` child was started and no `e2ee decrypt --force` has exited 0 since: items it fetched may still be encrypted.
+	private decryptPending_ = false;
+	// This attempt has started a `server start` (a failed one is not started again in the same attempt: ADR-0003 A8 §1).
+	private startedServerInAttempt_ = false;
 	private failures_ = 0;
 	private crashTimes_: number[] = [];
 	private serverDied_ = false;
@@ -330,7 +334,9 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private async attempt(kind: 'initial' | 'cycle'): Promise<Outcome> {
 		const now = this.options_.now ?? (() => new Date());
 		const startedAt = now();
-		const outcome = await this.runAttempt(kind);
+		this.startedServerInAttempt_ = false;
+		let outcome = await this.runAttempt(kind);
+		if (outcome.failure) outcome = await this.serveOnly(outcome);
 		this.lastAttempt_ = {
 			startedAt: startedAt.toISOString(),
 			finishedAt: now().toISOString(),
@@ -343,7 +349,6 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private async runAttempt(kind: 'initial' | 'cycle'): Promise<Outcome> {
 		const { config, dataApiPort } = this.options_;
 		const now = this.options_.now ?? (() => new Date());
-		const hadSuccess = this.lastSync_ !== undefined;
 		this.setState(kind === 'initial' ? 'starting' : this.server_ ? 'serving' : 'cycling');
 
 		// The initial attempts import the settings once per supervisor start, before the check, and the first server runs with
@@ -382,13 +387,10 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		// 4. A fresh token on stdin after the old server's exit (it saves its settings when it ends); never in argv.
 		if (kind === 'cycle') {
 			const imported = await this.importConfig();
-			if (imported) return this.serveBackIfNeeded(imported, hadSuccess, false, false);
+			if (imported) return imported;
 		}
 
-		let syncRan = false;
-		let triedServer = false;
 		const main = async (): Promise<Outcome> => {
-			syncRan = true;
 			const synced = await this.runCli(['sync']);
 			if (isCrash(synced)) return crashed(`sync ${describeExit(synced)}`, crashLabel('sync', synced));
 			const syncEnded = now();
@@ -400,7 +402,6 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
 			if (isCrash(decrypted)) return crashed(`e2ee decrypt ${describeExit(decrypted)}`, crashLabel('decrypt', decrypted));
 
-			triedServer = true;
 			const server = await this.startServer();
 			if (server.failure) return server;
 
@@ -409,9 +410,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			this.options_.log(`ready: Data API up on 127.0.0.1:${dataApiPort}, last sync ${this.lastSync_}`);
 			return ok;
 		};
-		const outcome = await main();
-		if (!outcome.failure) return outcome;
-		return this.serveBackIfNeeded(outcome, hadSuccess, syncRan, triedServer);
+		return main();
 	}
 
 	// `config --import`: the settings and a fresh token. Returns the failure (a crash), or null.
@@ -425,14 +424,14 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		return null;
 	}
 
-	// A6 §3: after the first success the Data API is down only inside an attempt. An attempt that failed after the old server
-	// was stopped (so none runs now) brings the Data API back with the data it has: decrypt what `sync` fetched, a fresh
-	// token, `server start`. It never runs for the initial attempt (nothing was ever served), and a `server start` that
-	// failed in the main path is not tried again. A crash in here counts (A3); the attempt's own failure stays its result.
-	private async serveBackIfNeeded(outcome: Outcome, hadSuccess: boolean, syncRan: boolean, triedServer: boolean): Promise<Outcome> {
-		if (!hadSuccess || this.server_ || triedServer) return outcome;
+	// ADR-0003 A6 §3 and A8 §1: after the first success the Data API is down only inside an attempt. An attempt that ends in
+	// a failure or a crash (a failed target check included) with no `server start` running, and that did not start one itself,
+	// brings the Data API back with the data it has, before the backoff wait: decrypt if one is pending, a fresh token unless an
+	// unused one is imported, `server start`. No sync, no probe. A crash in here counts (A3); the attempt's result is unchanged.
+	private async serveOnly(outcome: Outcome): Promise<Outcome> {
+		if (this.lastSync_ === undefined || this.server_ || this.startedServerInAttempt_ || this.stopping_) return outcome;
 		this.options_.log(`serving the last good data again: ${outcome.label}`);
-		if (syncRan) {
+		if (this.decryptPending_) {
 			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
 			if (isCrash(decrypted)) {
 				this.options_.log(`serve-back: e2ee decrypt ${describeExit(decrypted)}`);
@@ -484,11 +483,17 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		const clipperLog = join(profileDir, 'log-clipper.txt');
 		if (existsSync(clipperLog)) truncateSync(clipperLog);
 
+		// The token this server starts with is used up whatever happens next.
+		const token = this.pendingToken_ ?? '';
+		this.pendingToken_ = null;
+		this.startedServerInAttempt_ = true;
 		const server = this.options_.cli.start(['server', 'start', '--quiet']);
 		this.server_ = server;
 		try {
 			await waitUntilReady(this.options_.pingApi ?? (() => pingDataApi(dataApiPort)), {
 				timeoutMs: this.options_.apiReadyTimeoutMs ?? 120_000,
+				// A local request: poll often, so the outage ends close to the moment `server start` answers.
+				intervalMs: 10,
 				abortIf: () => {
 					if (this.stopping_) return 'stopping';
 					return server.isRunning() ? undefined : 'server start exited before the Data API answered';
@@ -519,7 +524,9 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		this.apiUp_ = true;
 		this.outageSince_ = null;
 		this.clearStallTimer();
-		this.gate_.open(this.pendingToken_ ?? '');
+		this.gate_.open(token);
+		// After the first success the Data API answering again is serving; the caller's own bookkeeping follows.
+		if (this.lastSync_ !== undefined) this.setState('serving');
 		return ok;
 	}
 
@@ -527,9 +534,11 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		if (this.stopping_) throw new Stopped();
 		const child = this.options_.cli.start(command, input);
 		this.current_ = child;
+		if (command[0] === 'sync') this.decryptPending_ = true;
 		try {
 			const exit = await child.exited;
 			if (this.stopping_) throw new Stopped();
+			if (command[0] === 'e2ee' && !isCrash(exit)) this.decryptPending_ = false;
 			return exit;
 		} finally {
 			this.current_ = null;
