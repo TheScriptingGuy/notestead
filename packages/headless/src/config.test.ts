@@ -37,7 +37,25 @@ describe('config', () => {
 			username: 'user@example.com',
 			syncPassword,
 			masterPassword,
+			syncIntervalS: 300,
+			writeDebounceS: 30,
+			cycleQueueTimeoutS: 60,
+			healthStallAfterS: 900,
 		});
+	});
+
+	test.each([
+		['SYNC_INTERVAL', ['29', '86401', '0', '-30', '30.5', '5m', ''], ['30', '86400']],
+		['WRITE_DEBOUNCE', ['0', '3601', '-1', '1.5', 'x'], ['1', '3600']],
+		['CYCLE_QUEUE_TIMEOUT', ['0', '91', '1.5', '60s'], ['1', '90']],
+		['HEALTH_STALL_AFTER', ['299', '3601', ''], ['300', '3600']],
+	] as const)('%s: whole seconds in range; the error names the setting, never the value', (name, refused, accepted) => {
+		writeSecrets();
+		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u@example.com' };
+		for (const value of refused) {
+			expect(() => loadConfig({ ...env, [name]: value }, dir)).toThrow(new RegExp(`^${name} must be a whole number of seconds`));
+		}
+		for (const value of accepted) expect(() => loadConfig({ ...env, [name]: value }, dir)).not.toThrow();
 	});
 
 	test('names the missing or empty secret file, never a value', () => {

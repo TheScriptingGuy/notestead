@@ -11,7 +11,33 @@ export interface SupervisorConfig {
 	username: string;
 	syncPassword: string;
 	masterPassword: string;
+	// Whole seconds (ADR-0003 A7 §1, A6, M3-AC4 gate 1); see `settingRanges`.
+	syncIntervalS: number;
+	writeDebounceS: number;
+	cycleQueueTimeoutS: number;
+	healthStallAfterS: number;
 }
+
+// The timing settings: default and accepted range, in whole seconds. A value outside the range (or not a whole number)
+// makes the supervisor refuse to start, naming the setting (ADR-0003 A7 §1; CYCLE_QUEUE_TIMEOUT: gate 1, a queued request
+// must answer before the Cloudflare front's 125 s timeout, ADR-0006; HEALTH_STALL_AFTER: A6 §2).
+export const settingRanges = {
+	SYNC_INTERVAL: { default: 300, min: 30, max: 86_400 },
+	WRITE_DEBOUNCE: { default: 30, min: 1, max: 3_600 },
+	CYCLE_QUEUE_TIMEOUT: { default: 60, min: 1, max: 90 },
+	HEALTH_STALL_AFTER: { default: 900, min: 300, max: 3_600 },
+} as const;
+
+export const parseSeconds = (env: NodeJS.ProcessEnv, name: keyof typeof settingRanges): number => {
+	const { default: fallback, min, max } = settingRanges[name];
+	const raw = env[name];
+	if (raw === undefined) return fallback;
+	// Digits only: refuses empty, signs, fractions, units and exponents. The message names the setting, never the value.
+	if (!/^[0-9]{1,9}$/.test(raw)) throw new ConfigError(`${name} must be a whole number of seconds from ${min} to ${max}`);
+	const value = Number(raw);
+	if (value < min || value > max) throw new ConfigError(`${name} must be a whole number of seconds from ${min} to ${max}`);
+	return value;
+};
 
 export const secretNames = {
 	syncPassword: 'joplin_password',
@@ -71,5 +97,9 @@ export const loadConfig = (
 		username,
 		syncPassword: readSecretFile(join(secretsDir, secretNames.syncPassword), readFile),
 		masterPassword: readSecretFile(join(secretsDir, secretNames.masterPassword), readFile),
+		syncIntervalS: parseSeconds(env, 'SYNC_INTERVAL'),
+		writeDebounceS: parseSeconds(env, 'WRITE_DEBOUNCE'),
+		cycleQueueTimeoutS: parseSeconds(env, 'CYCLE_QUEUE_TIMEOUT'),
+		healthStallAfterS: parseSeconds(env, 'HEALTH_STALL_AFTER'),
 	};
 };
