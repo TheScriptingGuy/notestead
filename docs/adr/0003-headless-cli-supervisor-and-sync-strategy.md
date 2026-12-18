@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -76,7 +76,7 @@ Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
    - `JOPLIN_SERVER_URL` (internal path via `web:8089`), the username
    - the secrets `joplin_password` and `e2ee_master_password`
    - the `mcp_token` and `gateway_token` secrets
-   - `SYNC_INTERVAL`, `WRITE_DEBOUNCE`, `CYCLE_QUEUE_TIMEOUT`
+   - `SYNC_INTERVAL`, `WRITE_DEBOUNCE`, `CYCLE_QUEUE_TIMEOUT` (ranges: A7 §1, M3-AC4; `HEALTH_STALL_AFTER`: A6)
 
    They are applied through `config --import` on stdin at every start (idempotent). There is a `/healthz`, plus `/status` on the backend network only.
 
@@ -177,7 +177,7 @@ These answer Q1–Q5 of `docs/test-plans/M3-S1.md` §Questions. Q5 (the reaping 
 **Security** (ADR-0008 holds; nothing new leaves the container):
 - The password goes only to `JOPLIN_SERVER_URL`, the destination the CLI already sends it to, over the same internal network. It's read from the in-memory config, never put in argv or env, and never logged.
 - The returned session `id` is a bearer credential. It's discarded at once: never stored, never logged, never reused.
-- The supervisor logs the method, the path `/api/sessions`, the status and the error code. It never logs headers or bodies. `JOPLIN_SERVER_URL` already has no query and no userinfo (`config.ts`), and the log line still goes through `redact.ts`.
+- The supervisor logs the method, the path `/api/sessions`, the status and the error code. It never logs headers or bodies. *(Amended 2026-12-18, A7 §3: only failed probes, 429 included, are logged; a passed check is not.)* `JOPLIN_SERVER_URL` already has no query and no userinfo (`config.ts`), and the log line still goes through `redact.ts`.
 - The Data API token is not involved.
 - Session rows expire server-side after 12 h (`upstream:packages/server/src/models/SessionModel.ts:10`). There's no API logout route at server 3.7.2, so we leave them to expire, as upstream's clients do.
 
@@ -311,3 +311,46 @@ A second gap was found while reading the cycle loop for this ruling (`packages/h
 - **M3-AC20** (serve-back): integration with fixture children and a contract case with a target that fails mid-sync.
 - **M3-AC4** (amended): the `Retry-After` value rule and the gateway's 503 body.
 - **M4-AC20** (MCP during a cycle) and **M5-AC16** (production healthcheck settings, no restart-on-unhealthy, the guide's advice).
+
+## Amendment (2026-12-18, M3-S2 rulings)
+These answer Q-S2-1 … Q-S2-5 of `docs/test-plans/M3-S2.md` §Questions for the architect (branch `feat/M3-S2-sync-timer` at `5537468`). They are architect rulings: none touches an upstream interface, a CLAUDE.md rule or a user-facing default, so none needs the user. Settings refused at start use the existing configuration exit code 64 (`exitCodes.config`, `packages/headless/src/supervisor.ts`) and a log line naming the setting, as for `CYCLE_QUEUE_TIMEOUT` and `HEALTH_STALL_AFTER`.
+
+### A7. Interval bounds, the drain bound, probe logging, the gateway's 503 and the minimal `/status`
+
+**1. `SYNC_INTERVAL` and `WRITE_DEBOUNCE` have ranges, and a value outside them is refused (Q-S2-1).**
+- `SYNC_INTERVAL`: whole seconds, **30–86400**, default 300. Below 30 the A2 spacing would silently turn the setting into 30, so the configured value would be a lie; we say so at start instead. The upper bound catches the likely unit mistake (300000 meant as milliseconds is 3.5 days without a sync). 3600, which the tests use to keep cycles out of the way (M3-S2 I7), stays valid.
+- `WRITE_DEBOUNCE`: whole seconds, **1–3600**, default 30. A value below 30 is meaningful (the debounce counts from the last write; the cycle it asks for is then deferred by the A2 spacing if needed), so only zero, negatives, fractions and absurd values are refused.
+- Outside the range, or not a whole number: exit 64, the log names the setting. No CLI command runs.
+
+**2. The drain (step 2) is bounded by `CYCLE_QUEUE_TIMEOUT`, counted from the start of the drain; on expiry the stop goes ahead (Q-S2-2).**
+- One setting, not two. The bound only matters for an in-flight call to the CLI's own `127.0.0.1` Data API that takes longer than a minute, which in practice is a hung call; a fixed bound would add a knob without a use. It also keeps the gate 1 arithmetic in one place (≤ 90 s).
+- **Calls are queued from step 2, not during the target check.** The A2 check between steps 1 and 2 can take up to its 15 s probe timeout; calls arriving during it run at once, so a skipped cycle costs callers no latency.
+- **On expiry** the supervisor logs one warning (the number of calls still in flight and the drain time; no paths, no query strings) and proceeds with step 3. The in-flight call is not retried by the supervisor, because it may already have had effects; its connection error reaches its caller unchanged (the gateway maps it to 502 in M3-S6). Each queued call keeps its own `CYCLE_QUEUE_TIMEOUT` timer from its arrival, so a call queued at the start of an overrunning drain gets its 503 at about the moment the stop begins. That is the bound working as intended.
+- **Alternative rejected:** skipping the cycle when the drain overruns, so an in-flight call is never cut. A hung call would then block sync forever.
+- **The outage starts at step 3.** `/status.apiUp` turns false, `outageSince` and the `/healthz` `since` are set, and the outage measurement (`outageMsP50/P95`, the A6 §4 `Retry-After` p50, M3-AC4's p95) starts at the SIGTERM to `server start`, and ends when `/ping` answers (step 7). During the drain the Data API is still up and `/healthz` still reads `ready`.
+
+**3. A2's probe logging is amended: only failed probes are logged, 429 included (Q-S2-3).** This replaces A2's security bullet "The supervisor logs the method, the path `/api/sessions`, the status and the error code" as follows:
+- A **failed** target check logs one line with the step that failed (`GET /api/ping` or `POST /api/sessions`), the HTTP status or the error code (`ECONNRESET`, `timeout`, …) and, for a 429, the `Retry-After` value. Never headers, bodies, the password, the session id or a query string; the line still goes through `redact.ts`.
+- A **passed** check is not logged per probe: at the 30 s spacing that is up to two lines a minute of noise. The cycle's own log line ("cycle N ok/failed/skipped, outage X ms") already records that the check passed, because a skipped cycle says why.
+- QA's `pl01` encodes exactly this; no test asserts a line for a passed probe, and none is to be added.
+
+**4. The REST gateway maps the queue timeout to HTTP 503; MCP does not (Q-S2-4).** QA's proposal is accepted for the gateway and declined for MCP, because A6 §4 already decided MCP's shape.
+- **Gateway (M3-S6):** a request whose `withApi` call is refused after `CYCLE_QUEUE_TIMEOUT` answers `503` with the `Retry-After` header (integer seconds, the A6 §4 rule, the same N as the strategy's `retryAfter`), `Content-Type: application/json` and the body `{"error":"Notestead is syncing with the Joplin Server; retry in N s"}`, **through `web`** (the proxy relays the header and the status unchanged). Its request never reached the CLI. Added to **M3-AC11** as a contract case with a slow-sync fixture; control: the same request after the cycle returns 200 with a body equal to a direct call.
+- **MCP (M4):** unchanged from A6 §4 and **M4-AC20**: an HTTP 200 JSON-RPC result with `isError: true` and the same N in its text, never an HTTP 5xx. Nothing new in M4.
+- M3-S2 tests the rejection at `strategy.withApi` (QA's I3), which is the only surface that exists in S2.
+
+**5. M3-S2 delivers a minimal `/status`; M3-S5 completes it (Q-S2-5).** Confirmed, with the field names fixed now so that S5 extends and never renames:
+- S2's `/status` (backend network only, no auth, not published by `web`, as M3-AC9) returns at least `{ apiUp, outageSince?, lastSync: { startedAt, finishedAt, result, error? } }`, using **M3-AC9's names** (`startedAt`/`finishedAt`, not a single `at`). S2 may also return `state` and `lastSuccessAt` with M3-AC9's meaning.
+- `apiUp` is true exactly while `server start` answers `/ping` (between step 7 and the next step 3, see point 2). `outageSince` is present exactly when `apiUp` is false **after the first success**, and equals the `/healthz` `since`. Before the first success `apiUp` is false and `outageSince` is absent, as `/healthz` `starting` has no `since`.
+- `/status.lastSync` describes the **last attempt** (`result: "ok" | "failed"`; a skipped cycle is `failed`), whereas the `/healthz` body's `lastSync` stays the end of the last **successful** sync (A6), which M3-AC9 also names `lastSuccessAt`. The names stay as they are; the M3-AC9 text says which is which.
+- `lastSync.error` is **our classification**, never CLI output or a server message: for example `target:unreachable:ECONNRESET`, `target:auth:403`, `target:rate-limited:30`, `verdict:no-completed`, `verdict:last-error`, `crash:sync:exit-1`, `crash:decrypt:SIGKILL`. CLI output can carry note titles (A2, `log.txt` rejected), and `/status` must not.
+- M3-S5 adds the remaining M3-AC9 fields and the `syncVersion` refusal.
+
+**Upgrade impact.** None: no new consumed upstream interface.
+
+**Verification.**
+- Point 1: new unit cases in M3-S2 (QA): `SYNC_INTERVAL` 29 and 86401 refused naming the setting, 30 and 86400 accepted; `WRITE_DEBOUNCE` 0 and 3601 refused, 1 and 3600 accepted; a fraction refused.
+- Point 2: `o04` (as committed; the injected check is instant, so "from the trigger" and "from the drain start" coincide), plus a QA case that a call made while an injected slow check runs executes at once (not queued).
+- Point 3: `pl01` as committed.
+- Point 4: M3-AC11's new contract case (M3-S6).
+- Point 5: `h10`, `h11`, `sb01`–`sb03` and `ac19-healthz-cycles` as committed (they read `apiUp`, `outageSince`, `lastSync.result` and `lastSync.error`); M3-AC9 in M3-S5.
