@@ -8,17 +8,31 @@
 // and keeps following a process it has seen once until that process is gone, even after the process is re-parented
 // out of the tree. Events are streamed, one JSON line each, with HOST PIDs:
 //   {"e":"P","t","pid","ppid","state","argv"}  a process seen for the first time, or its state or parent changed;
-//   {"e":"G","t","pid","lastAlive"}             a process seen before is gone (or its PID now names another process);
+//   {"e":"G","t","pid","lastAlive","cpu","ccpu","ccpuAtFast","lastRead"}
+//                                               a process seen before is gone (or its PID now names another process);
 //                                               lastAlive is the time of the last read that found it running (not a
-//                                               zombie), if any;
+//                                               zombie), if any; from its last read (at lastRead, running or zombie):
+//                                               cpu = its own and its reaped children's CPU ticks (utime + stime +
+//                                               cutime + cstime), ccpu = its reaped children's ticks (cutime + cstime);
+//                                               ccpuAtFast = ccpu at the switch to the shutdown mode;
+//   {"e":"F","t"}                               the first pass in the shutdown mode is done: every known process has
+//                                               its ccpuAtFast (send the signal only after this);
 //   {"e":"E","t"}                               the init and every process seen are gone; the tracer then exits.
 // Times are wall-clock milliseconds with a fractional part, taken at each /proc read, so two events of one sample
 // keep their order. Known processes are re-read deepest first (children before their parents): a child read as gone,
 // then its parent read as still running, proves the parent outlived the child (and so reaped it, as no one else could).
 // argv has `token=` values redacted.
+// The reap record (F1 follow-up): when a parent reaps a child (wait), the kernel adds the child's CPU ticks to the
+// parent's cutime/cstime, and a zombie's /proc/<pid>/stat still shows them. So a parent whose ccpu grew after the
+// shutdown began by at least the CPU ticks of the children that were running then has reaped them, whatever the
+// timing of the reads: no other process can make the parent's ccpu grow.
 // stdin line 1: {"rootPid": <n>, "intervalMs": 10}. It prints WATCHING after its first sample.
-// A later stdin line "fast" switches to the shutdown mode: every known process is re-read every millisecond, and the
-// whole /proc is scanned (for new descendants) every `fastScanMs`.
+// A later stdin line "fast" switches to the shutdown mode: the known processes are re-read in a tight loop (one pass
+// every ~0.1-0.3 ms, yielding with setImmediate, no timer), and new descendants are looked for by a /proc scan cut into
+// small steps, one step per pass, so no pass is blind for the several ms a whole scan takes. Finding F1 follow-up
+// (docs/test-plans/M3-S1.md): on the CI runners the supervisor is read as running only 1.3-4.5 ms after its last child
+// was read as gone (CI run 50284505336); with a 1 ms timer plus a blocking whole scan every 250 ms, that margin was
+// about one pass, so a legitimate shutdown could be read in the wrong order.
 import { readdirSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { performance } from 'node:perf_hooks';
@@ -27,9 +41,9 @@ const lines = createInterface({ input: process.stdin });
 const config = JSON.parse(await new Promise(resolve => lines.once('line', resolve)));
 const rootPid = Number(config.rootPid);
 const intervalMs = config.intervalMs ?? 10;
-// In the shutdown mode a whole-/proc scan (several ms on the Pi, during which no known process is re-read) runs only
-// this often; the known processes are what the ordering proof needs, and the supervisor starts nothing after SIGTERM.
-const fastScanMs = config.fastScanMs ?? 250;
+// In the shutdown mode a pass reads at most this many /proc entries of the current scan (a whole scan takes several ms
+// on the Pi, during which no known process would be re-read).
+const fastScanStep = config.fastScanStep ?? 16;
 let fast = false;
 let stopped = false;
 lines.on('line', line => {
@@ -51,7 +65,9 @@ const readStat = pid => {
 		return null;
 	}
 	const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-	return { state: fields[0], ppid: Number(fields[1]), starttime: fields[19] };
+	// fields[k] is stat field k + 3 (proc(5)): 14 utime, 15 stime, 16 cutime, 17 cstime, 22 starttime.
+	const ccpu = Number(fields[13]) + Number(fields[14]);
+	return { state: fields[0], ppid: Number(fields[1]), starttime: fields[19], cpu: Number(fields[11]) + Number(fields[12]) + ccpu, ccpu };
 };
 
 const readArgv = pid => {
@@ -63,14 +79,19 @@ const readArgv = pid => {
 	}
 };
 
-// pid → { starttime, state, ppid, argv, lastAlive }
+// pid → { starttime, state, ppid, argv, lastAlive, cpu, ccpu, lastRead, ccpuAtFast }
 const known = new Map();
 let rootSeen = false;
 
 const gone = (t, pid) => {
 	const record = known.get(pid);
 	known.delete(pid);
-	emit({ e: 'G', t, pid, ...(record?.lastAlive !== undefined ? { lastAlive: record.lastAlive } : {}) });
+	emit({
+		e: 'G', t, pid,
+		...(record?.lastAlive !== undefined ? { lastAlive: record.lastAlive } : {}),
+		...(record ? { cpu: record.cpu, ccpu: record.ccpu, lastRead: record.lastRead } : {}),
+		...(record?.ccpuAtFast !== undefined ? { ccpuAtFast: record.ccpuAtFast } : {}),
+	});
 };
 
 const observe = (t, pid, stat) => {
@@ -81,12 +102,14 @@ const observe = (t, pid, stat) => {
 	}
 	const lastAlive = stat.state === 'Z' ? before?.lastAlive : t;
 	if (before && before.state === stat.state && before.ppid === stat.ppid) {
-		before.lastAlive = lastAlive;
+		Object.assign(before, { lastAlive, cpu: stat.cpu, ccpu: stat.ccpu, lastRead: t });
+		if (fast && before.ccpuAtFast === undefined) before.ccpuAtFast = stat.ccpu;
 		return;
 	}
 	const fresh = readArgv(pid);
 	const argv = fresh.length > 0 ? fresh : (before?.argv ?? []); // a zombie has no cmdline; keep the last one
-	known.set(pid, { starttime: stat.starttime, state: stat.state, ppid: stat.ppid, argv, lastAlive });
+	const ccpuAtFast = before?.ccpuAtFast ?? (fast ? stat.ccpu : undefined);
+	known.set(pid, { starttime: stat.starttime, state: stat.state, ppid: stat.ppid, argv, lastAlive, cpu: stat.cpu, ccpu: stat.ccpu, lastRead: t, ccpuAtFast });
 	emit({ e: 'P', t, pid, ppid: stat.ppid, state: stat.state, argv });
 };
 
@@ -143,10 +166,25 @@ const fullScan = () => {
 	recheckKnown();
 };
 
+// The shutdown mode's scan, in steps: a process whose parent is known (or the init) and that isn't known yet is new.
+// A grandchild whose parent is found later in the same listing is found by the next listing.
+let pending = [];
+const scanStep = () => {
+	if (pending.length === 0) pending = readdirSync('/proc').filter(entry => /^\d+$/.test(entry)).map(Number);
+	for (const pid of pending.splice(0, fastScanStep)) {
+		if (known.has(pid)) continue;
+		const stat = readStat(pid);
+		if (stat && (pid === rootPid || known.has(stat.ppid))) observe(now(), pid, stat);
+	}
+};
+
 let lastScan = 0;
 const sample = () => {
 	const t = now();
-	if (t - lastScan >= (fast ? fastScanMs : intervalMs)) {
+	if (fast) {
+		scanStep();
+		recheckKnown();
+	} else if (t - lastScan >= intervalMs) {
 		fullScan();
 		lastScan = t;
 	} else {
@@ -160,12 +198,19 @@ if (!rootSeen) {
 	process.exit(2);
 }
 process.stdout.write('WATCHING\n');
+let fastAnnounced = false;
 while (!stopped) {
+	const wasFast = fast;
 	sample();
+	if (wasFast && !fastAnnounced) {
+		fastAnnounced = true;
+		emit({ e: 'F', t: now() });
+	}
 	if (rootSeen && known.size === 0) {
 		emit({ e: 'E', t: now() });
 		break;
 	}
-	await new Promise(resolve => setTimeout(resolve, fast ? 1 : intervalMs));
+	// The tight loop still yields, so the "fast" and end-of-input lines are read.
+	await new Promise(resolve => (fast ? setImmediate(resolve) : setTimeout(resolve, intervalMs)));
 }
 process.exit(0);
