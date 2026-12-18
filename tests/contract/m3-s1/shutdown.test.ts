@@ -46,6 +46,8 @@ interface TraceEvent {
 	ppid?: number;
 	state?: string;
 	argv?: string[];
+	// host tracer, on "G": the last read that found the process running (not a zombie)
+	lastAlive?: number;
 }
 
 interface Trace {
@@ -94,7 +96,7 @@ const startTrace = async (container: string, readyFile: string | null): Promise<
 // The SIGTERM cases watch from the host (finding F1 in the test plan): an in-container tracer is killed with the
 // container's PID namespace when the init exits, which can be before its next sample reports the last CLI child's
 // exit. From the host every exit is seen, in host PIDs, and the end order (CLI children, supervisor, init) is exact to
-// about a millisecond once `fast()` is called.
+// about a millisecond once `fast()` is called (each process is re-read every millisecond, children before parents).
 const hostTracer = join(repoRoot, 'tests', 'fixtures', 'm3-s1', 'host-trace.mjs');
 
 const startHostTrace = async (container: string): Promise<HostTrace> => {
@@ -143,6 +145,7 @@ interface Lifetime {
 	first: number;
 	gone?: number;
 	zombieFrom?: number;
+	lastAlive?: number;
 }
 
 const lifetimes = (events: TraceEvent[]): Lifetime[] => {
@@ -163,6 +166,7 @@ const lifetimes = (events: TraceEvent[]): Lifetime[] => {
 			const l = live.get(ev.pid);
 			if (l) {
 				l.gone = ev.t;
+				l.lastAlive = ev.lastAlive;
 				live.delete(ev.pid);
 			}
 		}
@@ -265,9 +269,10 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			const after = lifetimes(trace.events());
 			const cli = after.filter(isCliLife);
 			const supEnd = after.find(l => l.pid === sup?.pid)?.gone;
+			const supLastAlive = after.find(l => l.pid === sup?.pid)?.lastAlive;
 			const initEnd = after.find(l => l.pid === trace.rootPid)?.gone;
 			const report = {
-				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, observer: 'host', initPid: trace.rootPid, supervisorPid: sup?.pid, supervisorGone: supEnd, initGone: initEnd,
+				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, observer: 'host', initPid: trace.rootPid, supervisorPid: sup?.pid, supervisorLastAlive: supLastAlive, supervisorGone: supEnd, initGone: initEnd,
 				cli: cli.map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids, first: l.first, gone: l.gone, zombieFrom: l.zombieFrom })),
 			};
 			writeJson(hs, `${label}-trace`, report, [user.password, master]);
@@ -278,11 +283,13 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			expect(cli.filter(l => l.ppids.some(p => p !== sup?.pid)).map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids }))).toEqual([]);
 			// … none was left a zombie …
 			expect(cli.filter(l => l.zombieFrom !== undefined && (l.gone ?? Number.POSITIVE_INFINITY) - l.zombieFrom > zombieToleranceMs).map(l => ({ pid: l.pid, command: commandOf(l), zombieFrom: l.zombieFrom, gone: l.gone }))).toEqual([]);
-			// … and every one had ended, at the latest when the supervisor itself ended (so the supervisor stopped and reaped
-			// them; the init and the namespace's end did not). The host tracer outlives the container, so it sees all three.
+			// … and every one was gone while the supervisor was still running: read as gone, then the supervisor read as running
+			// (not a zombie) after that. A child can only disappear while its parent lives if that parent reaped it, so the
+			// supervisor stopped and reaped every child; the init and the namespace's end did not. The host tracer outlives the
+			// container, so it sees the supervisor's and the init's ends too.
 			expect(supEnd).toBeDefined();
 			expect(initEnd).toBeDefined();
-			expect(cli.filter(l => l.gone === undefined || l.gone > (supEnd ?? Number.NEGATIVE_INFINITY)).map(l => ({ pid: l.pid, command: commandOf(l), gone: l.gone, supervisorGone: supEnd }))).toEqual([]);
+			expect(cli.filter(l => l.gone === undefined || !(l.gone < (supLastAlive ?? Number.NEGATIVE_INFINITY))).map(l => ({ pid: l.pid, command: commandOf(l), gone: l.gone, supervisorLastAlive: supLastAlive }))).toEqual([]);
 
 			// The profile opens cleanly on the next start.
 			removeKeepVolume(hs, h);
