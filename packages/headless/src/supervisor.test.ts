@@ -56,7 +56,6 @@ describe('runSupervisor', () => {
 		healthHost: '127.0.0.1',
 		healthPort: 0,
 		dataApiPort: await freePort(),
-		retryDelayMs: 20,
 		pingTarget,
 		write: line => lines.push(line),
 		exit: code => exits.push(code),

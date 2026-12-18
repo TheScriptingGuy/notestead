@@ -25,11 +25,17 @@ describe('health server', () => {
 
 	test('answers GET /healthz with 503 {"state":"starting"} until ready, then 200 with lastSync', async () => {
 		expect(await get('/healthz')).toEqual({ status: 503, type: 'application/json; charset=utf-8', body: '{"state":"starting"}' });
-		status = { state: 'ready', lastSync: '2026-10-05T18:15:00.000Z' };
+		status = { state: 'serving', lastSync: '2026-10-05T18:15:00.000Z' };
 		expect(await get('/healthz')).toEqual({ status: 200, type: 'application/json; charset=utf-8', body: '{"state":"ready","lastSync":"2026-10-05T18:15:00.000Z"}' });
 		expect((await get('/healthz?x=1')).status).toBe(200);
 		status = { state: 'stopping', lastSync: '2026-10-05T18:15:00.000Z' };
 		expect(await get('/healthz')).toEqual({ status: 503, type: 'application/json; charset=utf-8', body: '{"state":"stopping"}' });
+		status = { state: 'degraded' };
+		expect(await get('/healthz')).toEqual({ status: 503, type: 'application/json; charset=utf-8', body: '{"state":"degraded"}' });
+		for (const state of ['syncing', 'cycling'] as const) {
+			status = { state, lastSync: '2026-10-05T18:15:00.000Z' };
+			expect(await get('/healthz')).toEqual({ status: 503, type: 'application/json; charset=utf-8', body: '{"state":"starting"}' });
+		}
 	});
 
 	test('answers HEAD /healthz with the status and no body; other methods get 405', async () => {
@@ -38,7 +44,7 @@ describe('health server', () => {
 	});
 
 	test('relays nothing of the Data API: every other path is 404', async () => {
-		status = { state: 'ready', lastSync: '2026-10-05T18:15:00.000Z' };
+		status = { state: 'serving', lastSync: '2026-10-05T18:15:00.000Z' };
 		for (const path of ['/', '/ping', '/notes', '/api/ping', '/api/notes/abc', '/healthz/x']) {
 			expect({ path, ...(await get(path)) }).toEqual({ path, status: 404, type: 'application/json; charset=utf-8', body: '{"error":"not found"}' });
 		}

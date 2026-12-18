@@ -54,18 +54,30 @@ class FakeCli {
 	}
 }
 
-describe('StopTheWorldStrategy (initial cycle)', () => {
+describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 	let profile: string;
 	let logged: string[];
 
 	beforeEach(() => {
+		jest.useFakeTimers({ now: new Date('2026-12-16T08:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
 		profile = mkdtempSync(join(tmpdir(), 'headless-stw-'));
 		logged = [];
 	});
 
 	afterEach(() => {
+		jest.useRealTimers();
 		rmSync(profile, { recursive: true, force: true });
 	});
+
+	// Runs the fake clock until `promise` settles (backoff waits are fake time).
+	const settle = async (promise: Promise<unknown>): Promise<void> => {
+		let done = false;
+		void promise.then(() => {
+			done = true;
+		});
+		for (let i = 0; i < 2000 && !done; i++) await jest.advanceTimersByTimeAsync(500);
+		expect(done).toBe(true);
+	};
 
 	const make = (cli: FakeCli, extra: Partial<StopTheWorldOptions> = {}): { strategy: StopTheWorldStrategy; redactor: Redactor } => {
 		const redactor = new Redactor();
@@ -76,7 +88,6 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 			dataApiPort: 41184,
 			redactor,
 			log: line => logged.push(line),
-			retryDelayMs: 0,
 			pingTarget: async () => up,
 			pingApi: async () => (cli.server?.running ? up : refused),
 			newToken: () => 'a'.repeat(64),
@@ -90,7 +101,7 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 		const cli = new FakeCli();
 		const { strategy, redactor } = make(cli);
 		expect(strategy.status()).toEqual({ state: 'starting' });
-		await strategy.start();
+		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(JSON.parse(cli.calls[0].input as string)).toEqual({
 			'sync.target': 9,
@@ -103,7 +114,7 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 			'locale': 'en_GB',
 		});
 		expect(cli.calls.slice(1).every(c => c.input === undefined)).toBe(true);
-		expect(strategy.status()).toEqual({ state: 'ready', lastSync: '2026-10-05T18:15:07.000Z' });
+		expect(strategy.status()).toEqual({ state: 'serving', lastSync: '2026-10-05T18:15:07.000Z' });
 		expect(redactor.redact(`token ${'a'.repeat(64)}`)).toBe('token [redacted]');
 		await strategy.stop();
 		expect(cli.server?.running).toBe(false);
@@ -115,7 +126,7 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 		for (let i = 0; i < 2; i++) {
 			const cli = new FakeCli();
 			const { strategy } = make(cli, { newToken: undefined });
-			await strategy.start();
+			await settle(strategy.start());
 			tokens.push(JSON.parse(cli.calls[0].input as string)['api.token']);
 			await strategy.stop();
 		}
@@ -131,10 +142,10 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 			if (pings >= 3) void strategy.stop();
 			return refused;
 		} });
-		await strategy.start();
+		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import']);
-		expect(strategy.status().state).not.toBe('ready');
-		expect(logged.filter(l => l.startsWith('initial cycle failed: the sync target did not answer /api/ping before the sync (ECONNREFUSED)'))).toHaveLength(2);
+		expect(strategy.status().state).not.toBe('serving');
+		expect(logged.filter(l => l.startsWith('initial cycle failed: the sync target did not answer /api/ping before the sync (ECONNREFUSED); retrying in'))).toHaveLength(2);
 	});
 
 	test('a sync that exits 0 but reports an error, or whose target vanished, is retried; ready only after a good one', async () => {
@@ -147,21 +158,21 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 		});
 		const probes = [up, up, up, refused, up, up];
 		const { strategy } = make(cli, { pingTarget: async () => probes.shift() ?? up });
-		await strategy.start();
+		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'sync', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(logged.filter(l => l.startsWith('initial cycle failed'))).toEqual([
-			'initial cycle failed: sync reported an error: Error: 403 Forbidden; retrying in 0 s',
-			'initial cycle failed: the sync target did not answer /api/ping after the sync (ECONNREFUSED); retrying in 0 s',
+			'initial cycle failed: sync reported an error: Error: 403 Forbidden; retrying in 1 s',
+			'initial cycle failed: the sync target did not answer /api/ping after the sync (ECONNREFUSED); retrying in 2 s',
 		]);
-		expect(strategy.status().state).toBe('ready');
+		expect(strategy.status().state).toBe('serving');
 		await strategy.stop();
 	});
 
 	test('a failed decrypt is not ready (no master key loaded: exit 1)', async () => {
 		const cli = new FakeCli({ 'e2ee decrypt --force': [{ code: 1, signal: null, output: ['DecryptionWorker: cannot start because no master key is currently loaded.'] }, { code: 0, signal: null, output: [] }] });
 		const { strategy } = make(cli);
-		await strategy.start();
-		expect(logged).toContain('initial cycle failed: e2ee decrypt exited with code 1; retrying in 0 s');
+		await settle(strategy.start());
+		expect(logged).toContain('initial cycle crashed: e2ee decrypt exited with code 1; retrying in 1 s');
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		await strategy.stop();
 	});
@@ -169,7 +180,7 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 	test('a failed import is retried before any sync', async () => {
 		const cli = new FakeCli({ 'config --import': [{ code: 1, signal: null, output: [] }, { code: 0, signal: null, output: [] }] });
 		const { strategy } = make(cli);
-		await strategy.start();
+		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		await strategy.stop();
 	});
@@ -177,29 +188,74 @@ describe('StopTheWorldStrategy (initial cycle)', () => {
 	test('a server that exits before the Data API answers is not ready, and is retried', async () => {
 		const cli = new FakeCli({ 'server start --quiet': [{ code: 3, signal: null, output: [] }, undefined as unknown as CliExit] });
 		const { strategy } = make(cli);
-		await strategy.start();
-		expect(logged).toContain('initial cycle failed: Data API: server start exited before the Data API answered; retrying in 0 s');
-		expect(strategy.status().state).toBe('ready');
+		await settle(strategy.start());
+		expect(logged).toContain('initial cycle crashed: Data API: server start exited before the Data API answered (exited with code 3); retrying in 1 s');
+		expect(strategy.status().state).toBe('serving');
 		await strategy.stop();
 	});
 
-	test('when the server exits after ready, the state drops back and onServerExit is called', async () => {
+	test('when the server exits on its own after serving, the state drops to cycling and a new cycle restarts it after 1 s', async () => {
 		const cli = new FakeCli();
-		const exits: CliExit[] = [];
-		const { strategy } = make(cli, { onServerExit: e => exits.push(e) });
-		await strategy.start();
+		const { strategy } = make(cli);
+		await settle(strategy.start());
+		const first = cli.server;
 		cli.server?.exit({ code: 1, signal: null, output: [] });
-		await new Promise(resolve => setImmediate(resolve));
-		expect(strategy.status().state).toBe('starting');
-		expect(exits).toEqual([{ code: 1, signal: null, output: [] }]);
+		await jest.advanceTimersByTimeAsync(0);
+		expect(strategy.status().state).toBe('cycling');
 		expect(logged).toContain('server start exited with code 1; the Data API is down');
+		await jest.advanceTimersByTimeAsync(999);
+		expect(cli.calls.filter(c => c.command === 'sync')).toHaveLength(1);
+		await jest.advanceTimersByTimeAsync(2);
+		expect(strategy.status().state).toBe('serving');
+		expect(cli.calls.filter(c => c.command === 'sync')).toHaveLength(2);
+		expect(cli.server).not.toBe(first);
+		await strategy.stop();
+	});
+
+	test('requestSync stops the server, syncs again and resolves when serving; a request after stop() resolves at once', async () => {
+		const cli = new FakeCli();
+		const { strategy } = make(cli);
+		await settle(strategy.start());
+		const first = cli.server;
+		const cycle = strategy.requestSync('manual');
+		await jest.advanceTimersByTimeAsync(0);
+		await settle(cycle);
+		expect(first?.running).toBe(false);
+		expect(cli.server?.running).toBe(true);
+		expect(strategy.status().state).toBe('serving');
+		await strategy.stop();
+		await strategy.requestSync('timer');
+	});
+
+	test('five crashes within two minutes degrade (still retrying once a minute); a good attempt serves again', async () => {
+		let syncs = 0;
+		const cli = new FakeCli();
+		const start = cli.start.bind(cli);
+		cli.start = (command, input) => {
+			if (command[0] === 'sync' && ++syncs <= 6) return { pid: 1, exited: Promise.resolve({ code: null, signal: 'SIGKILL', output: [] }), isRunning: () => false, stop: async () => ({ code: null, signal: 'SIGKILL', output: [] }) };
+			return start(command, input);
+		};
+		const { strategy } = make(cli);
+		const started = strategy.start();
+		await jest.advanceTimersByTimeAsync(20_000);
+		expect(syncs).toBe(5);
+		expect(strategy.status().state).toBe('degraded');
+		await jest.advanceTimersByTimeAsync(50_000);
+		expect(syncs).toBe(5);
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(syncs).toBe(6);
+		expect(strategy.status().state).toBe('degraded');
+		await jest.advanceTimersByTimeAsync(60_000);
+		await started;
+		expect(strategy.status().state).toBe('serving');
+		await strategy.stop();
 	});
 
 	test('log-clipper.txt is emptied before the server starts (ADR-0008)', async () => {
 		writeFileSync(join(profile, 'log-clipper.txt'), 'Request: GET /notes?token=old\n');
 		const cli = new FakeCli();
 		const { strategy } = make(cli);
-		await strategy.start();
+		await settle(strategy.start());
 		expect(readFileSync(join(profile, 'log-clipper.txt'), 'utf8')).toBe('');
 		await strategy.stop();
 	});

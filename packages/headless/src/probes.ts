@@ -1,8 +1,8 @@
 // HTTP readiness probes on public interfaces only:
 // - the sync target's `GET <JOPLIN_SERVER_URL>/api/ping` (Joplin Server API: `{"status":"ok",…}`);
 // - the CLI Data API's `GET /ping` on 127.0.0.1 (REST Data API: the text `JoplinClipperServer`).
-// Waiting is always for a condition (a successful probe), with a deadline; never a fixed sleep.
-import { setTimeout as delay } from 'node:timers/promises';
+// Waiting is always for a condition (a successful probe), with a deadline; never a fixed sleep. Timers are the global
+// setTimeout (not node:timers/promises) so that fake timers drive them in tests.
 
 export interface ProbeResult {
 	ok: boolean;
@@ -10,7 +10,21 @@ export interface ProbeResult {
 	detail: string;
 }
 
-export type FetchLike = (url: string, init: { signal: AbortSignal; headers?: Record<string, string> }) => Promise<{ status: number; text: () => Promise<string> }>;
+export interface FetchInit {
+	signal: AbortSignal;
+	method?: string;
+	headers?: Record<string, string>;
+	body?: string;
+	redirect?: 'follow' | 'manual' | 'error';
+}
+
+export interface FetchResponse {
+	status: number;
+	text: () => Promise<string>;
+	headers?: { get: (name: string) => string | null };
+}
+
+export type FetchLike = (url: string, init: FetchInit) => Promise<FetchResponse>;
 
 const describeError = (error: unknown): string => {
 	const e = error as { name?: string; message?: string; cause?: { code?: string; message?: string } };
@@ -33,6 +47,46 @@ export const pingSyncTarget = async (serverUrl: string, fetchImpl: FetchLike = f
 	} catch (error) {
 		return { ok: false, detail: describeError(error) };
 	}
+};
+
+// ADR-0003 A2: the session probe that runs before every `joplin sync`. It is the request upstream's client sends first
+// (`POST /api/sessions`), so it travels the same route as the sync. It passes only on HTTP 200 with a JSON body whose
+// `id` is a non-empty string. The session id and the response body are discarded, and `detail` is only a
+// classification (`unreachable:<code>`, `http:<status>`, `auth:403`, `rate-limited:<seconds>`): neither the password nor
+// the id can reach a log through the result.
+export const probeSession = async (serverUrl: string, credentials: { email: string; password: string }, fetchImpl: FetchLike = fetch, timeoutMs = 15_000): Promise<ProbeResult> => {
+	let res: FetchResponse;
+	let text: string;
+	try {
+		res = await fetchImpl(`${serverUrl}/api/sessions`, {
+			method: 'POST',
+			signal: AbortSignal.timeout(timeoutMs),
+			redirect: 'manual',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			body: JSON.stringify({ email: credentials.email, password: credentials.password }),
+		});
+		text = await res.text();
+	} catch (error) {
+		const e = error as { name?: string; message?: string; cause?: { code?: string; message?: string } };
+		const timedOut = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+		const code = timedOut ? 'timeout' : (e?.cause?.code ?? 'error');
+		return { ok: false, detail: `unreachable:${code}` };
+	}
+	if (res.status === 200) {
+		try {
+			const id = (JSON.parse(text) as { id?: unknown } | null)?.id;
+			if (typeof id === 'string' && id !== '') return { ok: true, detail: 'ok' };
+		} catch {
+			// not JSON: classified below
+		}
+		return { ok: false, detail: 'http:200' };
+	}
+	if (res.status === 403) return { ok: false, detail: 'auth:403' };
+	if (res.status === 429) {
+		const seconds = Number.parseInt(res.headers?.get('retry-after') ?? '', 10);
+		return { ok: false, detail: Number.isFinite(seconds) && seconds >= 0 ? `rate-limited:${seconds}` : 'http:429' };
+	}
+	return { ok: false, detail: `http:${res.status}` };
 };
 
 export const dataApiPingText = 'JoplinClipperServer';
@@ -65,6 +119,6 @@ export const waitUntilReady = async (probe: () => Promise<ProbeResult>, options:
 		last = await probe();
 		if (last.ok) return;
 		if (Date.now() >= deadline) throw new Error(`not ready after ${options.timeoutMs} ms (last: ${last.detail})`);
-		await delay(options.intervalMs ?? 250);
+		await new Promise<void>(resolve => setTimeout(resolve, options.intervalMs ?? 250));
 	}
 };
