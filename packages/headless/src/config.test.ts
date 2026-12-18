@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, loadConfig, parseServerUrl, readSecretFile, stripOneTrailingNewline } from './config.ts';
+import { ConfigError, loadConfig, parseServerUrl, readOptionalSecretFile, readSecretFile, stripOneTrailingNewline } from './config.ts';
 
 const syncPassword = 'pw with space Δ$x!';
 const masterPassword = 'master Δ$x!';
@@ -62,6 +62,17 @@ describe('config', () => {
 		writeSecrets('\n');
 		expect(() => readSecretFile(join(dir, 'joplin_password'))).toThrow(`the secret file ${join(dir, 'joplin_password')} is empty`);
 		expect(() => readSecretFile(join(dir, 'missing'))).toThrow(`cannot read the secret file ${join(dir, 'missing')} (ENOENT)`);
+	});
+
+	test('the master-password secret is optional (A9 §5): absent means \'\'; an empty file is still refused', () => {
+		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u@example.com' };
+		writeFileSync(join(dir, 'joplin_password'), 'pw');
+		expect(loadConfig(env, dir).masterPassword).toBe('');
+		writeFileSync(join(dir, 'e2ee_master_password'), '\n');
+		expect(() => loadConfig(env, dir)).toThrow('e2ee_master_password is empty');
+		writeFileSync(join(dir, 'e2ee_master_password'), 'm\n');
+		expect(loadConfig(env, dir).masterPassword).toBe('m');
+		expect(readOptionalSecretFile(join(dir, 'missing'))).toBe('');
 	});
 
 	test.each([

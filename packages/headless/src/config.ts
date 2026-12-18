@@ -10,6 +10,8 @@ export interface SupervisorConfig {
 	// The Joplin Server account (`sync.9.username`).
 	username: string;
 	syncPassword: string;
+	// The E2EE master password; '' when the e2ee_master_password secret is absent: the account is then taken not to use
+	// E2EE (ADR-0003 A9 §5).
 	masterPassword: string;
 	// Whole seconds (ADR-0003 A7 §1, A6, M3-AC4 gate 1); see `settingRanges`.
 	syncIntervalS: number;
@@ -70,6 +72,17 @@ export const readSecretFile = (path: string, readFile: (path: string) => string 
 
 // JOPLIN_SERVER_URL must be a plain http(s) base URL: credentials belong in the secrets, and a query or fragment
 // has no meaning for the sync target (and would end up in logs).
+// ADR-0003 A9 §5: the master-password secret is optional. A missing file means "no E2EE" (''); an empty file, or any
+// other read error, is still refused.
+export const readOptionalSecretFile = (path: string, readFile: (path: string) => string = p => readFileSync(p, 'utf8')): string => {
+	try {
+		readFile(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+	}
+	return readSecretFile(path, readFile);
+};
+
 export const parseServerUrl = (value: string | undefined): string => {
 	if (!value || value.trim() === '') throw new ConfigError('JOPLIN_SERVER_URL is required');
 	let url: URL;
@@ -96,7 +109,7 @@ export const loadConfig = (
 		serverUrl,
 		username,
 		syncPassword: readSecretFile(join(secretsDir, secretNames.syncPassword), readFile),
-		masterPassword: readSecretFile(join(secretsDir, secretNames.masterPassword), readFile),
+		masterPassword: readOptionalSecretFile(join(secretsDir, secretNames.masterPassword), readFile),
 		syncIntervalS: parseSeconds(env, 'SYNC_INTERVAL'),
 		writeDebounceS: parseSeconds(env, 'WRITE_DEBOUNCE'),
 		cycleQueueTimeoutS: parseSeconds(env, 'CYCLE_QUEUE_TIMEOUT'),
