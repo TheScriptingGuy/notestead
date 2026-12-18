@@ -120,7 +120,7 @@ describe('M3-S2 cycles in the headless container', () => {
 			const name = h.name;
 			const w = watcher;
 			// The stack's healthcheck, run every 2 s as podman's timer would, and podman's own status.
-			const checks: { t: number; code: number | null; podmanErrors?: string[] }[] = [];
+			const checks: { start: number; t: number; code: number | null; podmanErrors?: string[] }[] = [];
 			const podmanStatus: { t: number; status: string }[] = [];
 			const cyclesDone = (): boolean => {
 				const syncs = syncChildren(w.gone(), ready.t);
@@ -131,13 +131,14 @@ describe('M3-S2 cycles in the headless container', () => {
 			await waitFor('three completed timer cycles', async () => {
 				// `podman healthcheck run` exits 1 when the check fails and 125 when podman itself errs (not a verdict on the
 				// container). A 125 is retried once at once and recorded with its stderr; a 1, or a 125 twice, fails below.
+				const start = Date.now();
 				let run = podman(['healthcheck', 'run', name], { allowFail: true });
 				const podmanErrors: string[] = [];
 				if (run.code === 125) {
 					podmanErrors.push(run.stderr.trim().slice(0, 300));
 					run = podman(['healthcheck', 'run', name], { allowFail: true });
 				}
-				checks.push({ t: Date.now(), code: run.code, ...(podmanErrors.length > 0 ? { podmanErrors } : {}) });
+				checks.push({ start, t: Date.now(), code: run.code, ...(podmanErrors.length > 0 ? { podmanErrors } : {}) });
 				podmanStatus.push({ t: Date.now(), status: podman(['inspect', '--format', '{{.State.Health.Status}}', name], { allowFail: true }).stdout.trim() });
 				return cyclesDone() ? true : undefined;
 			}, { timeoutMs: 12 * 60_000, intervalMs: 2_000 });
@@ -161,7 +162,20 @@ describe('M3-S2 cycles in the headless container', () => {
 			// The healthcheck: every run passed, podman never said unhealthy; control: runs fell inside outages.
 			expect(checks.filter(c => c.code !== 0)).toEqual([]);
 			expect(podmanStatus.filter(s => s.status === 'unhealthy')).toEqual([]);
-			expect(checks.filter(c => syncs.some(s => c.t >= s.firstSeen && c.t <= s.lastSeen)).length).toBeGreaterThanOrEqual(1);
+			// Control: healthcheck runs started inside Data API outages (/status apiUp false up to the next true), the windows
+			// the check must survive. Not the `sync` child's lifetime: on CI a sync lasts ~1.1 s against a 2 s check period
+			// (run 50329773869 arm64), so overlap with it is luck; the outage (stop → /ping) lasts ~3.3 s there.
+			const outageWindows: { from: number; to: number }[] = [];
+			let openFrom: number | undefined;
+			for (const a of after.filter(x => x.path === '/status')) {
+				if (a.json?.apiUp === false && openFrom === undefined) openFrom = a.t;
+				if (a.json?.apiUp === true && openFrom !== undefined) {
+					outageWindows.push({ from: openFrom, to: a.t });
+					openFrom = undefined;
+				}
+			}
+			expect(outageWindows.length).toBeGreaterThanOrEqual(3);
+			expect(checks.filter(c => outageWindows.some(w => c.start >= w.from && c.start <= w.to)).length).toBeGreaterThanOrEqual(1);
 			// /status.apiUp is false exactly while /healthz says syncing (sampled: answers within 300 ms of a state change are
 			// not judged).
 			const status = after.filter(a => a.path === '/status');
