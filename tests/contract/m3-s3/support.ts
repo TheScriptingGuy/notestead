@@ -49,6 +49,8 @@ export interface WithApiOptions {
 	write?: boolean;
 	// M3-S3 §Seams 2: hold the call until /status.searchReady is true (search_notes, /search through the gateway).
 	search?: boolean;
+	// ADR-0003 A9 §1, O16 = A: hold the call while this resource's blob is still encrypted (file reads).
+	resource?: string;
 }
 
 export interface ExpectedSupervisor {
@@ -71,17 +73,29 @@ export interface Ev {
 	code?: number | null;
 	signal?: string | null;
 	// `config --import` only: whether its stdin carried the master password this test gave the supervisor (a control that
-	// the secret under test is the one the CLI received; the value itself is never kept).
+	// the secret under test is the one the CLI received; the value itself is never kept), and whether it set
+	// encryption.masterPassword to "" (M3-AC21, no secret).
 	carriesMaster?: boolean;
+	masterEmpty?: boolean;
 }
 
 const commandName = (command: string[]): string => command.filter(a => !a.startsWith('-')).join(' ');
 
-const recording = (runner: CliRunner, events: Ev[], masterValue: string): { start: (command: string[], input?: string) => CliProcess } => ({
+const importFacts = (input: string | undefined, masterValue: string | null): { carriesMaster: boolean; masterEmpty: boolean } => {
+	let master: unknown;
+	try {
+		master = (JSON.parse(input ?? '{}') as Record<string, unknown>)['encryption.masterPassword'];
+	} catch {
+		master = undefined;
+	}
+	return { carriesMaster: masterValue !== null && master === masterValue, masterEmpty: master === '' };
+};
+
+const recording = (runner: CliRunner, events: Ev[], masterValue: string | null): { start: (command: string[], input?: string) => CliProcess } => ({
 	start: (command, input) => {
 		const name = commandName(command);
 		const p = runner.start(command, input);
-		events.push({ t: Date.now(), kind: 'start', name, pid: p.pid, ...(name === 'config' ? { carriesMaster: (input ?? '').includes(JSON.stringify(masterValue).slice(1, -1)) } : {}) });
+		events.push({ t: Date.now(), kind: 'start', name, pid: p.pid, ...(name === 'config' ? importFacts(input, masterValue) : {}) });
 		void p.exited.then(e => events.push({ t: Date.now(), kind: 'exit', name, pid: p.pid, code: e.code, signal: e.signal }));
 		return { ...p, stop: (graceMs?: number) => {
 			if (p.isRunning()) events.push({ t: Date.now(), kind: 'signal', name, pid: p.pid });
@@ -144,8 +158,10 @@ export interface Running {
 export interface BootOptions {
 	label: string;
 	user: User;
-	// The e2ee_master_password secret the supervisor gets (a wrong one in the NEG).
-	master: Secret;
+	// The e2ee_master_password secret the supervisor gets (a wrong one in the NEG); null = no secret file (M3-AC21).
+	master: Secret | null;
+	// Reuse this CLI profile (a restart on the same profile, ac5-recover); its directory is then not removed by stopSupervisor.
+	profileDir?: string;
 	env?: Record<string, string>;
 	// Wait for `serving` (default true). The NEG boots without waiting.
 	waitServing?: boolean;
@@ -156,17 +172,17 @@ export interface BootOptions {
 
 export const bootSupervisor = async (hs: HeadlessStack, opts: BootOptions, running: Running[]): Promise<Running> => {
 	const dir = mkdtempSync(join(tmpdir(), `m3s3-${opts.label}-`));
-	const profileDir = join(dir, 'profile');
+	const profileDir = opts.profileDir ?? join(dir, 'profile');
 	const secretsDir = join(dir, 'secrets');
 	mkdirSync(secretsDir);
 	writeFileSync(join(secretsDir, 'joplin_password'), `${opts.user.password.value}\n`);
-	writeFileSync(join(secretsDir, 'e2ee_master_password'), opts.master.value);
+	if (opts.master) writeFileSync(join(secretsDir, 'e2ee_master_password'), opts.master.value);
 	const events: Ev[] = [];
 	const lines: string[] = [];
 	const exits: number[] = [];
 	const redactor = new Redactor();
 	redactor.addSecret(opts.user.password.value);
-	redactor.addSecret(opts.master.value);
+	if (opts.master) redactor.addSecret(opts.master.value);
 	mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 	// The runner's own log goes to `lines` unredacted by the test: what the supervisor wrote is what is scanned (NEG).
 	const runner = new CliRunner({ nodePath: process.execPath, binPath: realCli, profileDir, redactor, log: line => lines.push(`${new Date().toISOString()} ${line}`), env: process.env });
@@ -174,7 +190,7 @@ export const bootSupervisor = async (hs: HeadlessStack, opts: BootOptions, runni
 	const sup = await runSupervisor({
 		env: { JOPLIN_SERVER_URL: `http://127.0.0.1:${hs.web.internalPort}/joplin-server`, JOPLIN_USERNAME: opts.user.email, PATH: process.env.PATH, HOME: process.env.HOME, SYNC_INTERVAL: '3600', WRITE_DEBOUNCE: '3600', ...(opts.env ?? {}) },
 		cliBinPath: realCli,
-		cli: recording(runner, events, opts.master.value),
+		cli: recording(runner, events, opts.master?.value ?? null),
 		secretsDir,
 		profileDir,
 		healthHost: '127.0.0.1',
@@ -223,6 +239,9 @@ export const stopSupervisor = async (r: Running, logsDir: string, secrets: Secre
 	writeFileSync(join(logsDir, `cli-events-${r.label}.json`), JSON.stringify(r.events, null, 1));
 	rmSync(r.dir, { recursive: true, force: true });
 };
+
+// A file read through the resource hold (ADR-0003 A9 §1, O16 = A): waits while the blob is still encrypted.
+export const readFileHeld = (r: Running, resourceId: string): Promise<{ status: number; bytes: Buffer }> => r.withApi(api => apiBytes(api, `/resources/${resourceId}/file`), { resource: resourceId });
 
 // ---- Data API reads (through withApi) ----
 
@@ -354,20 +373,21 @@ export interface JoinResult {
 	read?: { id: string; text: string }[];
 }
 
-// A second session of the other device (tests/fixtures/m3-s3/device-join.mjs in the device image).
-export const joinDevice = (hs: HeadlessStack, user: User, master: Secret, label: string, plan: JoinPlan, logsDir: string): JoinResult => {
+// A second session of the other device (tests/fixtures/m3-s3/device-join.mjs in the device image). master null: a device of an
+// account without E2EE (nothing is encrypted).
+export const joinDevice = (hs: HeadlessStack, user: User, master: Secret | null, label: string, plan: JoinPlan, logsDir: string): JoinResult => {
 	const name = containerName(hs.stack, `join-${label}`);
 	const add = plan.add ? { ...plan.add, attachment: { note: plan.add.attachment.note, fileName: plan.add.attachment.fileName, contentBase64: plan.add.attachment.bytes.toString('base64') } } : undefined;
 	const r = runLogged(`m3-s3-join-${label}`, 'podman', ['run', '--rm', '-i', '--name', name, '--network', hs.stack.net, '--ip', ipOf(hs.stack, joinHost),
 		'--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`,
 		'-v', `${joinScript}:/fixture/m3-s3/device-join.mjs:ro,Z`, '--entrypoint', 'node', deviceImage(), '/fixture/m3-s3/device-join.mjs'], {
-		input: JSON.stringify({ syncUrl: `http://${hs.web.ip}:8080/joplin-server`, email: user.email, password: user.password.value, masterPassword: master.value, ...(add ? { add } : {}), ...(plan.read ? { read: plan.read } : {}) }),
+		input: JSON.stringify({ syncUrl: `http://${hs.web.ip}:8080/joplin-server`, email: user.email, password: user.password.value, ...(master ? { masterPassword: master.value } : {}), ...(add ? { add } : {}), ...(plan.read ? { read: plan.read } : {}) }),
 		timeoutMs: 10 * 60_000,
-		secrets: [user.password, master],
+		secrets: master ? [user.password, master] : [user.password],
 	});
 	copyLog(r.log, logsDir);
 	const line = r.stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop();
-	if (r.code !== 0 || !line) throw new Error(`the joining device failed (exit ${r.code}; log ${r.log}):\n${scrub(`${r.stdout}\n${r.stderr}`, [user.password, master]).slice(-2000)}`);
+	if (r.code !== 0 || !line) throw new Error(`the joining device failed (exit ${r.code}; log ${r.log}):\n${scrub(`${r.stdout}\n${r.stderr}`, master ? [user.password, master] : [user.password]).slice(-2000)}`);
 	return JSON.parse(line.slice('RESULT '.length)) as JoinResult;
 };
 

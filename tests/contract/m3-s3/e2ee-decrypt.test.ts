@@ -2,10 +2,13 @@
 // behind the `web` image, E2EE "other device" sessions (tests/fixtures/m1-s5/device, tests/fixtures/m3-s3/device-join.mjs)
 // and the real supervisor in this process (support.ts). One fresh server user per test.
 //   ac5-01 after the initial cycle, a notebook, a note, a to-do (todo_due), a tag on the note and an attachment the other
-//          device created are returned decrypted by the REST API; GET /resources/:id/file returns the original bytes. The
+//          device created are returned decrypted by the REST API; GET /resources/:id/file, read through the resource hold
+//          (withApi(fn, { resource: id }), ADR-0003 A9 §1, O16 = A) right at `ready`, returns the original bytes. Alongside, A9 §1's
+//          measurement: the time from `ready` to encryption_blob_encrypted 0 and to the file's 200 (ac5-01-blob-timing.json). The
 //          server holds them encrypted (control: the wire really was E2EE). Positive control of ac5-neg's scan: the
 //          plaintext marker is in the CLI profile.
-//   ac5-02 items the other device creates while the headless serves are returned decrypted after ONE cycle (control:
+//   ac5-02 items the other device creates while the headless serves are returned decrypted after ONE cycle, the file through
+//          the resource hold right after the cycle (control:
 //          absent before it); a note written through REST before the cycle is on the server with encryption_applied: 1
 //          after it, its plaintext is not in the server's item, and the other device reads it back decrypted.
 //   ac5-neg a wrong e2ee_master_password secret: /healthz 503 {"state":"degraded","reason":"e2ee-password"}; no crash loop
@@ -13,6 +16,7 @@
 //          items stay encrypted (no plaintext marker anywhere in the CLI profile); the password is in no line the
 //          supervisor wrote; the server's info.json (master keys, active key, PPK) is unchanged.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { holdsFor } from '../../support/poll.ts';
 import { createBack, createUser, deviceImage, makeSecret, removeBack, startStack } from '../support/headless.ts';
@@ -21,7 +25,7 @@ import { createStack, teardownStack, waitFor } from '../support/podman.ts';
 import type { Stack } from '../support/podman.ts';
 import {
 	apiBytes, apiGet, attachmentBytes, bootSupervisor, createRestNote, filesContaining, folderIdByTitle, items, joinDevice,
-	secretsIn, seedRich, serverEncryptionApplied, serverRaw, serverSyncInfo, sha256, stopSupervisor, tag, uniqueWord,
+	readFileHeld, secretsIn, seedRich, serverEncryptionApplied, serverRaw, serverSyncInfo, sha256, stopSupervisor, tag, uniqueWord,
 } from './support.ts';
 import type { Api, RichSeed, Running } from './support.ts';
 
@@ -29,33 +33,68 @@ interface Decrypted {
 	folder: { found: boolean; encryptionApplied?: unknown };
 	note: { status: number; title?: unknown; body?: unknown; encryptionApplied?: unknown; parentIsFolder: boolean };
 	tag: { found: boolean; encryptionApplied?: unknown; onNote: boolean };
-	resource: { count: number; encryptionApplied?: unknown; blobEncrypted?: unknown; fileStatus: number; sha256: string };
+	resource: { count: number; encryptionApplied?: unknown; fileStatus: number; sha256: string };
 }
 
-// Everything AC5 names, read through the Data API in one queued call.
-const readDecrypted = (r: Running, want: { folder: string; noteId: string; tagTitle: string; attachmentNoteId: string }): Promise<Decrypted> => r.withApi(async (api: Api) => {
+// Everything AC5 names, read through the Data API: the items in one queued call, then the attachment's file through the
+// resource hold (ADR-0003 A9 §1, O16 = A), with no retry in the test.
+const readDecrypted = async (r: Running, want: { folder: string; noteId: string; tagTitle: string; attachmentNoteId: string }): Promise<Decrypted> => {
+	const got = await readItems(r, want);
+	const rid = got.resourceId;
+	const file = rid ? await readFileHeld(r, rid) : { status: 0, bytes: Buffer.alloc(0) };
+	return { ...got.decrypted, resource: { ...got.decrypted.resource, fileStatus: file.status, sha256: sha256(file.bytes) } };
+};
+
+const readItems = (r: Running, want: { folder: string; noteId: string; tagTitle: string; attachmentNoteId: string }): Promise<{ decrypted: Decrypted; resourceId?: string }> => r.withApi(async (api: Api) => {
 	const folders = items((await apiGet(api, '/folders?fields=id,title,encryption_applied&limit=100')).body);
 	const folder = folders.find(f => f.title === want.folder);
 	const note = await apiGet(api, `/notes/${want.noteId}?fields=id,title,body,parent_id,encryption_applied`);
 	const tags = items((await apiGet(api, '/tags?fields=id,title,encryption_applied&limit=100')).body);
 	const t = tags.find(x => x.title === want.tagTitle);
 	const tagNotes = t ? items((await apiGet(api, `/tags/${String(t.id)}/notes?fields=id`)).body).map(n => n.id) : [];
-	const resources = items((await apiGet(api, `/notes/${want.attachmentNoteId}/resources?fields=id,encryption_applied,encryption_blob_encrypted`)).body);
-	const file = resources[0] ? await apiBytes(api, `/resources/${String(resources[0].id)}/file`) : { status: 0, bytes: Buffer.alloc(0) };
+	const resources = items((await apiGet(api, `/notes/${want.attachmentNoteId}/resources?fields=id,encryption_applied`)).body);
 	return {
-		folder: { found: folder !== undefined, encryptionApplied: folder?.encryption_applied },
-		note: { status: note.status, title: note.body.title, body: note.body.body, encryptionApplied: note.body.encryption_applied, parentIsFolder: folder !== undefined && note.body.parent_id === folder.id },
-		tag: { found: t !== undefined, encryptionApplied: t?.encryption_applied, onNote: tagNotes.includes(want.noteId) },
-		resource: { count: resources.length, encryptionApplied: resources[0]?.encryption_applied, blobEncrypted: resources[0]?.encryption_blob_encrypted, fileStatus: file.status, sha256: sha256(file.bytes) },
+		resourceId: resources[0] ? String(resources[0].id) : undefined,
+		decrypted: {
+			folder: { found: folder !== undefined, encryptionApplied: folder?.encryption_applied },
+			note: { status: note.status, title: note.body.title, body: note.body.body, encryptionApplied: note.body.encryption_applied, parentIsFolder: folder !== undefined && note.body.parent_id === folder.id },
+			tag: { found: t !== undefined, encryptionApplied: t?.encryption_applied, onNote: tagNotes.includes(want.noteId) },
+			resource: { count: resources.length, encryptionApplied: resources[0]?.encryption_applied, fileStatus: 0, sha256: '' },
+		},
 	};
 });
+
+// ADR-0003 A9 §1's measurement: from `ready`, poll the resource and its file (plain calls, no hold) every 250 ms for up to 60 s,
+// recording when the blob reads encryption_blob_encrypted 0 and when the file first answers 200 (null: not within 60 s).
+interface BlobTiming {
+	readyAt: string;
+	blobDecryptedAfterMs: number | null;
+	fileOkAfterMs: number | null;
+	polls: number;
+	firstState?: unknown;
+}
+const measureBlob = async (r: Running, rid: string, readyAt: number): Promise<BlobTiming> => {
+	let blobAt: number | null = null;
+	let fileAt: number | null = null;
+	let polls = 0;
+	let firstState: unknown;
+	await waitFor('the blob decrypted and its file answering 200 (A9 §1 measurement)', async () => {
+		const probe = await r.withApi(async api => ({ state: (await apiGet(api, `/resources/${rid}?fields=encryption_applied,encryption_blob_encrypted`)).body, file: (await apiBytes(api, `/resources/${rid}/file`)).status }));
+		polls++;
+		if (firstState === undefined) firstState = { ...probe.state, file: probe.file };
+		if (blobAt === null && probe.state.encryption_blob_encrypted === 0) blobAt = Date.now() - readyAt;
+		if (fileAt === null && probe.file === 200) fileAt = Date.now() - readyAt;
+		return blobAt !== null && fileAt !== null ? true : undefined;
+	}, { timeoutMs: Math.max(1_000, 60_000 - (Date.now() - readyAt)), intervalMs: 250 }).catch(() => undefined);
+	return { readyAt: new Date(readyAt).toISOString(), blobDecryptedAfterMs: blobAt, fileOkAfterMs: fileAt, polls, firstState };
+};
 
 const expectDecrypted = (got: Decrypted, want: { title: string; body: string; sha256: string }): void => {
 	expect(got).toEqual({
 		folder: { found: true, encryptionApplied: 0 },
 		note: { status: 200, title: want.title, body: want.body, encryptionApplied: 0, parentIsFolder: true },
 		tag: { found: true, encryptionApplied: 0, onNote: true },
-		resource: { count: 1, encryptionApplied: 0, blobEncrypted: 0, fileStatus: 200, sha256: want.sha256 },
+		resource: { count: 1, encryptionApplied: 0, fileStatus: 200, sha256: want.sha256 },
 	});
 };
 
@@ -97,8 +136,15 @@ describe('M3-S3 M3-AC5 E2EE decrypt with the real CLI and a throwaway server (in
 		for (const id of [seed.note.id, seed.todo.id, seed.attachment.noteId]) expect((await serverEncryptionApplied(hs, user, id)).encryptionApplied).toBe('1');
 
 		const r = await boot('ac5-01', user, master, [user.password, master]);
-		const got = await readDecrypted(r, { folder: seed.folder, noteId: seed.note.id, tagTitle: seed.tag.title, attachmentNoteId: seed.attachment.noteId });
-		expectDecrypted(got, { title: seed.note.title, body: seed.note.body, sha256: seed.attachment.sha256 });
+		const readyAt = Date.now();
+		const want = { folder: seed.folder, noteId: seed.note.id, tagTitle: seed.tag.title, attachmentNoteId: seed.attachment.noteId };
+		const listed = await readItems(r, want);
+		// The held read right at `ready`, and A9 §1's measurement alongside it (both run to the end before any assertion).
+		const [held, timing] = await Promise.allSettled([readDecrypted(r, want), listed.resourceId ? measureBlob(r, listed.resourceId, readyAt) : Promise.reject(new Error('no resource listed'))]);
+		mkdirSync(logsDir(), { recursive: true });
+		writeFileSync(join(logsDir(), 'ac5-01-blob-timing.json'), JSON.stringify(timing.status === 'fulfilled' ? timing.value : { error: String(timing.reason) }, null, 1));
+		if (held.status === 'rejected') throw held.reason;
+		expectDecrypted(held.value, { title: seed.note.title, body: seed.note.body, sha256: seed.attachment.sha256 });
 		const todo = await r.withApi(async api => (await apiGet(api, `/notes/${seed.todo.id}?fields=title,is_todo,todo_due,encryption_applied`)).body);
 		expect({ title: todo.title, is_todo: todo.is_todo, todo_due: todo.todo_due, encryption_applied: todo.encryption_applied }).toEqual({ title: seed.todo.title, is_todo: 1, todo_due: seed.todo.due, encryption_applied: 0 });
 		// The attachment's blob on the server is not the original bytes (encrypted), the one the Data API serves is.
