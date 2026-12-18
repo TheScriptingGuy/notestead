@@ -6,6 +6,15 @@
 //     gone when the supervisor's next cycle tries to stop it).
 // Each process appends {pid, command, t} to <profile>/pids.jsonl so the test can check /proc for leftovers and zombies.
 // Steering is by files in the profile, because the CLI runner passes an allow-listed environment only.
+// M3-S2 additions (docs/test-plans/M3-S2.md, M3-AC20 serve-back), read from control.json at each process start, so a
+// test can change them between cycles (absent keys keep the M3-S1 behaviour):
+//   "sync": "ok" | "no-completed" (exit 0 without the report's Completed line: a negative verdict) | "crash" (exit 1);
+//   "syncMs": how long `sync` runs before it ends (default 0);
+//   "decrypt": "ok" | "crash" (exit 1);
+//   "serverCrashStarts": [n, …]: the n-th `server start` (1-based, counted in <profile>/server-starts) exits 1 at once.
+// `server start` also answers every other path: 200 {"ok":true,"server":<pid>} when ?token= is the api.token it was
+// started with (from imported.json), else 403, so a test can tell which server, with which token, answered.
+// Each process appends {pid, command, t, code, signal} to <profile>/ends.jsonl when it exits (M3-S2 order checks).
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -17,6 +26,23 @@ const command = args.filter((_, i) => i !== at && i !== at + 1);
 const name = command.filter(a => !a.startsWith('-')).join(' ');
 const control = existsSync(join(profile, 'control.json')) ? JSON.parse(readFileSync(join(profile, 'control.json'), 'utf8')) : {};
 appendFileSync(join(profile, 'pids.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now() })}\n`);
+const recordEnd = (code, signal) => appendFileSync(join(profile, 'ends.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now(), code, signal })}\n`);
+let endSignal = null;
+process.on('exit', code => recordEnd(code, endSignal));
+if (name !== 'server start') {
+	// Every other command still dies by SIGTERM as before (the supervisor sees a signal, not an exit code): record the
+	// end, drop this listener and re-raise.
+	process.once('SIGTERM', () => {
+		recordEnd(null, 'SIGTERM');
+		process.removeAllListeners('exit');
+		process.kill(process.pid, 'SIGTERM');
+	});
+} else {
+	process.on('SIGTERM', () => {
+		endSignal = 'SIGTERM';
+	});
+}
+const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const readStdin = () => new Promise(resolve => {
 	const chunks = [];
@@ -27,11 +53,27 @@ const readStdin = () => new Promise(resolve => {
 if (name === 'config' && command.includes('--import')) {
 	writeFileSync(join(profile, 'imported.json'), await readStdin());
 } else if (name === 'sync') {
-	process.stdout.write('Synchronisation target: Joplin Server (9)\nStarting synchronisation...\nCompleted: 16/12/2026 08:00 (0s)\n');
+	if (control.syncMs) await later(control.syncMs);
+	process.stdout.write('Synchronisation target: Joplin Server (9)\nStarting synchronisation...\n');
+	if (control.sync === 'crash') process.exit(1);
+	if (control.sync !== 'no-completed') process.stdout.write('Completed: 16/12/2026 08:00 (0s)\n');
+} else if (name === 'e2ee decrypt') {
+	if (control.decrypt === 'crash') process.exit(1);
 } else if (name === 'server start') {
+	const counter = join(profile, 'server-starts');
+	const n = (existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0) + 1;
+	writeFileSync(counter, String(n));
+	if ((control.serverCrashStarts ?? []).includes(n)) process.exit(1);
 	const settings = JSON.parse(readFileSync(join(profile, 'imported.json'), 'utf8'));
+	const token = settings['api.token'];
 	const server = createServer((req, res) => {
-		res.end(req.url?.startsWith('/ping') ? 'JoplinClipperServer' : '{}');
+		if (req.url?.startsWith('/ping')) {
+			res.end('JoplinClipperServer');
+			return;
+		}
+		const given = new URL(req.url ?? '/', 'http://x').searchParams.get('token');
+		res.writeHead(given === token ? 200 : 403, { 'Content-Type': 'application/json' });
+		res.end(given === token ? JSON.stringify({ ok: true, server: process.pid }) : '{"error":"Invalid token"}');
 	});
 	server.listen(settings['api.port'], '127.0.0.1');
 	const flag = join(profile, 'server-exit-now');

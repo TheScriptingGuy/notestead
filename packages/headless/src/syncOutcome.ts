@@ -17,18 +17,19 @@ export interface SyncEvidence {
 	after: ProbeResult;
 }
 
-export type SyncVerdict = { ok: true } | { ok: false; reason: string };
+// `label` is our own classification for /status (ADR-0003 A7 §5); `reason` is for the log.
+export type SyncVerdict = { ok: true } | { ok: false; reason: string; label: string };
 
 const completedLine = /(^|\s)Completed: /;
 const lastErrorLine = /(^|\s)Last error: (.*)$/;
 
 export const judgeSync = ({ before, run, after }: SyncEvidence): SyncVerdict => {
-	if (!before.ok) return { ok: false, reason: `the sync target did not answer /api/ping before the sync (${before.detail})` };
-	if (run.error) return { ok: false, reason: `sync could not be started (${run.error})` };
-	if (run.code !== 0) return { ok: false, reason: `sync exited with ${run.code === null ? `signal ${run.signal}` : `code ${run.code}`}` };
+	if (!before.ok) return { ok: false, reason: `the sync target did not answer /api/ping before the sync (${before.detail})`, label: 'verdict:target-before' };
+	if (run.error) return { ok: false, reason: `sync could not be started (${run.error})`, label: 'verdict:spawn' };
+	if (run.code !== 0) return { ok: false, reason: `sync exited with ${run.code === null ? `signal ${run.signal}` : `code ${run.code}`}`, label: 'verdict:exit' };
 	const lastError = run.output.map(line => lastErrorLine.exec(line)).filter(m => m !== null).pop();
-	if (lastError) return { ok: false, reason: `sync reported an error: ${lastError[2].slice(0, 300)}` };
-	if (!run.output.some(line => completedLine.test(line))) return { ok: false, reason: 'sync did not report completion' };
-	if (!after.ok) return { ok: false, reason: `the sync target did not answer /api/ping after the sync (${after.detail})` };
+	if (lastError) return { ok: false, reason: `sync reported an error: ${lastError[2].slice(0, 300)}`, label: 'verdict:last-error' };
+	if (!run.output.some(line => completedLine.test(line))) return { ok: false, reason: 'sync did not report completion', label: 'verdict:no-completed' };
+	if (!after.ok) return { ok: false, reason: `the sync target did not answer /api/ping after the sync (${after.detail})`, label: 'verdict:target-after' };
 	return { ok: true };
 };

@@ -1,17 +1,34 @@
-// The supervisor's HTTP endpoint on :8090 (ADR-0003 Decision 6, ADR-0006). M1-S5 serves only `GET /healthz`:
-//   503 {"state":"starting"} (or "degraded" / "stopping") until the initial sync and decryption succeeded and the Data API answers,
-//   200 {"state":"ready","lastSync":"<ISO-8601 UTC>"} after that.
+// The supervisor's HTTP endpoint on :8090 (ADR-0003 Decision 6, ADR-0006): `GET /healthz` and `GET /status`.
+// `/healthz` is service health, not "is the Data API up at this instant" (ADR-0003 A6 §2):
+//   503 {"state":"starting"} until the initial sync and decryption succeeded and the Data API answers,
+//   200 {"state":"ready","lastSync":"<ISO-8601 UTC>"} while it serves,
+//   200 {"state":"syncing","lastSync","since"} while it is down inside a cycle, a crash recovery or a serve-back,
+//   503 {"state":"stalled","lastSync","since"} when that lasts longer than HEALTH_STALL_AFTER,
+//   503 {"state":"degraded"} / {"state":"stopping"}.
+// `/status` (backend network only, A7 §5) is the instant fact: {apiUp, outageSince?, lastSync?: {startedAt, finishedAt,
+// result, error?}}; `lastSync` there is the last attempt, and `error` is our own label. M3-S5 extends it.
 // Nothing of the CLI's Data API is relayed (the gateway is opt-in and M3); every other path is 404.
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { SyncStatus } from './syncStrategy.ts';
 
-export const healthBody = (status: SyncStatus): { code: number; body: Record<string, string> } => {
-	if (status.state === 'serving' && status.lastSync) return { code: 200, body: { state: 'ready', lastSync: status.lastSync } };
-	// `syncing` and `cycling` (the Data API is down; M3-AC9 gives the latter its own body) read as `starting`.
-	const state = status.state === 'degraded' || status.state === 'stopping' ? status.state : 'starting';
-	return { code: 503, body: { state } };
+export const defaultStallAfterMs = 900_000;
+
+export const healthBody = (status: SyncStatus, nowMs: number = Date.now(), stallAfterMs: number = defaultStallAfterMs): { code: number; body: Record<string, string> } => {
+	if (status.state === 'stopping' || status.state === 'degraded') return { code: 503, body: { state: status.state } };
+	// Before the first success nothing is served: starting (M1-AC15), however long it takes.
+	if (!status.lastSync) return { code: 503, body: { state: 'starting' } };
+	if (status.state === 'serving') return { code: 200, body: { state: 'ready', lastSync: status.lastSync } };
+	const since = status.outageSince ?? status.lastSync;
+	const stalled = nowMs - Date.parse(since) > stallAfterMs;
+	return { code: stalled ? 503 : 200, body: { state: stalled ? 'stalled' : 'syncing', lastSync: status.lastSync, since } };
 };
+
+export const statusBody = (status: SyncStatus): Record<string, unknown> => ({
+	apiUp: status.apiUp,
+	...(status.outageSince ? { outageSince: status.outageSince } : {}),
+	...(status.lastAttempt ? { lastSync: status.lastAttempt } : {}),
+});
 
 const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: boolean, extraHeaders: Record<string, string> = {}): void => {
 	const text = JSON.stringify(body);
@@ -25,10 +42,10 @@ const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: bo
 	res.end(headOnly ? undefined : text);
 };
 
-export const handleRequest = (status: () => SyncStatus) => (req: IncomingMessage, res: ServerResponse): void => {
+export const handleRequest = (status: () => SyncStatus, stallAfterMs: number = defaultStallAfterMs) => (req: IncomingMessage, res: ServerResponse): void => {
 	const path = (req.url ?? '/').split('?')[0];
 	const headOnly = req.method === 'HEAD';
-	if (path !== '/healthz') {
+	if (path !== '/healthz' && path !== '/status') {
 		sendJson(res, 404, { error: 'not found' }, headOnly);
 		return;
 	}
@@ -36,12 +53,16 @@ export const handleRequest = (status: () => SyncStatus) => (req: IncomingMessage
 		sendJson(res, 405, { error: 'method not allowed' }, false, { Allow: 'GET, HEAD' });
 		return;
 	}
-	const { code, body } = healthBody(status());
+	if (path === '/status') {
+		sendJson(res, 200, statusBody(status()), headOnly);
+		return;
+	}
+	const { code, body } = healthBody(status(), Date.now(), stallAfterMs);
 	sendJson(res, code, body, headOnly);
 };
 
-export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus }): Promise<Server> => {
-	const server = createServer(handleRequest(options.status));
+export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; stallAfterMs?: number }): Promise<Server> => {
+	const server = createServer(handleRequest(options.status, options.stallAfterMs));
 	// Short timeouts: the endpoint answers at once, and nothing should hold sockets open.
 	server.requestTimeout = 10_000;
 	server.headersTimeout = 10_000;

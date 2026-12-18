@@ -1,14 +1,36 @@
 // The SyncStrategy seam (ADR-0003 Decision 2): how the CLI is synced, decrypted and served is isolated behind this
 // interface, so a future strategy (for example an upstream daemon mode) replaces it without touching the rest.
 // M1-S5 delivers the minimal subset: start (initial sync + decrypt, then the Data API), status and stop. M3 adds
-// requestSync (the cycle loop and its triggers) and withApi (queueing during cycles), as ADR-0003 specifies.
+// requestSync (the cycle loop) and, with M3-S2, the triggers (triggers.ts) and withApi (queueing during cycles), as
+// ADR-0003 specifies.
 // M3-AC1: starting → syncing → serving ⇄ cycling → stopping, and `degraded` after repeated crashes.
 export type SyncState = 'starting' | 'syncing' | 'serving' | 'cycling' | 'stopping' | 'degraded';
+
+// The last attempt (a cycle, a retry, the initial attempt; a cycle skipped by the target check counts as failed). `error` is
+// our own classification label (`target:auth:403`, `verdict:no-completed`, `crash:sync:exit-1`, ...), never CLI or server text
+// (ADR-0003 A7 §5).
+export interface AttemptRecord {
+	startedAt: string;
+	finishedAt: string;
+	result: 'ok' | 'failed';
+	error?: string;
+}
 
 export interface SyncStatus {
 	state: SyncState;
 	// ISO-8601 UTC time of the last successful sync (Date#toISOString), once there has been one.
 	lastSync?: string;
+	// True exactly while `server start` answers /ping (false before the first success and from step 3 of a cycle to step 7).
+	apiUp: boolean;
+	// When the Data API went down, only while it is down after the first success (A6: the /healthz `since`).
+	outageSince?: string;
+	lastAttempt?: AttemptRecord;
+}
+
+// What `withApi` hands to the call: the Data API on 127.0.0.1 inside the container and the current token (ADR-0008).
+export interface ApiAccess {
+	baseUrl: string;
+	token: string;
 }
 
 export type SyncReason = 'timer' | 'write' | 'manual';
@@ -19,7 +41,12 @@ export interface SyncStrategy {
 	start(): Promise<void>;
 	status(): SyncStatus;
 	// Runs one stop-the-world cycle now (or joins the one in progress); resolves when serving again or on stop().
-	// Triggers, ordering, debounce and queueing are M3-S2.
+	// Not throttled: the 30 s spacing and the coalescing are the scheduler's (triggers.ts).
 	requestSync(reason: SyncReason): Promise<void>;
+	// True while a cycle, a recovery or the initial attempt is running (a requestSync then joins it).
+	busy(): boolean;
+	// Runs `fn` against the Data API at once while it is up, and queues it from a cycle's drain until the new server
+	// answers; after CYCLE_QUEUE_TIMEOUT a queued call is refused with a SyncingError (503) and `fn` never runs.
+	withApi<T>(fn: (api: ApiAccess) => Promise<T>, options?: { write?: boolean }): Promise<T>;
 	stop(): Promise<void>;
 }

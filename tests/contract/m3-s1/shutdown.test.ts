@@ -40,7 +40,7 @@ const envFor = (user: User, serverUrl = 'http://web:8089/joplin-server'): Record
 // ---- the tracer ----
 
 interface TraceEvent {
-	e: 'P' | 'G' | 'S' | 'E';
+	e: 'P' | 'G' | 'S' | 'E' | 'F';
 	t: number;
 	pid: number;
 	ppid?: number;
@@ -48,6 +48,11 @@ interface TraceEvent {
 	argv?: string[];
 	// host tracer, on "G": the last read that found the process running (not a zombie)
 	lastAlive?: number;
+	// host tracer, on "G", from the process's last read (CPU ticks): its own and its reaped children's (cpu), its reaped
+	// children's only (ccpu), and ccpu when the shutdown mode began (ccpuAtFast)
+	cpu?: number;
+	ccpu?: number;
+	ccpuAtFast?: number;
 }
 
 interface Trace {
@@ -59,8 +64,9 @@ interface Trace {
 interface HostTrace extends Trace {
 	// the host PID of the container's init (its PID 1)
 	rootPid: number;
-	// switches to the shutdown mode: known processes re-read every millisecond
-	fast: () => void;
+	// switches to the shutdown mode (known processes re-read in a tight loop) and resolves once the tracer has done its
+	// first pass in it, so every process's reap baseline (ccpuAtFast) is from before the signal
+	fast: () => Promise<void>;
 }
 
 const startTrace = async (container: string, readyFile: string | null): Promise<Trace> => {
@@ -95,8 +101,8 @@ const startTrace = async (container: string, readyFile: string | null): Promise<
 
 // The SIGTERM cases watch from the host (finding F1 in the test plan): an in-container tracer is killed with the
 // container's PID namespace when the init exits, which can be before its next sample reports the last CLI child's
-// exit. From the host every exit is seen, in host PIDs, and the end order (CLI children, supervisor, init) is exact to
-// about a millisecond once `fast()` is called (each process is re-read every millisecond, children before parents).
+// exit. From the host every exit is seen, in host PIDs. Once `fast()` has resolved, each process is re-read in a tight
+// loop, children before parents, and the kernel's reap record (the parent's cutime/cstime) is read with every read.
 const hostTracer = join(repoRoot, 'tests', 'fixtures', 'm3-s1', 'host-trace.mjs');
 
 const startHostTrace = async (container: string): Promise<HostTrace> => {
@@ -134,7 +140,10 @@ const startHostTrace = async (container: string): Promise<HostTrace> => {
 		// closed after its "E" event: the init and every process it saw are gone
 		isClosed: () => isClosed,
 		stop: () => child.stdin.end(),
-		fast: () => child.stdin.write('fast\n'),
+		fast: async () => {
+			child.stdin.write('fast\n');
+			await waitFor('the host tracer in its shutdown mode', async () => (events().some(ev => ev.e === 'F') ? true : undefined), { timeoutMs: 10_000, intervalMs: 5 });
+		},
 	};
 };
 
@@ -146,6 +155,9 @@ interface Lifetime {
 	gone?: number;
 	zombieFrom?: number;
 	lastAlive?: number;
+	cpu?: number;
+	ccpu?: number;
+	ccpuAtFast?: number;
 }
 
 const lifetimes = (events: TraceEvent[]): Lifetime[] => {
@@ -167,6 +179,9 @@ const lifetimes = (events: TraceEvent[]): Lifetime[] => {
 			if (l) {
 				l.gone = ev.t;
 				l.lastAlive = ev.lastAlive;
+				l.cpu = ev.cpu;
+				l.ccpu = ev.ccpu;
+				l.ccpuAtFast = ev.ccpuAtFast;
 				live.delete(ev.pid);
 			}
 		}
@@ -239,18 +254,20 @@ describe('M3-S1 supervisor process management (containers)', () => {
 		let h: Headless | undefined;
 		let h2: Headless | undefined;
 		let volume: string | undefined;
+		let trace: HostTrace | undefined;
 		try {
 			observer = startObserver(hs, label);
 			h = startHeadless(hs, { label, env: envFor(user), password: user.password, master, gate: true, extraArgs: m3Args });
 			volume = h.volume;
-			const trace = await startHostTrace(h.name);
+			const tr = await startHostTrace(h.name);
+			trace = tr;
 			// Open the gate only now: the tracer has seen the init and the gate shell, so it sees every CLI child from its start.
 			const opened = execIn(h.name, ['/bin/sh', '-c', `: > ${gateFile}`]);
 			if (opened.code !== 0) throw new Error(`cannot open the gate in ${h.name}: ${opened.stderr}`);
-			await when(trace, observer, h);
+			await when(tr, observer, h);
 
-			const before = lifetimes(trace.events());
-			const pid1 = before.find(l => l.pid === trace.rootPid);
+			const before = lifetimes(tr.events());
+			const pid1 = before.find(l => l.pid === tr.rootPid);
 			const sup = before.filter(l => l.argv.includes(supervisorScript) && l.gone === undefined).pop();
 			const cliAlive = before.filter(l => isCliLife(l) && l.gone === undefined);
 			// Controls: the tracer sees the init, the supervisor and at least one live CLI child at signal time.
@@ -259,21 +276,28 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			expect(cliAlive.length).toBeGreaterThanOrEqual(1);
 
 			const target = h.name;
-			trace.fast();
+			await tr.fast();
 			const t0 = Date.now();
 			podman(['kill', '--signal', 'TERM', target]);
 			await waitFor(`${target} to exit after SIGTERM`, async () => (podman(['inspect', '--format', '{{.State.Status}}', target]).stdout.trim() === 'running' ? undefined : true), { timeoutMs: 60_000, intervalMs: 100 });
 			// The host tracer ends once the init and every process it saw are gone; its record is then complete.
-			await waitFor('the host tracer to see every process of the container gone', async () => (trace.isClosed() ? true : undefined), { timeoutMs: 30_000, intervalMs: 100 });
+			await waitFor('the host tracer to see every process of the container gone', async () => (tr.isClosed() ? true : undefined), { timeoutMs: 30_000, intervalMs: 100 });
 			const { exitCode, finishedAtMs } = finished(h.name);
-			const after = lifetimes(trace.events());
+			const after = lifetimes(tr.events());
 			const cli = after.filter(isCliLife);
-			const supEnd = after.find(l => l.pid === sup?.pid)?.gone;
-			const supLastAlive = after.find(l => l.pid === sup?.pid)?.lastAlive;
-			const initEnd = after.find(l => l.pid === trace.rootPid)?.gone;
+			const supLife = after.find(l => l.pid === sup?.pid);
+			const supEnd = supLife?.gone;
+			const supLastAlive = supLife?.lastAlive;
+			// The kernel's reap record (F1 follow-up): the supervisor's reaped-children CPU ticks grew after the signal by at least
+			// the ticks of the CLI children that were running at signal time.
+			const runningAtSignal = after.filter(l => isCliLife(l) && cliAlive.some(c => c.pid === l.pid));
+			const childTicks = runningAtSignal.reduce((sum, l) => sum + (l.cpu ?? 0), 0);
+			const supReapedTicks = (supLife?.ccpu ?? 0) - (supLife?.ccpuAtFast ?? Number.POSITIVE_INFINITY);
+			const initEnd = after.find(l => l.pid === tr.rootPid)?.gone;
 			const report = {
-				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, observer: 'host', initPid: trace.rootPid, supervisorPid: sup?.pid, supervisorLastAlive: supLastAlive, supervisorGone: supEnd, initGone: initEnd,
-				cli: cli.map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids, first: l.first, gone: l.gone, zombieFrom: l.zombieFrom })),
+				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, observer: 'host', initPid: tr.rootPid, supervisorPid: sup?.pid, supervisorLastAlive: supLastAlive, supervisorGone: supEnd, initGone: initEnd,
+				supervisorReapedTicks: supReapedTicks, runningAtSignalTicks: childTicks,
+				cli: cli.map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids, first: l.first, gone: l.gone, zombieFrom: l.zombieFrom, cpu: l.cpu })),
 			};
 			writeJson(hs, `${label}-trace`, report, [user.password, master]);
 
@@ -283,13 +307,26 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			expect(cli.filter(l => l.ppids.some(p => p !== sup?.pid)).map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids }))).toEqual([]);
 			// … none was left a zombie …
 			expect(cli.filter(l => l.zombieFrom !== undefined && (l.gone ?? Number.POSITIVE_INFINITY) - l.zombieFrom > zombieToleranceMs).map(l => ({ pid: l.pid, command: commandOf(l), zombieFrom: l.zombieFrom, gone: l.gone }))).toEqual([]);
-			// … and every one was gone while the supervisor was still running: read as gone, then the supervisor read as running
-			// (not a zombie) after that. A child can only disappear while its parent lives if that parent reaped it, so the
-			// supervisor stopped and reaped every child; the init and the namespace's end did not. The host tracer outlives the
-			// container, so it sees the supervisor's and the init's ends too.
+			// … and the supervisor reaped every one; the init and the namespace's end did not. Two sound proofs, either suffices
+			// (finding F1 and its follow-up in the test plan):
+			//   order: every child was read as gone, then the supervisor was read as running (not a zombie): a child can only
+			//     disappear while its parent lives if that parent reaped it. It needs a read inside the 1-5 ms between the reap
+			//     and the supervisor's exit, which a stalled tracer can miss (CI run 50284505336: margins of 1.3-4.5 ms);
+			//   reap record: the supervisor's cutime + cstime (its reaped children's CPU ticks, readable while it is a zombie)
+			//     grew after the signal by at least the ticks of the children running at the signal (2 ticks of slack for
+			//     their last read). Nothing but reaping them makes it grow. Control: those children used ≥ 5 ticks.
+			// The host tracer outlives the container, so it sees the supervisor's and the init's ends too.
 			expect(supEnd).toBeDefined();
 			expect(initEnd).toBeDefined();
-			expect(cli.filter(l => l.gone === undefined || !(l.gone < (supLastAlive ?? Number.NEGATIVE_INFINITY))).map(l => ({ pid: l.pid, command: commandOf(l), gone: l.gone, supervisorLastAlive: supLastAlive }))).toEqual([]);
+			expect(runningAtSignal.map(l => ({ command: commandOf(l), enoughTicks: (l.cpu ?? 0) >= 5 }))).toEqual(runningAtSignal.map(l => ({ command: commandOf(l), enoughTicks: true })));
+			const reapedByRecord = supReapedTicks >= childTicks - 2;
+			const notOrdered = cli.filter(l => l.gone === undefined || !(l.gone < (supLastAlive ?? Number.NEGATIVE_INFINITY)));
+			const verdict = {
+				supervisorReapedEveryChild: reapedByRecord || notOrdered.length === 0,
+				reapRecord: { supReapedTicks, childTicks },
+				notOrdered: notOrdered.map(l => ({ pid: l.pid, command: commandOf(l), gone: l.gone, supervisorLastAlive: supLastAlive })),
+			};
+			expect(verdict).toMatchObject({ supervisorReapedEveryChild: true });
 
 			// The profile opens cleanly on the next start.
 			removeKeepVolume(hs, h);
@@ -306,6 +343,7 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			expect(note.status).toBe(200);
 			expect(note.body).toMatchObject({ title: seeded.notes[0].title, body: seeded.notes[0].body, encryption_applied: 0 });
 		} finally {
+			trace?.stop();
 			if (h) stopHeadless(hs, h);
 			if (h2) stopHeadless(hs, h2);
 			stopContainer(hs, observer);
