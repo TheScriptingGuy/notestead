@@ -207,7 +207,8 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 		const queued = [notes(s), notes(s), notes(s)];
 		const settled = Promise.allSettled(queued);
 		await waitFor(`the failing ${failingCommand} to end`, async () => (ends(failingCommand).length >= 2 ? true : undefined), { timeoutMs: 15_000, intervalMs: 10 });
-		const failedAt = ends(failingCommand)[1].t;
+		const failedEnd = ends(failingCommand)[1];
+		const failedAt = failedEnd.t;
 		// The Data API answers again, then the next attempt's check comes (after the backoff).
 		const apiBackAt = await waitFor('the Data API to answer /ping again', async () => (await pingOk() ? Date.now() : undefined), { timeoutMs: 20_000, intervalMs: 10 })
 			.catch(error => {
@@ -218,8 +219,9 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 		expect(serveBack).toHaveLength(1);
 		expect({ serveBackBeforeNextCheck: serveBack[0].t < nextCheck, apiBackBeforeNextCheck: apiBackAt <= nextCheck, backoffAfterFailure: nextCheck - failedAt >= 1_000 })
 			.toEqual({ serveBackBeforeNextCheck: true, apiBackBeforeNextCheck: true, backoffAfterFailure: true });
-		// decrypt ran in the serve-back because `sync` ran in this attempt.
-		const decrypts = starts('e2ee decrypt').filter(r => r.t >= failedAt && r.t <= serveBack[0].t);
+		// decrypt ran in the serve-back because `sync` ran in this attempt. The failing process itself is excluded by pid:
+		// a fixture child that crashes at once can record its start and its end in the same millisecond (CI runs 50329773867).
+		const decrypts = starts('e2ee decrypt').filter(r => r.pid !== failedEnd.pid && r.t >= failedAt && r.t <= serveBack[0].t);
 		expect(decrypts).toHaveLength(1);
 		// The queued requests completed against the served-back API with its token: none lost, none refused.
 		const results = await withTimeout('the queued requests', settled, 30_000);
