@@ -12,6 +12,10 @@ export interface Api {
 export interface ApiCallOptions {
 	// A call that changes data: its completion arms the write debounce (M3-AC3).
 	write?: boolean;
+	// Hold the call until `/status.searchReady` is true (ADR-0003 A9 §3): searches.
+	search?: boolean;
+	// Hold the call while this resource's blob is still encrypted (A9 §1, O16 = A): file reads.
+	resource?: string;
 }
 
 // What a refused call rejects with. `status`, `retryAfter` and `body` are what the gateway (M3-S6) sends as the HTTP
@@ -21,8 +25,9 @@ export class SyncingError extends Error {
 	public readonly retryAfter: number;
 	public readonly body: { error: string };
 
-	public constructor(retryAfter: number) {
-		const error = `Notestead is syncing with the Joplin Server; retry in ${retryAfter} s`;
+	// `what` is our own text for a hold that outlasted CYCLE_QUEUE_TIMEOUT (never CLI or server text).
+	public constructor(retryAfter: number, what = 'Notestead is syncing with the Joplin Server') {
+		const error = `${what}; retry in ${retryAfter} s`;
 		super(error);
 		this.retryAfter = retryAfter;
 		this.body = { error };
@@ -57,6 +62,22 @@ export interface ApiGateOptions {
 	outageStartedAt: () => number | undefined;
 	// Called when a write call has finished.
 	onWrite?: () => void;
+	// A9 §3: `/status.searchReady`, and when `/ping` last answered (ms), for the search hold's Retry-After.
+	searchReady?: () => boolean;
+	searchPingAt?: () => number | undefined;
+	// A9 §1: the resource's encryption state, read through the Data API with the current token.
+	probeResource?: (api: Api, id: string) => Promise<{ encryption_applied: number; encryption_blob_encrypted: number }>;
+	// How often a held file read looks at its resource (default 1 s).
+	resourcePollMs?: number;
+}
+
+// A call held by `search` and/or `resource` (A9 §1 and §3): one CYCLE_QUEUE_TIMEOUT timer from its arrival covers the queue
+// while the gate is closed, the index wait and the blob wait.
+interface Hold {
+	// Looks at the conditions now; starts the call when they are met. A no-op while the gate is closed.
+	check: () => void;
+	options: ApiCallOptions;
+	cancel: (error: unknown) => void;
 }
 
 export class ApiGate {
@@ -69,6 +90,7 @@ export class ApiGate {
 	private queue_: Queued[] = [];
 	private drainDone_: (() => void) | null = null;
 	private outages_: number[] = [];
+	private holds_ = new Set<Hold>();
 
 	public constructor(options: ApiGateOptions) {
 		this.options_ = options;
@@ -77,6 +99,7 @@ export class ApiGate {
 	public withApi<T>(fn: (api: Api) => Promise<T>, options: ApiCallOptions = {}): Promise<T> {
 		if (this.stopped_) return Promise.reject(new Error('Notestead is shutting down'));
 		const write = options.write === true;
+		if (options.search || options.resource) return this.hold(fn, options);
 		if (this.open_) return this.run(fn, write);
 		return new Promise<T>((resolve, reject) => {
 			const entry: Queued = {
@@ -104,6 +127,12 @@ export class ApiGate {
 			clearTimeout(entry.timer);
 			entry.start();
 		}
+		for (const hold of [...this.holds_]) hold.check();
+	}
+
+	// `searchReady` has turned true: the held searches look again.
+	public searchReadyChanged(): void {
+		for (const hold of [...this.holds_]) if (hold.options.search) hold.check();
 	}
 
 	// From here on calls queue; calls already running continue (see `drain`).
@@ -144,7 +173,77 @@ export class ApiGate {
 			entry.reject(new Error('Notestead is shutting down'));
 		}
 		this.queue_ = [];
+		for (const hold of [...this.holds_]) hold.cancel(new Error('Notestead is shutting down'));
 		this.drainDone_?.();
+	}
+
+	private hold<T>(fn: (api: Api) => Promise<T>, options: ApiCallOptions): Promise<T> {
+		return new Promise<T>((resolve, reject) => {
+			let finished = false;
+			let seq = 0;
+			let poll: ReturnType<typeof setTimeout> | null = null;
+			const finish = (): void => {
+				finished = true;
+				clearTimeout(timer);
+				if (poll) clearTimeout(poll);
+				this.holds_.delete(entry);
+			};
+			const timer = setTimeout(() => {
+				if (finished) return;
+				finish();
+				reject(this.holdRefusal(options));
+			}, this.options_.queueTimeoutMs);
+			const entry: Hold = {
+				options,
+				cancel: error => {
+					if (finished) return;
+					finish();
+					reject(error);
+				},
+				check: () => {
+					if (finished || !this.open_) return;
+					if (poll) clearTimeout(poll);
+					poll = null;
+					const mine = ++seq;
+					void this.holdSatisfied(options).then(satisfied => {
+						// A newer look, a refusal or a closed gate (a cycle began) supersedes this answer: `open()` looks again.
+						if (finished || mine !== seq || !this.open_) return;
+						if (satisfied) {
+							finish();
+							this.run(fn, options.write === true).then(resolve, reject);
+						} else if (options.resource) {
+							poll = setTimeout(entry.check, this.options_.resourcePollMs ?? 1_000);
+						}
+					});
+				},
+			};
+			this.holds_.add(entry);
+			entry.check();
+		});
+	}
+
+	// Search: the index has caught up. Resource: its blob is not waiting for decryption. A probe that fails counts as "not yet"
+	// (the bound still applies).
+	private async holdSatisfied(options: ApiCallOptions): Promise<boolean> {
+		if (options.search && !(this.options_.searchReady?.() ?? true)) return false;
+		if (options.resource && this.options_.probeResource) {
+			try {
+				const state = await this.options_.probeResource({ baseUrl: this.options_.baseUrl, token: this.token_ }, options.resource);
+				if (state.encryption_applied === 0 && state.encryption_blob_encrypted === 1) return false;
+			} catch {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private holdRefusal(options: ApiCallOptions): SyncingError {
+		// The gate closed again or never opened: the cycle's own estimate. Otherwise a hold on the index or the blob.
+		if (!this.open_) return this.refusal();
+		if (options.resource && !options.search) return new SyncingError(retryAfterBounds.min, 'The attachment is still being downloaded');
+		const pingAt = this.options_.searchPingAt?.();
+		const retryAfter = pingAt === undefined ? retryAfterBounds.min : retryAfterSeconds(15_000, Date.now() - pingAt);
+		return new SyncingError(retryAfter, 'The search index is still catching up after the sync');
 	}
 
 	private run<T>(fn: (api: Api) => Promise<T>, write: boolean): Promise<T> {

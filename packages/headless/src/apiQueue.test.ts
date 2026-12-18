@@ -87,4 +87,83 @@ describe('the Data API gate', () => {
 		await g.withApi(async () => 1, { write: true });
 		expect(writes).toBe(1);
 	});
+
+	describe('holds (ADR-0003 A9 §1 and §3)', () => {
+		const holdGate = (extra: Partial<ConstructorParameters<typeof ApiGate>[0]> = {}): ApiGate => new ApiGate({
+			baseUrl: 'http://127.0.0.1:1', queueTimeoutMs: 10_000, log: () => {}, outageStartedAt: () => undefined, ...extra,
+		});
+
+		beforeEach(() => {
+			jest.useFakeTimers({ now: 1_000_000 });
+		});
+		afterEach(() => {
+			jest.useRealTimers();
+		});
+
+		test('a search call waits for searchReadyChanged, one timer covers the queue and the wait, and the refusal says why', async () => {
+			let ready = false;
+			const g = holdGate({ searchReady: () => ready, searchPingAt: () => 1_000_000 - 2_000 });
+			g.open('t');
+			let ranAt: number | undefined;
+			const held = g.withApi(async () => {
+				ranAt = Date.now();
+			}, { search: true });
+			await jest.advanceTimersByTimeAsync(3_000);
+			expect(ranAt).toBeUndefined();
+			ready = true;
+			g.searchReadyChanged();
+			await held;
+			expect(ranAt).toBe(1_003_000);
+
+			ready = false;
+			let ran = false;
+			const refused = g.withApi(async () => {
+				ran = true;
+			}, { search: true }).then(() => null, (error: unknown) => error as SyncingError);
+			await jest.advanceTimersByTimeAsync(10_001);
+			const error = await refused as SyncingError;
+			expect({ ran, status: error.status, text: error.body.error }).toEqual({ ran: false, status: 503, text: expect.stringContaining('search index') });
+			expect(error.retryAfter).toBe(5); // pingAt + 15 s is long past
+		});
+
+		test('a search call made while the gate is closed runs after open() once ready, in the same 10 s', async () => {
+			const g = holdGate({ searchReady: () => true });
+			const call = g.withApi(async api => api.token, { search: true });
+			await jest.advanceTimersByTimeAsync(5_000);
+			g.open('new-token');
+			await expect(call).resolves.toBe('new-token');
+		});
+
+		test('a resource call polls the probe every second, stops polling once started, and a failing probe counts as not yet', async () => {
+			const states = [{ encryption_applied: 0, encryption_blob_encrypted: 1 }, 'fail', { encryption_applied: 0, encryption_blob_encrypted: 0 }] as const;
+			let calls = 0;
+			const g = holdGate({
+				probeResource: async (_api, id) => {
+					const next = states[Math.min(calls++, states.length - 1)];
+					if (next === 'fail' || id === '') throw new Error('boom');
+					return next;
+				},
+			});
+			g.open('t');
+			let ranAt: number | undefined;
+			const call = g.withApi(async () => {
+				ranAt = Date.now();
+			}, { resource: 'a'.repeat(32) });
+			await jest.advanceTimersByTimeAsync(1_900);
+			expect(ranAt).toBeUndefined();
+			await jest.advanceTimersByTimeAsync(300);
+			await call;
+			expect({ ranAt, calls }).toEqual({ ranAt: 1_002_000, calls: 3 });
+			await jest.advanceTimersByTimeAsync(5_000);
+			expect(calls).toBe(3);
+		});
+
+		test('stop() rejects a held call', async () => {
+			const g = holdGate({ searchReady: () => false });
+			g.open('t');
+			const held = g.withApi(async () => 1, { search: true }).then(() => new Error('ran'), (error: unknown) => error as Error);
+			g.stop();
+			expect((await held).message).toBe('Notestead is shutting down');
+		});
+	});
 });
