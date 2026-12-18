@@ -1,0 +1,171 @@
+// The Data API gate (ADR-0003 Decision 2 steps 1-2 and 7-8, A6 §4, A7 §2): `withApi(fn)` runs `fn` at once while the
+// CLI's Data API is up, and queues it from the start of a cycle's drain until the new `server start` answers `/ping`.
+// A queued call that waits longer than CYCLE_QUEUE_TIMEOUT is refused with a 503-shaped error and never runs.
+// Only calls made through `withApi` can reach the CLI's Data API (the token never leaves the supervisor), so the gate
+// is the one place that knows how many are in flight.
+
+export interface Api {
+	baseUrl: string;
+	token: string;
+}
+
+export interface ApiCallOptions {
+	// A call that changes data: its completion arms the write debounce (M3-AC3).
+	write?: boolean;
+}
+
+// What a refused call rejects with. `status`, `retryAfter` and `body` are what the gateway (M3-S6) sends as the HTTP
+// 503 with `Retry-After` and the JSON body; MCP (M4) turns the same facts into an `isError` tool result.
+export class SyncingError extends Error {
+	public readonly status = 503;
+	public readonly retryAfter: number;
+	public readonly body: { error: string };
+
+	public constructor(retryAfter: number) {
+		const error = `Notestead is syncing with the Joplin Server; retry in ${retryAfter} s`;
+		super(error);
+		this.retryAfter = retryAfter;
+		this.body = { error };
+	}
+}
+
+export const defaultOutageMs = 20_000;
+export const retryAfterBounds = { min: 5, max: 60 };
+const maxOutageSamples = 25;
+
+// A6 §4: clamp(ceil((outageMsP50 − elapsed) / 1000), 5, 60).
+export const retryAfterSeconds = (p50Ms: number, elapsedMs: number): number =>
+	Math.min(retryAfterBounds.max, Math.max(retryAfterBounds.min, Math.ceil((p50Ms - elapsedMs) / 1000)));
+
+const median = (values: number[]): number => {
+	const sorted = [...values].sort((a, b) => a - b);
+	const mid = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+interface Queued {
+	start: () => void;
+	reject: (error: unknown) => void;
+	timer: ReturnType<typeof setTimeout>;
+}
+
+export interface ApiGateOptions {
+	baseUrl: string;
+	queueTimeoutMs: number;
+	log: (line: string) => void;
+	// When the Data API went down (ms since the epoch), for the Retry-After estimate; undefined outside an outage.
+	outageStartedAt: () => number | undefined;
+	// Called when a write call has finished.
+	onWrite?: () => void;
+}
+
+export class ApiGate {
+	private options_: ApiGateOptions;
+	private open_ = false;
+	private stopped_ = false;
+	private token_ = '';
+	private createdAt_ = Date.now();
+	private inFlight_ = new Set<object>();
+	private queue_: Queued[] = [];
+	private drainDone_: (() => void) | null = null;
+	private outages_: number[] = [];
+
+	public constructor(options: ApiGateOptions) {
+		this.options_ = options;
+	}
+
+	public withApi<T>(fn: (api: Api) => Promise<T>, options: ApiCallOptions = {}): Promise<T> {
+		if (this.stopped_) return Promise.reject(new Error('Notestead is shutting down'));
+		const write = options.write === true;
+		if (this.open_) return this.run(fn, write);
+		return new Promise<T>((resolve, reject) => {
+			const entry: Queued = {
+				start: () => {
+					this.run(fn, write).then(resolve, reject);
+				},
+				reject,
+				timer: setTimeout(() => {
+					this.queue_ = this.queue_.filter(e => e !== entry);
+					reject(this.refusal());
+				}, this.options_.queueTimeoutMs),
+			};
+			this.queue_.push(entry);
+		});
+	}
+
+	// The Data API answers again with `token`: queued calls start, in the order they arrived.
+	public open(token: string): void {
+		if (this.stopped_) return;
+		this.token_ = token;
+		this.open_ = true;
+		const queued = this.queue_;
+		this.queue_ = [];
+		for (const entry of queued) {
+			clearTimeout(entry.timer);
+			entry.start();
+		}
+	}
+
+	// From here on calls queue; calls already running continue (see `drain`).
+	public close(): void {
+		this.open_ = false;
+	}
+
+	// Waits for the calls in flight, at most `timeoutMs` (A7 §2: counted from now). On expiry it logs one warning and gives
+	// up on them: they are not retried (they may already have had effects), and a later drain doesn't wait for them again.
+	public drain(timeoutMs: number): Promise<void> {
+		if (this.inFlight_.size === 0 || this.stopped_) return Promise.resolve();
+		return new Promise<void>(resolve => {
+			const timer = setTimeout(() => {
+				this.drainDone_ = null;
+				this.options_.log(`drain: ${this.inFlight_.size} Data API call(s) still running after ${Math.round(timeoutMs / 1000)} s; stopping the Data API anyway`);
+				this.inFlight_.clear();
+				resolve();
+			}, timeoutMs);
+			this.drainDone_ = () => {
+				clearTimeout(timer);
+				this.drainDone_ = null;
+				resolve();
+			};
+		});
+	}
+
+	// A cycle's outage ended `ms` after it began (SIGTERM to `server start`, to its `/ping`): the Retry-After estimate.
+	public recordOutage(ms: number): void {
+		this.outages_ = [...this.outages_, ms].slice(-maxOutageSamples);
+	}
+
+	// Shutdown: refuse everything queued and release a drain.
+	public stop(): void {
+		this.stopped_ = true;
+		this.open_ = false;
+		for (const entry of this.queue_) {
+			clearTimeout(entry.timer);
+			entry.reject(new Error('Notestead is shutting down'));
+		}
+		this.queue_ = [];
+		this.drainDone_?.();
+	}
+
+	private run<T>(fn: (api: Api) => Promise<T>, write: boolean): Promise<T> {
+		const id = {};
+		this.inFlight_.add(id);
+		let call: Promise<T>;
+		try {
+			call = Promise.resolve(fn({ baseUrl: this.options_.baseUrl, token: this.token_ }));
+		} catch (error) {
+			call = Promise.reject(error);
+		}
+		return call.finally(() => {
+			this.inFlight_.delete(id);
+			if (this.inFlight_.size === 0) this.drainDone_?.();
+			if (write) this.options_.onWrite?.();
+		});
+	}
+
+	private refusal(): SyncingError {
+		const since = this.options_.outageStartedAt() ?? this.createdAt_;
+		const p50 = this.outages_.length > 0 ? median(this.outages_) : defaultOutageMs;
+		return new SyncingError(retryAfterSeconds(p50, Date.now() - since));
+	}
+}
