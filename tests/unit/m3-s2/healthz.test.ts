@@ -11,7 +11,7 @@
 //   h10 /status.apiUp: true serving, false exactly during the outage (outageSince = since), true again
 //   h11 (M3-AC20) a failed cycle serves back: 200 syncing during it, then 200 ready with lastSync unchanged,
 //       /status.lastSync.result "failed" with the reason · h12 (M3-AC20) `server start` crashing in the serve-back:
-//       state cycling, 200 syncing (a crash, A3)
+//       state cycling, 200 syncing (a crash, A3) until the next attempt, which serves only (A8 §1, serve-only.test.ts)
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { advance, healthy, makeHarness, syncCompleted } from './support/harness.ts';
 import type { Behaviour, Ctx } from './support/harness.ts';
@@ -211,8 +211,10 @@ describe('M3-AC19 /healthz during cycles, M3-AC20 serve-back health (fake timers
 		const lastSync = (await ctx.healthz()).body.lastSync;
 		const since = await startCycle(ctx);
 		targetUp = false;
-		await advance(6_000);
-		expect(ctx.cli.starts('server start').length).toBeGreaterThanOrEqual(2);
+		// Inside the backoff after the crash (sync crash at ~3 s, serve-back server crash at ~3.2 s, next attempt at ~4.2 s,
+		// which serves again under A8 §1: h13).
+		await advance(3_600);
+		expect(ctx.cli.starts('server start')).toHaveLength(2);
 		expect(ctx.cli.serving()).toBe(false);
 		expect(ctx.state()).toBe('cycling');
 		const r = await ctx.healthz();

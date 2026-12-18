@@ -162,4 +162,25 @@ describe('M3-AC3 triggers, coalescing and the 30 s spacing (fake timers, scripte
 		await second;
 		expect(checkOffsets(ctx, from - 1).map(o => o - 1)).toEqual([0, 1_000]);
 	});
+
+	test('t10 (A8 §3) the timer counts from the last scheduler cycle start: SYNC_INTERVAL=60 with a 70 s sync → timer cycles at 60 s and 180 s (not ~131 s, not 191 s); a write cycle at t moves the next timer to t + 60', async () => {
+		// A 70 s sync in the scheduler's cycles (the initial attempt is the 1st sync).
+		const ctx = await h.boot({
+			env: { SYNC_INTERVAL: '60' },
+			script: (name, n) => (name === 'sync' && n >= 2 ? { kind: 'exit', code: 0, afterMs: 70_000, output: syncCompleted } : healthy(name)),
+		});
+		const served = await ctx.untilState('serving', 30_000);
+		await advance(200_000);
+		const offsets = checkOffsets(ctx, served);
+		expect({ offsets: offsets.length, near: near(offsets, [60_000, 180_000]) }).toEqual({ offsets: 2, near: ['ok', 'ok'] });
+		await h.cleanup();
+		// A write cycle at t (WRITE_DEBOUNCE=10, write at 20 s → cycle at 30 s) moves the timer to 90 s, then 150 s.
+		const ctx2 = await h.boot({ env: { SYNC_INTERVAL: '60', WRITE_DEBOUNCE: '10' } });
+		const served2 = await ctx2.untilState('serving', 30_000);
+		await advance(20_000);
+		await ctx2.withApi(async () => 'write', { write: true });
+		await advance(140_000 + slackMs);
+		expect(near(checkOffsets(ctx2, served2), [30_000, 90_000, 150_000])).toEqual(['ok', 'ok', 'ok']);
+		expect(checkOffsets(ctx2, served2)).toHaveLength(3);
+	});
 });

@@ -3,6 +3,7 @@
 //   cf01 SYNC_INTERVAL: 29, 86401, 0, -30, 30.5, "5m" and "" refused (exit 64, the log names the setting, no CLI command
 //        runs); NEG: 30 and 86400 accepted.
 //   cf02 WRITE_DEBOUNCE: 0, 3601, -1, 1.5 and "x" refused the same way; NEG: 1 and 3600 accepted.
+//   q04  (A8 §4) CYCLE_QUEUE_TIMEOUT 0, -1, 1.5, x and "" refused; NEG: 1 accepted (90 is q03's).
 //   ck01 a call made while a slow injected target check runs (step 1 → check) executes at once, on the old server, with
 //        the old token, before the check ends: calls are queued only from the drain (step 2) on. Control: a call made
 //        after the check, during the stop, waits for the new server.
@@ -43,6 +44,11 @@ describe('A7 §1 setting ranges, A7 §2 no queueing during the target check (fak
 	test('cf02 WRITE_DEBOUNCE outside 1..3600 or not whole seconds is refused at start naming the setting; NEG: 1 and 3600 are accepted', async () => {
 		await refusedFor('WRITE_DEBOUNCE', ['0', '3601', '-1', '1.5', 'x']);
 		await acceptedFor('WRITE_DEBOUNCE', ['1', '3600']);
+	});
+
+	test('q04 (A8 §4) CYCLE_QUEUE_TIMEOUT 0, -1, 1.5, x or empty is refused at start naming the setting; NEG: 1 is accepted (90: q03)', async () => {
+		await refusedFor('CYCLE_QUEUE_TIMEOUT', ['0', '-1', '1.5', 'x', '']);
+		await acceptedFor('CYCLE_QUEUE_TIMEOUT', ['1']);
 	});
 
 	test('ck01 a call made during a slow target check runs at once on the old server (not queued); control: a call made after the check waits for the new server', async () => {

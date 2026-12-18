@@ -7,8 +7,18 @@
 // steered by <profile>/control.json; its server answers 200 only with the token it was started with). Real timers.
 // The target check is injected: the cycle's own check passes, every later one fails (the target "stays down").
 //   sb01 negative sync verdict · sb02 `sync` crash · sb03 `e2ee decrypt` crash: each serves back before the backoff
-//   sb04 `server start` crashing in the serve-back: a crash (A3), state `cycling`, /healthz 200 syncing
+//   sb04 `server start` crashing in the serve-back: a crash (A3), state `cycling`, /healthz 200 syncing until the next
+//        attempt (inside the backoff)
 //   sb05 NEG: the same failure in the INITIAL attempt starts no server; /healthz stays 503 starting
+// ADR-0003 A8 §1, serve-only recovery: an attempt after the first success that fails (its target check included) and
+// leaves no server running, without having started one, runs decrypt (only if pending), `config --import` and
+// `server start` before its backoff; no sync, no probe.
+//   sb06 after a crashed serve-back server, the failing-check attempt runs exactly `config --import` + `server start`
+//        (no decrypt: the serve-back's decrypt exited 0), queued requests complete on the new server with the new token
+//   sb07 decrypt pending (the cycle's decrypt crashed): the serve-only attempt runs exactly one decrypt, before its
+//        server; control: sb06 runs none
+//   sb08 the server ends on its own while serving, the check failing: the Data API answers again after the first
+//        backoff step, with no sync
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
@@ -264,11 +274,11 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 			.catch(error => {
 				throw new Error(`${(error as Error).message}; server starts ${JSON.stringify(starts('server start'))}; log tail:\n${tail()}`);
 			});
-		await waitFor('the next (failing) check', async () => (checks.length >= checksBefore + 2 ? true : undefined), { timeoutMs: 20_000, intervalMs: 10 });
-		expect(s.strategy.status().state).toBe('cycling');
+		// Inside the backoff (≥ 1 s) before the next attempt, which serves only (A8 §1: sb06).
 		const health = await getJson(healthPort(), '/healthz');
-		expect({ status: health.status, state: health.body.state, lastSync: health.body.lastSync }).toEqual({ status: 200, state: 'syncing', lastSync });
-		expect(await pingOk()).toBe(false);
+		const observed = { state: s.strategy.status().state, ping: await pingOk(), checks: checks.length - checksBefore };
+		expect({ ...observed, status: health.status, healthState: health.body.state, lastSync: health.body.lastSync })
+			.toEqual({ state: 'cycling', ping: false, checks: 1, status: 200, healthState: 'syncing', lastSync });
 		// The target is back and the CLI healthy: the next attempt serves.
 		control({});
 		passes = Number.POSITIVE_INFINITY;
@@ -282,5 +292,73 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 		const health = await getJson(healthPort(), '/healthz');
 		expect({ status: health.status, body: health.body }).toEqual({ status: 503, body: { state: 'starting' } });
 		expect(await pingOk()).toBe(false);
+	});
+
+	// A8 §1: the cycle fails (`failing`), its serve-back server crashes, and every later check fails. Returns the CLI
+	// records from the serve-back server's crash to the serve-only server's /ping, and that server.
+	const serveOnlyAfterCrashedServeBack = async (failing: Record<string, unknown>, then: Record<string, unknown>): Promise<{ s: ExpectedSupervisor; lastSync: unknown; between: Rec[]; server: Rec; crashedAt: number; checksAtCrash: number; tokenAtCrash: string }> => {
+		const s = await boot();
+		const lastSync = (await getJson(healthPort(), '/healthz')).body.lastSync;
+		control({ ...failing, serverCrashStarts: [2] });
+		passes = 1;
+		void s.strategy.requestSync('manual');
+		const crashed = await waitFor('the serve-back server to crash', async () => ends('server start').find(r => r.code === 1), { timeoutMs: 20_000, intervalMs: 5 });
+		const checksAtCrash = checks.length;
+		const tokenAtCrash = String((JSON.parse(readFileSync(join(profileDir, 'imported.json'), 'utf8')) as Record<string, unknown>)['api.token']);
+		control(then);
+		const server = await waitFor('a serve-only server answering /ping', async () => {
+			const later = starts('server start').filter(r => r.t >= crashed.t && r.pid !== crashed.pid);
+			return later.length > 0 && await pingOk() ? later[0] : undefined;
+		}, { timeoutMs: 20_000, intervalMs: 20 }).catch(error => {
+			throw new Error(`${(error as Error).message}; state ${s.strategy.status().state}; checks since the crash ${checks.length - checksAtCrash}; starts ${JSON.stringify(records('pids.jsonl').filter(r => r.t >= crashed.t))}; log tail:\n${tail()}`);
+		});
+		const between = records('pids.jsonl').filter(r => r.t >= crashed.t && r.pid !== crashed.pid && r.t <= server.t);
+		return { s, lastSync, between, server, crashedAt: crashed.t, checksAtCrash, tokenAtCrash };
+	};
+
+	test('sb06 (A8 §1) serve-only after a crashed serve-back server: one failing check, then exactly config --import (new token) and server start; queued requests complete on it; ready, lastSync unchanged, result failed with a target: label; no sync over 3 more attempts', async () => {
+		const r = await serveOnlyAfterCrashedServeBack({ sync: 'no-completed' }, { sync: 'no-completed' });
+		expect(r.between.map(x => x.command)).toEqual(['config', 'server start']);
+		expect(checks.length - r.checksAtCrash).toBe(1);
+		const token = String((JSON.parse(readFileSync(join(profileDir, 'imported.json'), 'utf8')) as Record<string, unknown>)['api.token']);
+		expect({ newToken: token !== r.tokenAtCrash, hex: /^[0-9a-f]{32,}$/.test(token) }).toEqual({ newToken: true, hex: true });
+		const results = await withTimeout('requests on the serve-only server', Promise.all([notes(r.s), notes(r.s), notes(r.s)]), 10_000);
+		expect(results).toEqual([0, 1, 2].map(() => ({ status: 200, server: r.server.pid })));
+		expect(r.s.strategy.status().state).toBe('serving');
+		const health = await getJson(healthPort(), '/healthz');
+		expect({ status: health.status, body: health.body }).toEqual({ status: 200, body: { state: 'ready', lastSync: r.lastSync } });
+		const last = (await getJson(healthPort(), '/status')).body.lastSync as { result?: string; error?: string } | undefined;
+		expect({ result: last?.result, target: String(last?.error).startsWith('target:') }).toEqual({ result: 'failed', target: true });
+		const checksNow = checks.length;
+		await waitFor('3 more failing attempts', async () => (checks.length >= checksNow + 3 ? true : undefined), { timeoutMs: 30_000, intervalMs: 50 });
+		expect(starts('sync').filter(x => x.t > r.crashedAt)).toEqual([]);
+		expect(procState(r.server.pid)).toBe('alive');
+		expect(exits).toEqual([]);
+	});
+
+	test('sb07 (A8 §1) a pending decrypt (the cycle\'s decrypt crashed after its sync): the serve-only attempt runs exactly one decrypt, before config --import and server start (control: sb06 runs none)', async () => {
+		const r = await serveOnlyAfterCrashedServeBack({ decrypt: 'crash' }, {});
+		expect(r.between.map(x => x.command)).toEqual(['e2ee decrypt', 'config', 'server start']);
+		expect(starts('sync').filter(x => x.t > r.crashedAt)).toEqual([]);
+		expect((await withTimeout('a request on the serve-only server', notes(r.s), 10_000))).toEqual({ status: 200, server: r.server.pid });
+	});
+
+	test('sb08 (A8 §1) the server ends on its own while serving and the check fails: the Data API answers again after the first backoff step, with no sync', async () => {
+		const s = await boot();
+		const [first] = starts('server start');
+		passes = 0;
+		writeFileSync(join(profileDir, 'server-exit-now'), '');
+		const died = await waitFor('the server to end on its own', async () => ends('server start').find(r => r.pid === first.pid), { timeoutMs: 10_000, intervalMs: 5 });
+		const back = await waitFor('the Data API back on a new server', async () => {
+			const later = starts('server start').filter(r => r.pid !== first.pid);
+			return later.length > 0 && await pingOk() ? { at: Date.now(), server: later[0] } : undefined;
+		}, { timeoutMs: 20_000, intervalMs: 20 }).catch(error => {
+			throw new Error(`${(error as Error).message}; state ${s.strategy.status().state}; checks ${checks.length}; starts ${JSON.stringify(records('pids.jsonl').filter(r => r.t >= died.t))}; log tail:\n${tail()}`);
+		});
+		expect(back.server.t - died.t).toBeGreaterThanOrEqual(1_000 - 50);
+		expect(back.at - died.t).toBeLessThanOrEqual(10_000);
+		expect(starts('sync').filter(x => x.t > died.t)).toEqual([]);
+		expect(s.strategy.status().state).toBe('serving');
+		expect((await withTimeout('a request on the new server', notes(s), 10_000))).toEqual({ status: 200, server: back.server.pid });
 	});
 });

@@ -73,4 +73,23 @@ describe('A2: the next attempt after a 429 waits max(backoff, Retry-After) (fake
 		expect(states).not.toContain('degraded');
 		await ctx.untilState('serving', 120_000);
 	});
+
+	test('ra05 (A8 §4) Retry-After is honoured up to 3600 s: rate-limited:7200 → the next check 3600 s later; control: rate-limited:3599 → 3599 s', async () => {
+		for (const [given, waited] of [[7_200, 3_600_000], [3_599, 3_599_000]]) {
+			let answers: (phase: string) => Probe | boolean = () => true;
+			const ctx = await h.boot({ env: { SYNC_INTERVAL: '86400' }, target: phase => answers(phase) });
+			await ctx.untilState('serving', 30_000);
+			await advance(40_000);
+			answers = scripted([limited(given)]);
+			const from = Date.now();
+			void ctx.sup.strategy.requestSync('manual');
+			await advance(waited - 1_000);
+			expect({ given, checks: beforeChecks(ctx, from).length }).toEqual({ given, checks: 1 });
+			await advance(1_000 + slackMs);
+			const checks = beforeChecks(ctx, from).map(c => c.t - from);
+			expect({ given, checks: checks.length, gapOk: checks[1] - checks[0] >= waited && checks[1] - checks[0] <= waited + slackMs })
+				.toEqual({ given, checks: 2, gapOk: true });
+			await h.cleanup();
+		}
+	});
 });
