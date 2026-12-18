@@ -1,24 +1,30 @@
-// The default SyncStrategy (ADR-0003 Decision 2): stop-the-world cycles with a supervised lifecycle (M3-AC1).
-//   1. `config --import` with the settings and secrets as JSON on stdin, and a fresh 32-byte `api.token` (ADR-0008),
-//      once per supervisor start;
-//   2. `sync`, judged by public signals (syncOutcome.ts), because the CLI exits 0 when a sync fails;
-//   3. `e2ee decrypt --force` (exit code 0 required: it exits 1 when no master key is loaded);
-//   4. `server start --quiet`, then wait for the Data API's `/ping` on 127.0.0.1.
-// States: starting → syncing → serving ⇄ cycling → stopping, and degraded. A cycle first stops the server, then runs
-// 2-4. An attempt that fails is retried after 1 s, 2 s, 4 s … capped at 60 s (reset once serving). A *crash* (a CLI child
-// that ends with a non-zero code or a signal nobody sent, or `server start` ending on its own) additionally counts: five
-// within two minutes make the state `degraded`, where attempts continue at one per 60 s (and a success serves again).
-// A failure that is not a crash (the sync target down, a sync that reports an error) backs off but never degrades.
+// The default SyncStrategy (ADR-0003 Decision 2): stop-the-world cycles with a supervised lifecycle (M3-AC1, M3-AC3).
+// One attempt, in order (the initial attempt has no server to stop and no drain):
+//   1. the target check (A2; `pingTarget`), while the old server still serves: a failure skips the attempt, nothing stops;
+//   2. drain: calls through `withApi` queue from here on; the ones in flight finish, for at most CYCLE_QUEUE_TIMEOUT (A7 §2);
+//   3. stop `server start` (the outage begins: `apiUp` false, `since`);
+//   4. `config --import` with the settings and secrets as JSON on stdin and a fresh 32-byte `api.token` (ADR-0008), then
+//      `sync`, judged by public signals (syncOutcome.ts), because the CLI exits 0 when a sync fails;
+//   5. `e2ee decrypt --force` (exit code 0 required: it exits 1 when no master key is loaded);
+//   6. `server start --quiet`, 7. wait for the Data API's `/ping` on 127.0.0.1, 8. open the gate: the queued calls run.
+// After the first success, an attempt that stopped the server and then fails or crashes is served back (A6 §3): decrypt (if
+// `sync` ran) and `server start` before the backoff wait, so the Data API is down only inside an attempt.
+// States: starting → syncing → serving ⇄ cycling → stopping, and degraded. A failed attempt is retried after 1 s, 2 s, 4 s …
+// capped at 60 s (reset once serving), or after a 429's Retry-After if that is longer (A2). A *crash* (a CLI child that
+// ends with a non-zero code or a signal nobody sent, or `server start` ending on its own) additionally counts: five within
+// two minutes make the state `degraded`, where attempts continue at one per 60 s (and a success serves again). A failure
+// that is not a crash (the sync target down, a sync that reports an error) backs off but never degrades.
 import { randomBytes } from 'node:crypto';
 import { existsSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
+import { ApiGate } from './apiQueue.ts';
 import type { CliExit, CliProcess } from './cliRunner.ts';
 import type { SupervisorConfig } from './config.ts';
 import { pingDataApi, pingSyncTarget, probeSession, waitUntilReady } from './probes.ts';
 import type { ProbeResult } from './probes.ts';
 import type { Redactor } from './redact.ts';
 import { judgeSync } from './syncOutcome.ts';
-import type { SyncReason, SyncState, SyncStatus, SyncStrategy } from './syncStrategy.ts';
+import type { ApiAccess, AttemptRecord, SyncReason, SyncState, SyncStatus, SyncStrategy } from './syncStrategy.ts';
 
 export interface CliLike {
 	start(command: string[], input?: string): CliProcess;
@@ -37,8 +43,12 @@ export interface StopTheWorldOptions {
 	// Replaces the default target check (A2: before = ping then session probe, after = ping only).
 	pingTarget?: (phase: 'before' | 'after') => Promise<ProbeResult>;
 	pingApi?: () => Promise<ProbeResult>;
+	// HEALTH_STALL_AFTER in ms (A6): when to log that an outage has stalled.
+	stallAfterMs?: number;
 	newToken?: () => string;
 	now?: () => Date;
+	// A write call through `withApi` has finished (arms the write debounce).
+	onWrite?: () => void;
 }
 
 // Joplin Server (ADR-0002: through web's internal listener).
@@ -68,11 +78,47 @@ export const degradedRetryMs = 60_000;
 interface Outcome {
 	// null: the attempt succeeded.
 	failure: string | null;
+	// Our own classification for /status (never CLI or server text).
+	label: string;
 	crash: boolean;
+	// A 429's Retry-After: the next attempt waits at least this long (A2).
+	retryAfterMs?: number;
 }
-const ok: Outcome = { failure: null, crash: false };
-const failed = (failure: string): Outcome => ({ failure, crash: false });
-const crashed = (failure: string): Outcome => ({ failure, crash: true });
+const ok: Outcome = { failure: null, label: '', crash: false };
+const failed = (failure: string, label: string, retryAfterMs?: number): Outcome => ({ failure, label, crash: false, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+const crashed = (failure: string, label: string): Outcome => ({ failure, label, crash: true });
+
+// A Retry-After from a hostile or broken server must not park the supervisor for days.
+const maxRetryAfterMs = 3_600_000;
+
+// `detail` of a probe result → a label made of our own words. Only known shapes pass; anything else (a server's text) is
+// reduced to `unexpected`.
+export const labelDetail = (detail: string): string => {
+	if (/^(unreachable|http|auth|rate-limited):[A-Za-z0-9_.-]{1,40}$/.test(detail)) return detail;
+	const http = /^HTTP (\d{3})$/.exec(detail);
+	if (http) return `http:${http[1]}`;
+	if (detail === 'timed out') return 'unreachable:timeout';
+	if (/^[A-Z][A-Z0-9_]{1,40}$/.test(detail)) return `unreachable:${detail}`;
+	return 'unexpected';
+};
+
+// The request of the target check that a failed `detail` belongs to, for the log line (A7 §3: method, path, status or code,
+// and a 429's Retry-After; never headers or bodies).
+export const describeTargetFailure = (detail: string): string => {
+	const label = labelDetail(detail);
+	// The session probe's classifications are lower case `kind:value`; the ping's are `HTTP <n>` or an error code.
+	if (!/^(unreachable|http|auth|rate-limited):/.test(detail)) return `GET /api/ping failed (${label.replace(/^http:/, 'HTTP ').replace(/^unreachable:/, '')})`;
+	const [kind, value] = label.split(/:(.*)/s);
+	if (kind === 'rate-limited') return `POST /api/sessions answered 429 (${label}; Retry-After ${value} s)`;
+	if (kind === 'auth' || kind === 'http') return `POST /api/sessions answered ${value} (${label})`;
+	return `POST /api/sessions failed (${label})`;
+};
+
+const crashLabel = (step: string, exit: CliExit): string => {
+	if (exit.error) return `crash:${step}:spawn`;
+	if (exit.code === null) return `crash:${step}:${/^SIG[A-Z0-9]{1,12}$/.test(exit.signal ?? '') ? exit.signal : 'signal'}`;
+	return `crash:${step}:exit-${exit.code}`;
+};
 
 class Stopped extends Error {}
 
@@ -80,14 +126,18 @@ class Stopped extends Error {}
 // one nobody sent (for example the OOM killer under the container's memory limit).
 const isCrash = (exit: CliExit): boolean => exit.error !== undefined || exit.code !== 0;
 
+type TargetCheck = { ok: true } | { ok: false; reason: string; label: string; retryAfterMs?: number };
+
 export class StopTheWorldStrategy implements SyncStrategy {
 	private options_: StopTheWorldOptions;
 	private state_: SyncState = 'starting';
 	private lastSync_: string | undefined;
+	private lastAttempt_: AttemptRecord | undefined;
 	private stopping_ = false;
-	private imported_ = false;
 	private current_: CliProcess | null = null;
 	private server_: CliProcess | null = null;
+	// The api.token imported in the current attempt; the server started after it runs with it.
+	private pendingToken_: string | null = null;
 	private failures_ = 0;
 	private crashTimes_: number[] = [];
 	private serverDied_ = false;
@@ -97,13 +147,39 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private wakeIdle_: (() => void) | null = null;
 	private wakeUp_: AbortController = new AbortController();
 	private started_: Promise<void> | null = null;
+	private gate_: ApiGate;
+	private apiUp_ = false;
+	// When the Data API went down (ms), after the first success; null while it is up.
+	private outageSince_: number | null = null;
+	private stallTimer_: ReturnType<typeof setTimeout> | null = null;
 
 	public constructor(options: StopTheWorldOptions) {
 		this.options_ = options;
+		this.gate_ = new ApiGate({
+			baseUrl: `http://127.0.0.1:${options.dataApiPort}`,
+			queueTimeoutMs: options.config.cycleQueueTimeoutS * 1000,
+			log: options.log,
+			outageStartedAt: () => this.outageSince_ ?? undefined,
+			onWrite: options.onWrite,
+		});
 	}
 
 	public status(): SyncStatus {
-		return { state: this.state_, ...(this.lastSync_ ? { lastSync: this.lastSync_ } : {}) };
+		return {
+			state: this.state_,
+			...(this.lastSync_ ? { lastSync: this.lastSync_ } : {}),
+			apiUp: this.apiUp_,
+			...(this.outageSince_ !== null && this.lastSync_ ? { outageSince: new Date(this.outageSince_).toISOString() } : {}),
+			...(this.lastAttempt_ ? { lastAttempt: this.lastAttempt_ } : {}),
+		};
+	}
+
+	public busy(): boolean {
+		return !this.idle_;
+	}
+
+	public withApi<T>(fn: (api: ApiAccess) => Promise<T>, options?: { write?: boolean }): Promise<T> {
+		return this.gate_.withApi(fn, options);
 	}
 
 	public start(): Promise<void> {
@@ -134,6 +210,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	public async stop(): Promise<void> {
 		this.stopping_ = true;
 		this.state_ = 'stopping';
+		this.clearStallTimer();
+		this.gate_.stop();
 		this.wakeUp_.abort();
 		this.wakeIdle_?.();
 		const grace = this.options_.stopGraceMs ?? 3_000;
@@ -162,10 +240,33 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		}
 	}
 
+	// The Data API is down (A7 §2: from step 3 of a cycle, or when `server start` ends on its own) until it answers again.
+	// After the first success it is an outage: `/healthz` reads `syncing` (A6), and a stall is logged once at the limit.
+	private beginOutage(): void {
+		this.apiUp_ = false;
+		if (this.outageSince_ !== null || this.lastSync_ === undefined) return;
+		this.outageSince_ = Date.now();
+		this.clearStallTimer();
+		const stallAfterMs = this.options_.stallAfterMs ?? 900_000;
+		this.stallTimer_ = setTimeout(() => {
+			this.stallTimer_ = null;
+			this.options_.log(`the Data API has been down for more than ${Math.round(stallAfterMs / 1000)} s (health: stalled); the CLI child is left running`);
+		}, stallAfterMs + 1);
+	}
+
+	private clearStallTimer(): void {
+		if (this.stallTimer_) clearTimeout(this.stallTimer_);
+		this.stallTimer_ = null;
+	}
+
 	private async run(resolveStarted: () => void): Promise<void> {
 		let kind: 'initial' | 'cycle' = 'initial';
 		while (!this.stopping_) {
 			if (!await this.recover(kind)) return;
+			// INVARIANT: no `await` between `settleWaiters()` and `idle()`. A `requestSync` that arrives in between would see
+			// `idle_` still false, treat the loop as busy and be settled by the next cycle's end (or lost). `idle()` sets
+			// `idle_` and `wakeIdle_` synchronously, and `requestSync` is their only other writer, so everything from
+			// `resolveStarted()` to the end of `idle()`'s executor is one synchronous stretch (u16 pins the joined retry).
 			resolveStarted();
 			this.settleWaiters();
 			kind = 'cycle';
@@ -181,6 +282,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		}
 	}
 
+	// The wake-up is a single slot (`wakeIdle_`), written here and cleared by itself or by stop(); see the invariant in run().
 	private idle(): Promise<void> {
 		return new Promise<void>(resolve => {
 			if (this.stopping_ || this.serverDied_ || this.cycleRequested_) {
@@ -217,70 +319,161 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			}
 			this.failures_++;
 			if (outcome.crash) this.noteCrash();
-			const delay = this.state_ === 'degraded' ? degradedRetryMs : backoffMs(this.failures_);
+			// A2: a 429 waits max(backoff, Retry-After).
+			const delay = Math.max(this.state_ === 'degraded' ? degradedRetryMs : backoffMs(this.failures_), outcome.retryAfterMs ?? 0);
 			this.options_.log(`${kind === 'initial' ? 'initial cycle' : 'cycle'} ${outcome.crash ? 'crashed' : 'failed'}: ${outcome.failure}; retrying in ${Math.round(delay / 1000)} s`);
 			if (!await this.wait(delay)) return false;
 		}
 	}
 
-	// One attempt: import once, check the target (a cycle's check runs while the old server still serves, so a target
-	// that is down skips the cycle without an outage: ADR-0003 A2), stop the server, sync, decrypt, serve.
+	// One attempt, recorded for /status when it ends.
 	private async attempt(kind: 'initial' | 'cycle'): Promise<Outcome> {
-		const { config, dataApiPort, redactor } = this.options_;
 		const now = this.options_.now ?? (() => new Date());
+		const startedAt = now();
+		const outcome = await this.runAttempt(kind);
+		this.lastAttempt_ = {
+			startedAt: startedAt.toISOString(),
+			finishedAt: now().toISOString(),
+			result: outcome.failure ? 'failed' : 'ok',
+			...(outcome.failure ? { error: outcome.label } : {}),
+		};
+		return outcome;
+	}
+
+	private async runAttempt(kind: 'initial' | 'cycle'): Promise<Outcome> {
+		const { config, dataApiPort } = this.options_;
+		const now = this.options_.now ?? (() => new Date());
+		const hadSuccess = this.lastSync_ !== undefined;
 		this.setState(kind === 'initial' ? 'starting' : this.server_ ? 'serving' : 'cycling');
 
-		if (!this.imported_) {
-			const token = (this.options_.newToken ?? (() => randomBytes(32).toString('hex')))();
-			redactor.addSecret(token);
-			const imported = await this.runCli(['config', '--import'], JSON.stringify(importSettings(config, token, dataApiPort)));
-			if (isCrash(imported)) return crashed(`config --import ${describeExit(imported)}`);
-			this.imported_ = true;
+		// The initial attempts import the settings once per supervisor start, before the check, and the first server runs with
+		// that token. A cycle imports a fresh token of its own after the old server's exit (step 4), so none runs before the
+		// check: a skipped cycle starts no CLI child.
+		if (kind === 'initial') {
+			if (!this.pendingToken_) {
+				const imported = await this.importConfig();
+				if (imported) return imported;
+			}
+		} else {
+			this.pendingToken_ = null;
 		}
 
-		// No sync is started while the target check fails (a sync against a target that drops its sync routes would
-		// run for minutes and still exit 0).
+		// 1. No sync is started while the target check fails (a sync against a target that drops its sync routes would run
+		// for minutes and still exit 0). The check runs while the old server serves, and calls made now run at once (A7 §2).
 		const before = await this.checkTarget('before');
-		if (!before.ok) return failed(before.reason);
+		if (!before.ok) return failed(before.reason, before.label, before.retryAfterMs);
 
-		// Stop-the-world: nothing else may touch the profile while the CLI syncs.
+		// 2-3. Stop-the-world: nothing else may touch the profile while the CLI syncs.
+		let cycleOutageStart: number | undefined;
 		const old = this.server_;
 		if (old) {
+			this.gate_.close();
+			await this.gate_.drain(this.options_.config.cycleQueueTimeoutS * 1000);
+			if (this.stopping_) throw new Stopped();
+			cycleOutageStart = Date.now();
+			this.beginOutage();
+			// `server start` may have ended on its own during the drain; its exit handler has then run.
 			this.server_ = null;
 			this.setState('cycling');
 			await old.stop(this.options_.stopGraceMs ?? 3_000);
 		}
 		this.setState(kind === 'initial' ? 'syncing' : 'cycling');
-		const synced = await this.runCli(['sync']);
-		if (isCrash(synced)) return crashed(`sync ${describeExit(synced)}`);
-		const syncEnded = now();
-		// Ping only: the login budget (A2) allows one session probe per attempt.
-		const after = this.options_.pingTarget ? await this.options_.pingTarget('after') : await pingSyncTarget(config.serverUrl);
-		const verdict = judgeSync({ before: { ok: true, detail: 'ok' }, run: synced, after });
-		if (!verdict.ok) return failed(verdict.reason);
 
-		const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
-		if (isCrash(decrypted)) return crashed(`e2ee decrypt ${describeExit(decrypted)}`);
+		// 4. A fresh token on stdin after the old server's exit (it saves its settings when it ends); never in argv.
+		if (kind === 'cycle') {
+			const imported = await this.importConfig();
+			if (imported) return this.serveBackIfNeeded(imported, hadSuccess, false, false);
+		}
 
-		const server = await this.startServer();
-		if (server.failure) return server;
+		let syncRan = false;
+		let triedServer = false;
+		const main = async (): Promise<Outcome> => {
+			syncRan = true;
+			const synced = await this.runCli(['sync']);
+			if (isCrash(synced)) return crashed(`sync ${describeExit(synced)}`, crashLabel('sync', synced));
+			const syncEnded = now();
+			// Ping only: the login budget (A2) allows one session probe per attempt.
+			const after = this.options_.pingTarget ? await this.options_.pingTarget('after') : await pingSyncTarget(config.serverUrl);
+			const verdict = judgeSync({ before: { ok: true, detail: 'ok' }, run: synced, after });
+			if (!verdict.ok) return failed(verdict.reason, verdict.label);
 
-		this.lastSync_ = syncEnded.toISOString();
-		this.options_.log(`ready: Data API up on 127.0.0.1:${dataApiPort}, last sync ${this.lastSync_}`);
-		return ok;
+			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
+			if (isCrash(decrypted)) return crashed(`e2ee decrypt ${describeExit(decrypted)}`, crashLabel('decrypt', decrypted));
+
+			triedServer = true;
+			const server = await this.startServer();
+			if (server.failure) return server;
+
+			this.lastSync_ = syncEnded.toISOString();
+			if (cycleOutageStart !== undefined) this.gate_.recordOutage(Date.now() - cycleOutageStart);
+			this.options_.log(`ready: Data API up on 127.0.0.1:${dataApiPort}, last sync ${this.lastSync_}`);
+			return ok;
+		};
+		const outcome = await main();
+		if (!outcome.failure) return outcome;
+		return this.serveBackIfNeeded(outcome, hadSuccess, syncRan, triedServer);
 	}
 
-	// The target check of ADR-0003 A2. The failure text carries the classification only.
-	private async checkTarget(phase: 'before'): Promise<{ ok: true } | { ok: false; reason: string }> {
+	// `config --import`: the settings and a fresh token. Returns the failure (a crash), or null.
+	private async importConfig(): Promise<Outcome | null> {
+		const { config, dataApiPort, redactor } = this.options_;
+		const token = (this.options_.newToken ?? (() => randomBytes(32).toString('hex')))();
+		redactor.addSecret(token);
+		const imported = await this.runCli(['config', '--import'], JSON.stringify(importSettings(config, token, dataApiPort)));
+		if (isCrash(imported)) return crashed(`config --import ${describeExit(imported)}`, crashLabel('import', imported));
+		this.pendingToken_ = token;
+		return null;
+	}
+
+	// A6 §3: after the first success the Data API is down only inside an attempt. An attempt that failed after the old server
+	// was stopped (so none runs now) brings the Data API back with the data it has: decrypt what `sync` fetched, a fresh
+	// token, `server start`. It never runs for the initial attempt (nothing was ever served), and a `server start` that
+	// failed in the main path is not tried again. A crash in here counts (A3); the attempt's own failure stays its result.
+	private async serveBackIfNeeded(outcome: Outcome, hadSuccess: boolean, syncRan: boolean, triedServer: boolean): Promise<Outcome> {
+		if (!hadSuccess || this.server_ || triedServer) return outcome;
+		this.options_.log(`serving the last good data again: ${outcome.label}`);
+		if (syncRan) {
+			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
+			if (isCrash(decrypted)) {
+				this.options_.log(`serve-back: e2ee decrypt ${describeExit(decrypted)}`);
+				this.noteCrash();
+			}
+		}
+		if (!this.pendingToken_) {
+			const imported = await this.importConfig();
+			if (imported) {
+				this.options_.log(`serve-back: ${imported.failure}`);
+				this.noteCrash();
+				return outcome;
+			}
+		}
+		const server = await this.startServer();
+		if (server.failure) {
+			this.options_.log(`serve-back: ${server.failure}`);
+			if (server.crash) this.noteCrash();
+			return outcome;
+		}
+		this.setState('serving');
+		return outcome;
+	}
+
+	// The target check of ADR-0003 A2. The failure text carries the request and the classification only (A7 §3).
+	private async checkTarget(phase: 'before'): Promise<TargetCheck> {
 		const { config } = this.options_;
 		const injected = this.options_.pingTarget;
 		const ping = injected ? await injected(phase) : await pingSyncTarget(config.serverUrl);
-		if (!ping.ok) return { ok: false, reason: `the sync target did not answer /api/ping before the sync (${ping.detail})` };
+		if (!ping.ok) return this.targetFailure(ping.detail);
 		if (!injected) {
 			const session = await probeSession(config.serverUrl, { email: config.username, password: config.syncPassword });
-			if (!session.ok) return { ok: false, reason: `the sync target refused the session probe before the sync (${session.detail})` };
+			if (!session.ok) return this.targetFailure(session.detail);
 		}
 		return { ok: true };
+	}
+
+	private targetFailure(detail: string): TargetCheck {
+		const limited = /^rate-limited:(\d+)$/.exec(detail);
+		const retryAfterMs = limited ? Math.min(Number(limited[1]) * 1000, maxRetryAfterMs) : undefined;
+		return { ok: false, reason: `the sync target check failed: ${describeTargetFailure(detail)}`, label: `target:${labelDetail(detail)}`, retryAfterMs };
 	}
 
 	private async startServer(): Promise<Outcome> {
@@ -308,7 +501,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			if (this.server_ === server) this.server_ = null;
 			const message = `Data API: ${(error as Error).message}${endedOnItsOwn ? ` (${describeExit(exit)})` : ''}`;
 			// `server start` ending before it answered, whatever its status, is a crash; a timeout we cut short is a failure.
-			return endedOnItsOwn ? crashed(message) : failed(message);
+			return endedOnItsOwn ? crashed(message, crashLabel('server', exit)) : failed(message, 'server:not-ready');
 		}
 		void server.exited.then(exit => {
 			// A server we stopped (a cycle, shutdown) is not a crash; one that ends on its own is, even with code 0.
@@ -317,9 +510,16 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			this.options_.log(`server start ${describeExit(exit)}; the Data API is down`);
 			this.noteCrash();
 			this.serverDied_ = true;
+			this.beginOutage();
+			this.gate_.close();
 			this.setState('cycling');
 			this.wakeIdle_?.();
 		});
+		// 7-8. The Data API answers: the outage ends and the queued calls run on this server with its token.
+		this.apiUp_ = true;
+		this.outageSince_ = null;
+		this.clearStallTimer();
+		this.gate_.open(this.pendingToken_ ?? '');
 		return ok;
 	}
 

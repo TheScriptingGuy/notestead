@@ -8,7 +8,7 @@ import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { StopTheWorldOptions } from './stopTheWorldStrategy.ts';
 
-const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ' };
+const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900 };
 const completed = ['Starting synchronisation...', 'Completed: 05/10/2026 18:15 (6s)'];
 const up: ProbeResult = { ok: true, detail: 'ok' };
 const refused: ProbeResult = { ok: false, detail: 'ECONNREFUSED' };
@@ -100,7 +100,7 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 	test('imports the settings on stdin, syncs, decrypts, serves, then reports ready with lastSync', async () => {
 		const cli = new FakeCli();
 		const { strategy, redactor } = make(cli);
-		expect(strategy.status()).toEqual({ state: 'starting' });
+		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false });
 		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(JSON.parse(cli.calls[0].input as string)).toEqual({
@@ -114,7 +114,8 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 			'locale': 'en_GB',
 		});
 		expect(cli.calls.slice(1).every(c => c.input === undefined)).toBe(true);
-		expect(strategy.status()).toEqual({ state: 'serving', lastSync: '2026-10-05T18:15:07.000Z' });
+		expect(strategy.status()).toMatchObject({ state: 'serving', lastSync: '2026-10-05T18:15:07.000Z', apiUp: true, lastAttempt: { result: 'ok' } });
+		expect(strategy.status().outageSince).toBeUndefined();
 		expect(redactor.redact(`token ${'a'.repeat(64)}`)).toBe('token [redacted]');
 		await strategy.stop();
 		expect(cli.server?.running).toBe(false);
@@ -145,7 +146,7 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import']);
 		expect(strategy.status().state).not.toBe('serving');
-		expect(logged.filter(l => l.startsWith('initial cycle failed: the sync target did not answer /api/ping before the sync (ECONNREFUSED); retrying in'))).toHaveLength(2);
+		expect(logged.filter(l => l.startsWith('initial cycle failed: the sync target check failed: GET /api/ping failed (ECONNREFUSED); retrying in'))).toHaveLength(2);
 	});
 
 	test('a sync that exits 0 but reports an error, or whose target vanished, is retried; ready only after a good one', async () => {
