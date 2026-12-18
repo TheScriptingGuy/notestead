@@ -100,7 +100,7 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 	test('imports the settings on stdin, syncs, decrypts, serves, then reports ready with lastSync', async () => {
 		const cli = new FakeCli();
 		const { strategy, redactor } = make(cli);
-		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false });
+		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false, searchReady: false });
 		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(JSON.parse(cli.calls[0].input as string)).toEqual({
@@ -169,12 +169,60 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 		await strategy.stop();
 	});
 
-	test('a failed decrypt is not ready (no master key loaded: exit 1)', async () => {
+	test('a decrypt that cannot unlock a key is a configuration failure (A9 §4): degraded e2ee-decrypt, retried after 60 s, not a crash', async () => {
 		const cli = new FakeCli({ 'e2ee decrypt --force': [{ code: 1, signal: null, output: ['DecryptionWorker: cannot start because no master key is currently loaded.'] }, { code: 0, signal: null, output: [] }] });
 		const { strategy } = make(cli);
 		await settle(strategy.start());
-		expect(logged).toContain('initial cycle crashed: e2ee decrypt exited with code 1; retrying in 1 s');
+		expect(logged.some(l => l.startsWith('degraded (e2ee-decrypt)'))).toBe(true);
+		expect(logged).toContainEqual(expect.stringMatching(/^initial cycle failed: .*remove the e2ee_master_password secret.*retrying in 60 s$/));
+		expect(logged.some(l => l.includes('crashed'))).toBe(false);
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
+		// The next success leaves `degraded` and clears the reason.
+		expect(strategy.status()).toMatchObject({ state: 'serving', lastAttempt: { result: 'ok' } });
+		expect(strategy.status().degradedReason).toBeUndefined();
+		await strategy.stop();
+	});
+
+	test('a decrypt killed by a signal is still a crash (retried after 1 s)', async () => {
+		const cli = new FakeCli({ 'e2ee decrypt --force': [{ code: null, signal: 'SIGKILL', output: [] }, { code: 0, signal: null, output: [] }] });
+		const { strategy } = make(cli);
+		await settle(strategy.start());
+		expect(logged).toContain('initial cycle crashed: e2ee decrypt ended by signal SIGKILL; retrying in 1 s');
+		await strategy.stop();
+	});
+
+	test('no e2ee_master_password secret: no decrypt, serving; the sync line "password is needed" then degrades with e2ee-password', async () => {
+		const cli = new FakeCli();
+		const { strategy } = make(cli, { config: { ...config, masterPassword: '' } });
+		await settle(strategy.start());
+		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'server start --quiet']);
+		expect(JSON.parse(cli.calls[0].input as string)['encryption.masterPassword']).toBe('');
+		await strategy.stop();
+
+		const cli2 = new FakeCli({ sync: [{ code: 0, signal: null, output: [...completed, '/!\\ Your password is needed to decrypt some of your data. Type `:e2ee decrypt` to set it.'] }] });
+		const second = make(cli2, { config: { ...config, masterPassword: '' } });
+		void second.strategy.start();
+		await jest.advanceTimersByTimeAsync(130_000);
+		expect(second.strategy.status()).toMatchObject({ state: 'degraded', degradedReason: 'e2ee-password', lastAttempt: { result: 'failed', error: 'e2ee:password' } });
+		expect(cli2.calls.some(c => c.command.startsWith('e2ee'))).toBe(false);
+		await second.strategy.stop();
+	});
+
+	test('a server that dies during a cycle\'s target check is replaced by that cycle, which then does not run again (M3-S2 review minor)', async () => {
+		const cli = new FakeCli();
+		let checks = 0;
+		const { strategy } = make(cli, {
+			pingTarget: async phase => {
+				// The 2nd 'before' check is the cycle's own: the serving `server start` ends on its own while it runs.
+				if (phase === 'before' && ++checks === 2) cli.server?.exit({ code: 1, signal: null, output: [] });
+				return up;
+			},
+		});
+		await settle(strategy.start());
+		void strategy.requestSync('manual');
+		await jest.advanceTimersByTimeAsync(20_000);
+		expect(cli.calls.filter(c => c.command === 'sync')).toHaveLength(2);
+		expect(strategy.status()).toMatchObject({ state: 'serving', apiUp: true });
 		await strategy.stop();
 	});
 

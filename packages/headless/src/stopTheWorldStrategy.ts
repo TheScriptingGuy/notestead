@@ -9,6 +9,9 @@
 //   6. `server start --quiet`, 7. wait for the Data API's `/ping` on 127.0.0.1, 8. open the gate: the queued calls run.
 // After the first success, an attempt that stopped the server and then fails or crashes is served back (A6 §3): decrypt (if
 // `sync` ran) and `server start` before the backoff wait, so the Data API is down only inside an attempt.
+// E2EE (A9 §4-§5): without an `e2ee_master_password` secret the account is taken not to use E2EE and no decrypt runs. A wrong
+// or missing password (the `sync` line "Your password is needed", with the decrypt's exit 1) and a decrypt that cannot unlock
+// anything are configuration failures, not crashes: `degraded` with a `reason`, one attempt per 60 s, never an exit.
 // States: starting → syncing → serving ⇄ cycling → stopping, and degraded. A failed attempt is retried after 1 s, 2 s, 4 s …
 // capped at 60 s (reset once serving), or after a 429's Retry-After if that is longer (A2). A *crash* (a CLI child that
 // ends with a non-zero code or a signal nobody sent, or `server start` ending on its own) additionally counts: five within
@@ -20,6 +23,8 @@ import { join } from 'node:path';
 import { ApiGate } from './apiQueue.ts';
 import type { CliExit, CliProcess } from './cliRunner.ts';
 import type { SupervisorConfig } from './config.ts';
+import { createResourceProbe, createSearchProbe } from './dataApiProbes.ts';
+import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { pingDataApi, pingSyncTarget, probeSession, waitUntilReady } from './probes.ts';
 import type { ProbeResult } from './probes.ts';
 import type { Redactor } from './redact.ts';
@@ -49,7 +54,21 @@ export interface StopTheWorldOptions {
 	now?: () => Date;
 	// A write call through `withApi` has finished (arms the write debounce).
 	onWrite?: () => void;
+	// A9 §2 and §1: replace the default Data API probes (unit tests).
+	probeSearchIndex?: SearchProbe;
+	probeResource?: ResourceProbe;
 }
+
+// A9 §2: upstream's index timer is 10 s from the CLI's start; the probe is looked at from 11 s, every 500 ms, and the flag
+// turns true at 120 s whatever the probe says.
+export const searchFloorMs = 11_000;
+export const searchPollMs = 500;
+export const searchFailOpenMs = 120_000;
+
+// A9 §4: the `sync` line printed exactly when an enabled master key is not unlocked by the configured password.
+const passwordNeededLine = /(^|\s)\/!\\ Your password is needed to decrypt some of your data\./;
+
+type E2eeReason = 'e2ee-password' | 'e2ee-decrypt';
 
 // Joplin Server (ADR-0002: through web's internal listener).
 export const joplinServerSyncTarget = 9;
@@ -81,12 +100,15 @@ interface Outcome {
 	// Our own classification for /status (never CLI or server text).
 	label: string;
 	crash: boolean;
+	// A configuration failure that degrades the state at once and is retried once a minute (A9 §4).
+	degraded?: E2eeReason;
 	// A 429's Retry-After: the next attempt waits at least this long (A2).
 	retryAfterMs?: number;
 }
 const ok: Outcome = { failure: null, label: '', crash: false };
 const failed = (failure: string, label: string, retryAfterMs?: number): Outcome => ({ failure, label, crash: false, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
 const crashed = (failure: string, label: string): Outcome => ({ failure, label, crash: true });
+const e2eeFailure = (reason: E2eeReason, failure: string): Outcome => ({ failure, label: reason === 'e2ee-password' ? 'e2ee:password' : 'e2ee:decrypt', crash: false, degraded: reason });
 
 // A Retry-After from a hostile or broken server must not park the supervisor for days.
 const maxRetryAfterMs = 3_600_000;
@@ -145,6 +167,14 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private failures_ = 0;
 	private crashTimes_: number[] = [];
 	private serverDied_ = false;
+	// Why the state is `degraded`, for the two configuration failures of A9 §4; cleared by the next success.
+	private degradedReason_: E2eeReason | undefined;
+	// A9 §2: `searchReady`, the event cursor confirmed so far, and the watch of the current `server start`.
+	private searchReady_ = false;
+	private searchPingAt_: number | undefined;
+	private indexedCursor_ = 0;
+	private searchWatch_: { cancelled: boolean; timers: Set<ReturnType<typeof setTimeout>> } | null = null;
+	private defaultSearchProbe_: SearchProbe | null = null;
 	private cycleRequested_ = false;
 	private idle_ = false;
 	private waiters_: (() => void)[] = [];
@@ -165,6 +195,9 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			log: options.log,
 			outageStartedAt: () => this.outageSince_ ?? undefined,
 			onWrite: options.onWrite,
+			searchReady: () => this.apiUp_ && this.searchReady_,
+			searchPingAt: () => this.searchPingAt_,
+			probeResource: options.probeResource ?? createResourceProbe(),
 		});
 	}
 
@@ -173,6 +206,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			state: this.state_,
 			...(this.lastSync_ ? { lastSync: this.lastSync_ } : {}),
 			apiUp: this.apiUp_,
+			searchReady: this.apiUp_ && this.searchReady_,
+			...(this.state_ === 'degraded' && this.degradedReason_ ? { degradedReason: this.degradedReason_ } : {}),
 			...(this.outageSince_ !== null && this.lastSync_ ? { outageSince: new Date(this.outageSince_).toISOString() } : {}),
 			...(this.lastAttempt_ ? { lastAttempt: this.lastAttempt_ } : {}),
 		};
@@ -182,7 +217,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		return !this.idle_;
 	}
 
-	public withApi<T>(fn: (api: ApiAccess) => Promise<T>, options?: { write?: boolean }): Promise<T> {
+	public withApi<T>(fn: (api: ApiAccess) => Promise<T>, options?: { write?: boolean; search?: boolean; resource?: string }): Promise<T> {
 		return this.gate_.withApi(fn, options);
 	}
 
@@ -215,6 +250,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		this.stopping_ = true;
 		this.state_ = 'stopping';
 		this.clearStallTimer();
+		this.cancelSearchWatch();
 		this.gate_.stop();
 		this.wakeUp_.abort();
 		this.wakeIdle_?.();
@@ -242,6 +278,15 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			this.state_ = 'degraded';
 			this.options_.log(`degraded: ${this.crashTimes_.length} crashes within ${crashWindowMs / 1000} s; retrying every ${degradedRetryMs / 1000} s`);
 		}
+	}
+
+	// A9 §4: a configuration failure. Not a crash (the crash window is untouched): `degraded` with its reason at the first
+	// occurrence, and from there attempts follow A3's one per 60 s.
+	private noteDegraded(reason: E2eeReason): void {
+		if (this.stopping_) return;
+		this.degradedReason_ = reason;
+		if (this.state_ !== 'degraded') this.options_.log(`degraded (${reason}): attempts continue every ${degradedRetryMs / 1000} s; fix the configuration and restart the container`);
+		this.state_ = 'degraded';
 	}
 
 	// The Data API is down (A7 §2: from step 3 of a cycle, or when `server start` ends on its own) until it answers again.
@@ -318,11 +363,13 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			if (!outcome.failure) {
 				this.failures_ = 0;
 				this.crashTimes_ = [];
+				this.degradedReason_ = undefined;
 				this.setState('serving');
 				return true;
 			}
 			this.failures_++;
-			if (outcome.crash) this.noteCrash();
+			if (outcome.degraded) this.noteDegraded(outcome.degraded);
+			else if (outcome.crash) this.noteCrash();
 			// A2: a 429 waits max(backoff, Retry-After).
 			const delay = Math.max(this.state_ === 'degraded' ? degradedRetryMs : backoffMs(this.failures_), outcome.retryAfterMs ?? 0);
 			this.options_.log(`${kind === 'initial' ? 'initial cycle' : 'cycle'} ${outcome.crash ? 'crashed' : 'failed'}: ${outcome.failure}; retrying in ${Math.round(delay / 1000)} s`);
@@ -373,6 +420,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		const old = this.server_;
 		if (old) {
 			this.gate_.close();
+			this.cancelSearchWatch();
 			await this.gate_.drain(this.options_.config.cycleQueueTimeoutS * 1000);
 			if (this.stopping_) throw new Stopped();
 			cycleOutageStart = Date.now();
@@ -399,8 +447,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			const verdict = judgeSync({ before: { ok: true, detail: 'ok' }, run: synced, after });
 			if (!verdict.ok) return failed(verdict.reason, verdict.label);
 
-			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
-			if (isCrash(decrypted)) return crashed(`e2ee decrypt ${describeExit(decrypted)}`, crashLabel('decrypt', decrypted));
+			const classified = await this.decryptStep(synced);
+			if (classified) return classified;
 
 			const server = await this.startServer();
 			if (server.failure) return server;
@@ -411,6 +459,22 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			return ok;
 		};
 		return main();
+	}
+
+	// A9 §4-§5 after a positive sync verdict: the decrypt (when a secret is set) classified together with the sync line. Returns
+	// the failure, or null when the items are decrypted (or there is nothing to decrypt).
+	private async decryptStep(synced: CliExit): Promise<Outcome | null> {
+		const sawLine = synced.output.some(line => passwordNeededLine.test(line));
+		if (this.options_.config.masterPassword === '') {
+			return sawLine ? e2eeFailure('e2ee-password', 'the account uses E2EE but there is no e2ee_master_password secret; provide it and restart the container') : null;
+		}
+		const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
+		if (!isCrash(decrypted)) return null;
+		// Exit code 1 is how the CLI reports every command error; any other end is a crash (A3).
+		if (decrypted.error !== undefined || decrypted.code !== 1) return crashed(`e2ee decrypt ${describeExit(decrypted)}`, crashLabel('decrypt', decrypted));
+		return sawLine
+			? e2eeFailure('e2ee-password', 'the master password in the e2ee_master_password secret does not unlock the account\'s master key; correct the secret and restart the container')
+			: e2eeFailure('e2ee-decrypt', 'e2ee decrypt found no master key it could unlock; if this account does not use E2EE, remove the e2ee_master_password secret and restart the container (other causes: see the CLI log)');
 	}
 
 	// `config --import`: the settings and a fresh token. Returns the failure (a crash), or null.
@@ -431,7 +495,9 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private async serveOnly(outcome: Outcome): Promise<Outcome> {
 		if (this.lastSync_ === undefined || this.server_ || this.startedServerInAttempt_ || this.stopping_) return outcome;
 		this.options_.log(`serving the last good data again: ${outcome.label}`);
-		if (this.decryptPending_) {
+		// A decrypt can only fail again in an E2EE configuration failure, and has nothing to do without a secret (A9 §4-§5).
+		const skipDecrypt = outcome.degraded !== undefined || this.degradedReason_ !== undefined || this.options_.config.masterPassword === '';
+		if (this.decryptPending_ && !skipDecrypt) {
 			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
 			if (isCrash(decrypted)) {
 				this.options_.log(`serve-back: e2ee decrypt ${describeExit(decrypted)}`);
@@ -513,6 +579,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			this.options_.log(`server start ${describeExit(exit)}; the Data API is down`);
 			this.noteCrash();
 			this.serverDied_ = true;
+			this.cancelSearchWatch();
 			this.beginOutage();
 			this.gate_.close();
 			this.setState('cycling');
@@ -520,12 +587,71 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		});
 		// 7-8. The Data API answers: the outage ends and the queued calls run on this server with its token.
 		this.apiUp_ = true;
+		// A cycle that replaced a crashed server has handled its death (a leftover flag would run one more cycle).
+		this.serverDied_ = false;
 		this.outageSince_ = null;
 		this.clearStallTimer();
+		this.watchSearch(token);
 		this.gate_.open(token);
 		// After the first success the Data API answering again is serving; the caller's own bookkeeping follows.
 		if (this.lastSync_ !== undefined) this.setState('serving');
 		return ok;
+	}
+
+	private cancelSearchWatch(): void {
+		const watch = this.searchWatch_;
+		this.searchWatch_ = null;
+		this.searchReady_ = false;
+		if (!watch) return;
+		watch.cancelled = true;
+		for (const timer of watch.timers) clearTimeout(timer);
+		watch.timers.clear();
+	}
+
+	// A9 §2: from `/ping`, `searchReady` turns true at the 11 s floor once the probe passes, polled every 500 ms, and at 120 s
+	// whatever the probe says (one warning). The window advances only when the probe confirms (a start that is stopped first
+	// keeps the previous one).
+	private watchSearch(token: string): void {
+		this.cancelSearchWatch();
+		const watch = { cancelled: false, timers: new Set<ReturnType<typeof setTimeout>>() };
+		this.searchWatch_ = watch;
+		const pingAt = Date.now();
+		this.searchPingAt_ = pingAt;
+		const indexedCursor = this.indexedCursor_;
+		const api = { baseUrl: `http://127.0.0.1:${this.options_.dataApiPort}`, token };
+		const probe = this.options_.probeSearchIndex ?? (this.defaultSearchProbe_ ??= createSearchProbe());
+		const later = (ms: number, fn: () => void): void => {
+			const timer = setTimeout(() => {
+				watch.timers.delete(timer);
+				if (!watch.cancelled) fn();
+			}, ms);
+			watch.timers.add(timer);
+		};
+		const ready = (confirmedCursor?: number): void => {
+			for (const timer of watch.timers) clearTimeout(timer);
+			watch.timers.clear();
+			if (confirmedCursor !== undefined) this.indexedCursor_ = confirmedCursor;
+			this.searchReady_ = true;
+			this.gate_.searchReadyChanged();
+		};
+		const poll = (): void => {
+			void (async () => {
+				let answer: { ready: boolean; cursorAtPing?: number };
+				try {
+					answer = await probe(api, { pingAt, indexedCursor });
+				} catch {
+					answer = { ready: false };
+				}
+				if (watch.cancelled) return;
+				if (answer.ready) ready(answer.cursorAtPing);
+				else later(searchPollMs, poll);
+			})();
+		};
+		later(searchFloorMs, poll);
+		later(searchFailOpenMs, () => {
+			this.options_.log(`search readiness was not confirmed within ${searchFailOpenMs / 1000} s of the Data API answering; searches are allowed now (the index may be behind)`);
+			ready();
+		});
 	}
 
 	private async runCli(command: string[], input?: string): Promise<CliExit> {

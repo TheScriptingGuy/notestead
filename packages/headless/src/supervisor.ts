@@ -5,6 +5,7 @@ import type { Server } from 'node:http';
 import { CliRunner } from './cliRunner.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import type { SupervisorConfig } from './config.ts';
+import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
 import { Redactor } from './redact.ts';
@@ -44,6 +45,10 @@ export interface SupervisorOptions {
 	cli?: CliLike;
 	pingApi?: () => Promise<ProbeResult>;
 	pingTarget?: (phase: 'before' | 'after') => Promise<ProbeResult>;
+	// ADR-0003 A9 §2 and §1: how `searchReady` is confirmed and how a held file read looks at its resource (defaults: the
+	// documented Data API routes).
+	probeSearchIndex?: SearchProbe;
+	probeResource?: ResourceProbe;
 	// Raw output sink; lines are redacted before they get here.
 	write: (line: string) => void;
 	// Called once when the supervisor wants the process to end with `code`.
@@ -116,10 +121,12 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		log,
 		pingTarget: options.pingTarget,
 		pingApi: options.pingApi,
+		probeSearchIndex: options.probeSearchIndex,
+		probeResource: options.probeResource,
 		stallAfterMs: config.healthStallAfterS * 1000,
 		onWrite: () => triggers.noteWrite(),
 	});
-	const triggers = new Triggers({ strategy, intervalMs: config.syncIntervalS * 1000, debounceMs: config.writeDebounceS * 1000, log });
+	const triggers = new Triggers({ strategy, intervalMs: config.syncIntervalS * 1000, debounceMs: config.writeDebounceS * 1000 });
 
 	const host = options.healthHost ?? defaults.healthHost;
 	const port = options.healthPort ?? defaults.healthPort;
