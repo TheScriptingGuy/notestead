@@ -120,7 +120,7 @@ describe('M3-S2 cycles in the headless container', () => {
 			const name = h.name;
 			const w = watcher;
 			// The stack's healthcheck, run every 2 s as podman's timer would, and podman's own status.
-			const checks: { t: number; code: number | null }[] = [];
+			const checks: { t: number; code: number | null; podmanErrors?: string[] }[] = [];
 			const podmanStatus: { t: number; status: string }[] = [];
 			const cyclesDone = (): boolean => {
 				const syncs = syncChildren(w.gone(), ready.t);
@@ -129,7 +129,15 @@ describe('M3-S2 cycles in the headless container', () => {
 				return answers(poller ?? '').some(a => a.t > thirdEnd && isReady(a));
 			};
 			await waitFor('three completed timer cycles', async () => {
-				checks.push({ t: Date.now(), code: podman(['healthcheck', 'run', name], { allowFail: true }).code });
+				// `podman healthcheck run` exits 1 when the check fails and 125 when podman itself errs (not a verdict on the
+				// container). A 125 is retried once at once and recorded with its stderr; a 1, or a 125 twice, fails below.
+				let run = podman(['healthcheck', 'run', name], { allowFail: true });
+				const podmanErrors: string[] = [];
+				if (run.code === 125) {
+					podmanErrors.push(run.stderr.trim().slice(0, 300));
+					run = podman(['healthcheck', 'run', name], { allowFail: true });
+				}
+				checks.push({ t: Date.now(), code: run.code, ...(podmanErrors.length > 0 ? { podmanErrors } : {}) });
 				podmanStatus.push({ t: Date.now(), status: podman(['inspect', '--format', '{{.State.Health.Status}}', name], { allowFail: true }).stdout.trim() });
 				return cyclesDone() ? true : undefined;
 			}, { timeoutMs: 12 * 60_000, intervalMs: 2_000 });

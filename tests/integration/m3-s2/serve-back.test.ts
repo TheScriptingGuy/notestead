@@ -358,7 +358,9 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 		expect(back.server.t - died.t).toBeGreaterThanOrEqual(1_000 - 50);
 		expect(back.at - died.t).toBeLessThanOrEqual(10_000);
 		expect(starts('sync').filter(x => x.t > died.t)).toEqual([]);
-		expect(s.strategy.status().state).toBe('serving');
+		// A request through the queue runs only once the supervisor's own /ping probe has seen the new server (D2: the
+		// test's /ping poller can see it up to one probe interval earlier); then the state is serving within 1 s.
 		expect((await withTimeout('a request on the new server', notes(s), 10_000))).toEqual({ status: 200, server: back.server.pid });
+		await waitFor('the state serving', async () => (s.strategy.status().state === 'serving' ? true : undefined), { timeoutMs: 1_000, intervalMs: 10 });
 	});
 });
