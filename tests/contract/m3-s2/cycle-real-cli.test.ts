@@ -11,7 +11,8 @@
 //   c02 (AC3) triggers with the real CLI (SYNC_INTERVAL=60): the timer starts a cycle; a write starts one WRITE_DEBOUNCE
 //       (30 s) later and its note reaches the server; sync_now during a cycle joins it, no second cycle.
 //   c03 (AC4) ten cycles: the Data API's outage per cycle has p95 ≤ 34 s (Pi bound, S3 fixture: small delta); calls made
-//       all along are queued, none lost, each returns the seeded note.
+//       all along (three readers) are never failed, and in every outage ≥ 1 call issued while the API was down was
+//       queued and answered after it with the seeded note (D1).
 //   c04 (AC4 NEG) CYCLE_QUEUE_TIMEOUT=1 and an artificially slow sync (tests/fixtures/m3-s2/slow-cli.mjs): a queued
 //       call is refused with 503, an integer Retry-After in [5, 60] and the "Notestead is syncing" body; its function
 //       never ran. Control: after the cycle the same call returns 200.
@@ -286,37 +287,47 @@ describe('M3-S2 cycles with the real CLI and a throwaway server (in-process supe
 			samples.push({ t: Date.now(), up });
 			return done ? true : undefined;
 		}, { timeoutMs: 40 * 60_000, intervalMs: 100 });
-		const calls: { status?: number; title?: string; error?: string }[] = [];
-		const reader = waitFor('the reader', async () => {
+		// Three readers, each one call at a time with 250 ms between its calls (D1: a single serial reader spends a whole
+		// outage inside its one queued call, so a call count measures the reader, not the queue).
+		const calls: { issuedAt: number; returnedAt: number; status?: number; title?: string; error?: string }[] = [];
+		const readers = [0, 1, 2].map(k => waitFor(`reader ${k}`, async () => {
+			const issuedAt = Date.now();
 			try {
 				const n = await getNote(r, seeded.notes[0].id);
-				calls.push({ status: n.status, title: n.title });
+				calls.push({ issuedAt, returnedAt: Date.now(), status: n.status, title: n.title });
 			} catch (error) {
-				calls.push({ error: String(error) });
+				calls.push({ issuedAt, returnedAt: Date.now(), error: String(error) });
 			}
 			return done ? true : undefined;
-		}, { timeoutMs: 40 * 60_000, intervalMs: 250 });
+		}, { timeoutMs: 40 * 60_000, intervalMs: 250 + 80 * k }));
 		for (let i = 0; i < 10; i++) await r.sup.strategy.requestSync('manual');
 		done = true;
-		await Promise.all([pinger, reader]);
+		await Promise.all([pinger, ...readers]);
 
-		const outages: number[] = [];
-		let downFrom: number | undefined;
+		// Outages from the /ping samples: [first down sample, last down sample], and the up samples around them.
+		const outages: { lastUp: number; firstDown: number; lastDown: number; firstUp: number }[] = [];
 		let lastUp = samples[0]?.t ?? 0;
+		let open: { lastUp: number; firstDown: number; lastDown: number } | undefined;
 		for (const s of samples) {
-			if (!s.up && downFrom === undefined) downFrom = lastUp;
-			if (s.up) {
-				if (downFrom !== undefined) outages.push(s.t - downFrom);
-				downFrom = undefined;
+			if (!s.up) {
+				if (open) open.lastDown = s.t;
+				else open = { lastUp, firstDown: s.t, lastDown: s.t };
+			} else {
+				if (open) outages.push({ ...open, firstUp: s.t });
+				open = undefined;
 				lastUp = s.t;
 			}
 		}
-		const sorted = [...outages].sort((a, b) => a - b);
+		const durations = outages.map(o => o.firstUp - o.lastUp);
+		const sorted = [...durations].sort((x, y) => x - y);
 		const p95 = sorted[Math.ceil(0.95 * sorted.length) - 1];
-		if (stack) writeFileSync(join(stack.logsDir, 'c03-outages.json'), JSON.stringify({ outages, p95, calls: calls.length, failures: calls.filter(c => c.status !== 200) }, null, 1));
+		// Queued, not failed: per outage, the calls issued while the Data API was down (between two down samples) that
+		// returned after its last down sample, i.e. that waited for the cycle and were then answered.
+		const queuedPerOutage = outages.map(o => calls.filter(c => c.issuedAt >= o.firstDown && c.issuedAt <= o.lastDown && c.returnedAt > o.lastDown && c.status === 200 && c.title === seeded.notes[0].title).length);
+		if (stack) writeFileSync(join(stack.logsDir, 'c03-outages.json'), JSON.stringify({ outages, durations, p95, queuedPerOutage, calls: calls.length, failures: calls.filter(c => c.status !== 200 || c.title !== seeded.notes[0].title) }, null, 1));
 		expect(outages).toHaveLength(10);
 		expect(p95).toBeLessThanOrEqual(outageP95BoundMs);
-		expect(calls.length).toBeGreaterThanOrEqual(20);
+		expect(queuedPerOutage.filter(n => n < 1)).toEqual([]);
 		expect(calls.filter(c => c.status !== 200 || c.title !== seeded.notes[0].title)).toEqual([]);
 	}, 40 * 60_000);
 
