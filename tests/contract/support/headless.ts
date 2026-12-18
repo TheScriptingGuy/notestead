@@ -321,13 +321,16 @@ export const startHeadless = (hs: HeadlessStack, opts: HeadlessOptions): Headles
 	const volume = opts.volume ?? `nst-${hs.stack.suite}-data-${opts.label}-${runId()}`;
 	if (!opts.volume) podman(['volume', 'create', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, volume]);
 	const ip = `${hs.back.prefix}.${hosts.headless}`;
+	// The timer's default (SYNC_INTERVAL 300 s) would start cycles inside long contract tests that read the CLI's Data API
+	// directly (no queue): tests that don't test cycles keep them out with 3600 s; cycle tests set their own value.
+	const env = { SYNC_INTERVAL: '3600', ...opts.env };
 	const args = ['run', '-d', '--name', name, '--network', hs.back.name, '--ip', ip, '--network-alias', 'headless',
 		'--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, ...headlessHardening,
 		'-v', `${volume}:/data`,
 		'-v', `${join(secretsDir, 'joplin_password')}:/run/secrets/joplin_password:ro,Z`,
 		'-v', `${join(secretsDir, 'e2ee_master_password')}:/run/secrets/e2ee_master_password:ro,Z`,
 		'-v', `${inContainerDir}:${inContainerMount}:ro,Z`, ...(opts.extraArgs ?? [])];
-	for (const [key, value] of Object.entries(opts.env)) args.push('-e', `${key}=${value}`);
+	for (const [key, value] of Object.entries(env)) args.push('-e', `${key}=${value}`);
 	if (opts.gate) {
 		const config = JSON.parse(podman(['image', 'inspect', '--format', '{{json .Config}}', image]).stdout) as { Entrypoint?: string[] | null; Cmd?: string[] | null };
 		const original = [...(config.Entrypoint ?? []), ...(config.Cmd ?? [])];
@@ -411,10 +414,15 @@ export const parseBody = (line: HealthLine): Record<string, unknown> | null => {
 	}
 };
 
-// Waits until the observer has seen `GET /healthz` → 200; returns every line up to then.
-export const waitForReady = async (observer: string, h: Headless, timeoutMs = 10 * 60_000): Promise<HealthLine[]> => waitFor(`${h.name} GET /healthz → 200`, async () => {
+// The Data API is up: `GET /healthz` → 200 with the body state "ready". Since ADR-0003 A6 (M3-S2, M3-AC19) 200 is service
+// health and also means `syncing` (the Data API down inside a cycle), so HTTP 200 alone is never "ready".
+export const isReadyLine = (line: HealthLine): boolean => line.status === 200 && parseBody(line)?.state === 'ready';
+
+// Waits until the observer has seen `GET /healthz` → 200 {"state":"ready",…}; returns every line up to then.
+export const waitForReady = async (observer: string, h: Headless, timeoutMs = 10 * 60_000): Promise<HealthLine[]> => waitFor(`${h.name} GET /healthz → 200 {"state":"ready"}`, async () => {
 	const lines = healthLines(observer);
-	return lines.some(l => l.status === 200) ? lines : undefined;
+	const at = lines.findIndex(isReadyLine);
+	return at >= 0 ? lines.slice(0, at + 1) : undefined;
 }, { timeoutMs, intervalMs: 1_000, failFast: () => exitedWith(h.name) });
 
 // ---- Process watcher (inside the headless container) ----

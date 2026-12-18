@@ -23,6 +23,10 @@ services:
     environment:
       JOPLIN_SERVER_URL: http://web:8089/joplin-server
       JOPLIN_USERNAME: ${NST_JOPLIN_USERNAME}
+      # No timer cycles inside a test (M3-S2): E2E tests read the CLI's Data API directly, which is down during a cycle;
+      # a test that needs a sync restarts the service (tests/stack/restartReady.ts). Cycle behaviour is tested in
+      # tests/contract/m3-s2 with its own SYNC_INTERVAL.
+      SYNC_INTERVAL: "3600"
     secrets:
       - joplin_password
       - e2ee_master_password
@@ -35,7 +39,10 @@ services:
       io.github.thescriptingguy.notestead.test-run: ${NST_RUN}
       io.github.thescriptingguy.notestead.stack-role: headless
     healthcheck:
-      # The supervisor's /healthz is 200 only after the initial sync and decryption succeeded (M1-AC15).
+      # The supervisor's /healthz is service health (ADR-0003 A6): 503 until the initial sync and decryption succeeded
+      # (M1-AC15), then 200, also during a cycle (`syncing`); 503 again only for degraded, stalled or stopping. With
+      # interval 2 s and retries 3 this doubles as a regression trap: a cycle that reads 503 turns the container
+      # unhealthy within ~6 s (M3-AC19). Readiness ("Data API up") is the body state "ready", never 200 alone.
       test: "node -e \"fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))\""
       interval: 2s
       timeout: 5s
