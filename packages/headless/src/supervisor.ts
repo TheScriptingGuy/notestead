@@ -11,6 +11,7 @@ import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { CliLike } from './stopTheWorldStrategy.ts';
 import type { SyncStrategy } from './syncStrategy.ts';
+import { Triggers } from './triggers.ts';
 
 export const defaults = {
 	profileDir: '/data/profile',
@@ -42,7 +43,7 @@ export interface SupervisorOptions {
 	// Seams for tests: a stand-in for the CLI runner, and the Data API readiness probe.
 	cli?: CliLike;
 	pingApi?: () => Promise<ProbeResult>;
-	pingTarget?: () => Promise<ProbeResult>;
+	pingTarget?: (phase: 'before' | 'after') => Promise<ProbeResult>;
 	// Raw output sink; lines are redacted before they get here.
 	write: (line: string) => void;
 	// Called once when the supervisor wants the process to end with `code`.
@@ -51,6 +52,8 @@ export interface SupervisorOptions {
 
 export interface Supervisor {
 	strategy: SyncStrategy;
+	// The cycle scheduler (timer, write debounce, `sync_now`; 30 s spacing). `request('manual')` is `sync_now`.
+	triggers: Triggers;
 	health: Server;
 	redactor: Redactor;
 	// Resolves when the Data API is serving for the first time (or the supervisor is shutting down).
@@ -92,6 +95,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		if (!shuttingDown) {
 			shuttingDown = (async () => {
 				log(`shutting down (exit ${code})`);
+				triggers.stop();
 				await strategy.stop();
 				await new Promise<void>(resolve => {
 					if (!health) return resolve();
@@ -112,14 +116,20 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		log,
 		pingTarget: options.pingTarget,
 		pingApi: options.pingApi,
+		stallAfterMs: config.healthStallAfterS * 1000,
+		onWrite: () => triggers.noteWrite(),
 	});
+	const triggers = new Triggers({ strategy, intervalMs: config.syncIntervalS * 1000, debounceMs: config.writeDebounceS * 1000, log });
 
 	const host = options.healthHost ?? defaults.healthHost;
 	const port = options.healthPort ?? defaults.healthPort;
-	health = await startHealthServer({ host, port, status: () => strategy.status() });
+	health = await startHealthServer({ host, port, status: () => strategy.status(), stallAfterMs: config.healthStallAfterS * 1000 });
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
 
-	const started = strategy.start();
-	return { strategy, health, redactor, started, shutdown };
+	// The timer runs from the first success.
+	const started = strategy.start().then(() => {
+		if (strategy.status().lastSync) triggers.start();
+	});
+	return { strategy, triggers, health, redactor, started, shutdown };
 };

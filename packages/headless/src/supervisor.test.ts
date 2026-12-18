@@ -97,7 +97,7 @@ describe('runSupervisor', () => {
 
 		const log = lines.join('\n');
 		for (const secret of [syncPassword, masterPassword, imported['api.token']]) expect(log.includes(secret)).toBe(false);
-		expect(log).toContain('initial cycle failed: the sync target did not answer /api/ping before the sync (ECONNREFUSED)');
+		expect(log).toContain('initial cycle failed: the sync target check failed: GET /api/ping failed (ECONNREFUSED)');
 		expect(log).toContain('ready: Data API up on 127.0.0.1:');
 		expect(lines.filter(isPidOneWarning)).toEqual([]);
 
