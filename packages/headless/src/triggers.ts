@@ -92,11 +92,18 @@ export class Triggers {
 		}
 		const resolvers = this.pending_;
 		this.pending_ = null;
+		// A timer or a debounce that falls due while a cycle is running is covered by it (nothing to join, nothing to log).
+		if (!resolvers && this.options_.strategy.busy()) {
+			this.writeDue_ = null;
+			this.intervalDue_ = now + this.options_.intervalMs;
+			this.schedule();
+			return;
+		}
 		const reason: SyncReason = resolvers ? 'manual' : writeDue ? 'write' : 'timer';
 		// Every trigger raised so far is satisfied by this cycle.
 		this.writeDue_ = null;
 		this.intervalDue_ = now + this.options_.intervalMs;
-		// A cycle that is already running is joined, and a join is not a start.
+		// A request that finds a cycle running joins it, and a join is not a start.
 		if (!this.options_.strategy.busy()) this.lastStart_ = now;
 		const done = this.options_.strategy.requestSync(reason);
 		if (resolvers) {
