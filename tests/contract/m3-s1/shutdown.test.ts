@@ -40,7 +40,7 @@ const envFor = (user: User, serverUrl = 'http://web:8089/joplin-server'): Record
 // ---- the tracer ----
 
 interface TraceEvent {
-	e: 'P' | 'G' | 'S';
+	e: 'P' | 'G' | 'S' | 'E';
 	t: number;
 	pid: number;
 	ppid?: number;
@@ -52,6 +52,13 @@ interface Trace {
 	events: () => TraceEvent[];
 	isClosed: () => boolean;
 	stop: () => void;
+}
+
+interface HostTrace extends Trace {
+	// the host PID of the container's init (its PID 1)
+	rootPid: number;
+	// switches to the shutdown mode: known processes re-read every millisecond
+	fast: () => void;
 }
 
 const startTrace = async (container: string, readyFile: string | null): Promise<Trace> => {
@@ -82,6 +89,51 @@ const startTrace = async (container: string, readyFile: string | null): Promise<
 		}
 	});
 	return { events, isClosed: () => isClosed, stop: () => child.stdin.end() };
+};
+
+// The SIGTERM cases watch from the host (finding F1 in the test plan): an in-container tracer is killed with the
+// container's PID namespace when the init exits, which can be before its next sample reports the last CLI child's
+// exit. From the host every exit is seen, in host PIDs, and the end order (CLI children, supervisor, init) is exact to
+// about a millisecond once `fast()` is called.
+const hostTracer = join(repoRoot, 'tests', 'fixtures', 'm3-s1', 'host-trace.mjs');
+
+const startHostTrace = async (container: string): Promise<HostTrace> => {
+	const rootPid = Number(podman(['inspect', '--format', '{{.State.Pid}}', container]).stdout.trim());
+	if (!Number.isInteger(rootPid) || rootPid <= 0) throw new Error(`${container} has no host PID (${rootPid})`);
+	const child = spawn(process.execPath, [hostTracer], { stdio: ['pipe', 'pipe', 'pipe'] });
+	let out = '';
+	let errText = '';
+	child.stdout.on('data', (chunk: Buffer) => {
+		out += chunk.toString('utf8');
+	});
+	child.stderr.on('data', (chunk: Buffer) => {
+		errText += chunk.toString('utf8');
+	});
+	let isClosed = false;
+	child.on('close', () => {
+		isClosed = true;
+	});
+	child.stdin.write(`${JSON.stringify({ rootPid, intervalMs: 20 })}\n`);
+	await waitFor(`the host tracer for ${container}`, async () => (out.includes('WATCHING') ? true : undefined), {
+		timeoutMs: 60_000,
+		failFast: () => (child.exitCode !== null ? `host tracer exited ${child.exitCode}: ${errText.slice(-1000)}` : undefined),
+	});
+	const events = (): TraceEvent[] => out.split('\n').flatMap(line => {
+		if (!line.startsWith('{')) return [];
+		try {
+			return [JSON.parse(line) as TraceEvent];
+		} catch {
+			return []; // a line still being written
+		}
+	});
+	return {
+		rootPid,
+		events,
+		// closed after its "E" event: the init and every process it saw are gone
+		isClosed: () => isClosed,
+		stop: () => child.stdin.end(),
+		fast: () => child.stdin.write('fast\n'),
+	};
 };
 
 interface Lifetime {
@@ -187,11 +239,14 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			observer = startObserver(hs, label);
 			h = startHeadless(hs, { label, env: envFor(user), password: user.password, master, gate: true, extraArgs: m3Args });
 			volume = h.volume;
-			const trace = await startTrace(h.name, gateFile);
+			const trace = await startHostTrace(h.name);
+			// Open the gate only now: the tracer has seen the init and the gate shell, so it sees every CLI child from its start.
+			const opened = execIn(h.name, ['/bin/sh', '-c', `: > ${gateFile}`]);
+			if (opened.code !== 0) throw new Error(`cannot open the gate in ${h.name}: ${opened.stderr}`);
 			await when(trace, observer, h);
 
 			const before = lifetimes(trace.events());
-			const pid1 = before.find(l => l.pid === 1);
+			const pid1 = before.find(l => l.pid === trace.rootPid);
 			const sup = before.filter(l => l.argv.includes(supervisorScript) && l.gone === undefined).pop();
 			const cliAlive = before.filter(l => isCliLife(l) && l.gone === undefined);
 			// Controls: the tracer sees the init, the supervisor and at least one live CLI child at signal time.
@@ -200,16 +255,19 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			expect(cliAlive.length).toBeGreaterThanOrEqual(1);
 
 			const target = h.name;
+			trace.fast();
 			const t0 = Date.now();
 			podman(['kill', '--signal', 'TERM', target]);
 			await waitFor(`${target} to exit after SIGTERM`, async () => (podman(['inspect', '--format', '{{.State.Status}}', target]).stdout.trim() === 'running' ? undefined : true), { timeoutMs: 60_000, intervalMs: 100 });
-			// The tracer's exec session ends with the container; its last lines are then complete.
-			await waitFor('the tracer to end with the container', async () => (trace.isClosed() ? true : undefined), { timeoutMs: 30_000, intervalMs: 100 });
+			// The host tracer ends once the init and every process it saw are gone; its record is then complete.
+			await waitFor('the host tracer to see every process of the container gone', async () => (trace.isClosed() ? true : undefined), { timeoutMs: 30_000, intervalMs: 100 });
 			const { exitCode, finishedAtMs } = finished(h.name);
 			const after = lifetimes(trace.events());
 			const cli = after.filter(isCliLife);
+			const supEnd = after.find(l => l.pid === sup?.pid)?.gone;
+			const initEnd = after.find(l => l.pid === trace.rootPid)?.gone;
 			const report = {
-				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, supervisorPid: sup?.pid,
+				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, observer: 'host', initPid: trace.rootPid, supervisorPid: sup?.pid, supervisorGone: supEnd, initGone: initEnd,
 				cli: cli.map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids, first: l.first, gone: l.gone, zombieFrom: l.zombieFrom })),
 			};
 			writeJson(hs, `${label}-trace`, report, [user.password, master]);
@@ -220,8 +278,11 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			expect(cli.filter(l => l.ppids.some(p => p !== sup?.pid)).map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids }))).toEqual([]);
 			// … none was left a zombie …
 			expect(cli.filter(l => l.zombieFrom !== undefined && (l.gone ?? Number.POSITIVE_INFINITY) - l.zombieFrom > zombieToleranceMs).map(l => ({ pid: l.pid, command: commandOf(l), zombieFrom: l.zombieFrom, gone: l.gone }))).toEqual([]);
-			// … and every one had ended while the container was still up (the supervisor stopped them, the namespace's end did not).
-			expect(cli.filter(l => l.gone === undefined).map(l => ({ pid: l.pid, command: commandOf(l) }))).toEqual([]);
+			// … and every one had ended, at the latest when the supervisor itself ended (so the supervisor stopped and reaped
+			// them; the init and the namespace's end did not). The host tracer outlives the container, so it sees all three.
+			expect(supEnd).toBeDefined();
+			expect(initEnd).toBeDefined();
+			expect(cli.filter(l => l.gone === undefined || l.gone > (supEnd ?? Number.NEGATIVE_INFINITY)).map(l => ({ pid: l.pid, command: commandOf(l), gone: l.gone, supervisorGone: supEnd }))).toEqual([]);
 
 			// The profile opens cleanly on the next start.
 			removeKeepVolume(hs, h);
