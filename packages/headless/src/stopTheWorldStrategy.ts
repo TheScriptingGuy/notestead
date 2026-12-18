@@ -492,8 +492,6 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		try {
 			await waitUntilReady(this.options_.pingApi ?? (() => pingDataApi(dataApiPort)), {
 				timeoutMs: this.options_.apiReadyTimeoutMs ?? 120_000,
-				// A local request: poll often, so the outage ends close to the moment `server start` answers.
-				intervalMs: 10,
 				abortIf: () => {
 					if (this.stopping_) return 'stopping';
 					return server.isRunning() ? undefined : 'server start exited before the Data API answered';
