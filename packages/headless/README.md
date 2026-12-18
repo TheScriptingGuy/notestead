@@ -4,8 +4,9 @@ The supervisor runs the pinned Joplin CLI (`joplin`, exact version from `upstrea
 this repository's `yarn.lock`) under a small Node process (ADR-0003). It configures one CLI profile, performs an
 initial `sync` and `e2ee decrypt`, then serves the CLI's REST Data API on `127.0.0.1:41184` inside the container.
 
-M1-S5 scope: the initial cycle only. The sync loop, request queueing, token rotation per cycle, `/status`, backoff and
-the `degraded` state come in M3.
+Scope so far: the initial cycle (M1-S5), the supervised lifecycle with backoff and `degraded` (M3-S1), and the cycles
+with their triggers, request queueing, a token per cycle, serve-back, `/healthz` during cycles and a minimal `/status`
+(M3-S2). The REST gateway, MCP and the full `/status` come later in M3 and M4.
 
 ## Image
 - `packages/headless/Containerfile`, built with the repository root as the context:
@@ -38,6 +39,12 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `JOPLIN_USERNAME` | The Joplin Server account (`sync.9.username`). |
 | `/run/secrets/joplin_password` | Sync password. |
 | `/run/secrets/e2ee_master_password` | E2EE master password. |
+| `SYNC_INTERVAL` | Seconds between timer cycles (default 300; whole seconds, 30 to 86400). |
+| `WRITE_DEBOUNCE` | Seconds after the last write before a cycle (default 30; 1 to 3600). Cycles that triggers start are at least 30 s apart. |
+| `CYCLE_QUEUE_TIMEOUT` | Seconds a Data API call may wait for a cycle (default 60; 1 to 90) before it is refused with a 503 and `Retry-After`. The same bound limits how long a cycle waits for calls already running. |
+| `HEALTH_STALL_AFTER` | Seconds an outage may last before `/healthz` reads `stalled` (default 900; 300 to 3600). |
+
+A value outside its range, or not a whole number, makes the supervisor exit 64 and name the setting before any CLI command runs.
 
 Secret files: exactly one trailing `\n` (or `\r\n`) is removed; every other byte is the secret. Secrets reach the CLI
 only through `joplin config --import` on a stdin pipe: never argv, never a child's environment, never a log line.
@@ -45,10 +52,17 @@ The profile (`/data/profile`, mode `0700`) stores them in plaintext (upstream li
 the volume on an encrypted disk.
 
 ## Endpoints
-- `GET /healthz` on `0.0.0.0:8090`: `503 {"state":"starting"}` until the initial sync and decryption succeeded and the
-  Data API answers, then `200 {"state":"ready","lastSync":"<ISO-8601 UTC>"}`. `503 {"state":"degraded"}` after five
-  crashes of the CLI within two minutes. Every other path is `404`.
+- `GET /healthz` on `0.0.0.0:8090` is service health (ADR-0003 A6): `503 {"state":"starting"}` until the initial sync and
+  decryption succeeded; then `200 {"state":"ready","lastSync":"<ISO-8601 UTC>"}` while the Data API serves and
+  `200 {"state":"syncing","lastSync","since"}` while it is down inside a cycle, a crash recovery or a serve-back (so a
+  healthcheck never fails because of a cycle); `503 {"state":"stalled",…}` when that lasts longer than `HEALTH_STALL_AFTER`
+  (logged once, the CLI child is not killed); `503 {"state":"degraded"}` after five crashes within two minutes;
+  `503 {"state":"stopping"}`. Tests and clients that need the Data API wait for `state: "ready"`, never for 200 alone.
+- `GET /status` (same port, backend network only): `{"apiUp":bool,"outageSince":ISO?,"lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?}}`.
+  `lastSync` is the last attempt; `error` is our own label (`target:auth:403`, `verdict:no-completed`, `crash:sync:exit-1`, …),
+  never CLI or server text.
 - The CLI's Data API listens on `127.0.0.1:41184` only, so nothing outside the container's network namespace reaches it.
+  In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token.
 
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses
@@ -57,11 +71,18 @@ connections. The supervisor therefore requires all of: the target's public `GET 
 (the profile's locale is fixed to `en_GB`). A failed attempt keeps `/healthz` at 503 and is retried after 1 s, 2 s, 4 s … capped at 60 s.
 
 ## Lifecycle
-States: `starting → syncing → serving ⇄ cycling → stopping`, and `degraded`. A CLI child that ends with a non-zero code
-or an unsent signal, or a `server start` that ends on its own, is a crash and restarts the cycle after the backoff;
-five crashes within two minutes make the state `degraded` (still one attempt per 60 s; a good one serves again). A
-sync target that is down backs off but never degrades. `strategy.requestSync(reason)` runs one stop-the-world cycle
-(its triggers are M3-S2).
+States: `starting → syncing → serving ⇄ cycling → stopping`, and `degraded`. A cycle runs in this order (ADR-0003
+Decision 2): the target check (ping and session probe) while the old server still serves, a drain of the Data API calls in
+flight (at most `CYCLE_QUEUE_TIMEOUT`; calls queue from here), stop `server start`, `config --import` with a fresh
+`api.token` on stdin, `sync`, `e2ee decrypt --force`, `server start`, wait for `/ping`, and the queued calls run on the new
+server. A failed check skips the cycle without an outage. After the first success, a cycle that fails or crashes after the
+server was stopped is served back: decrypt (if `sync` ran) and `server start` with a fresh token before the backoff wait,
+so the Data API is down only inside an attempt. Failed attempts retry after 1 s, 2 s, 4 s … 60 s, or after a 429's
+`Retry-After` if that is longer. A CLI child that ends with a non-zero code or an unsent signal, or a `server start` that
+ends on its own, is a crash; five crashes within two minutes make the state `degraded` (one attempt per 60 s; a good one
+serves again). A sync target that is down backs off but never degrades.
+Cycles start from a timer (`SYNC_INTERVAL`), a debounce after writes made with `withApi(…, { write: true })`, and
+`supervisor.triggers.request('manual')` (`sync_now`); they coalesce and start at least 30 s apart.
 
 ## Exit codes
 `64` invalid configuration (the message names the variable or file, never a value), `70` the installed CLI doesn't
