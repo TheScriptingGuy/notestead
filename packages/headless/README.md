@@ -38,7 +38,7 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `JOPLIN_SERVER_URL` | The Joplin Server URL the CLI syncs with (`sync.9.path`): `http(s)`, no credentials, no query. Through `web`'s internal listener: `http://web:8089/joplin-server`. |
 | `JOPLIN_USERNAME` | The Joplin Server account (`sync.9.username`). |
 | `/run/secrets/joplin_password` | Sync password. |
-| `/run/secrets/e2ee_master_password` | E2EE master password. |
+| `/run/secrets/e2ee_master_password` | E2EE master password. Optional (ADR-0003 A9 §5): leave it out for an account that does not use E2EE (no decrypt runs). An empty file is refused. |
 | `SYNC_INTERVAL` | Seconds between timer cycles (default 300; whole seconds, 30 to 86400). |
 | `WRITE_DEBOUNCE` | Seconds after the last write before a cycle (default 30; 1 to 3600). Cycles that triggers start are at least 30 s apart. |
 | `CYCLE_QUEUE_TIMEOUT` | Seconds a Data API call may wait for a cycle (default 60; 1 to 90) before it is refused with a 503 and `Retry-After`. The same bound limits how long a cycle waits for calls already running. |
@@ -56,13 +56,19 @@ the volume on an encrypted disk.
   decryption succeeded; then `200 {"state":"ready","lastSync":"<ISO-8601 UTC>"}` while the Data API serves and
   `200 {"state":"syncing","lastSync","since"}` while it is down inside a cycle, a crash recovery or a serve-back (so a
   healthcheck never fails because of a cycle); `503 {"state":"stalled",…}` when that lasts longer than `HEALTH_STALL_AFTER`
-  (logged once, the CLI child is not killed); `503 {"state":"degraded"}` after five crashes within two minutes;
+  (logged once, the CLI child is not killed); `503 {"state":"degraded"}` after five crashes within two minutes, and
+  `503 {"state":"degraded","reason":"e2ee-password"}` / `"e2ee-decrypt"` at the first occurrence of an E2EE configuration
+  failure (below);
   `503 {"state":"stopping"}`. Tests and clients that need the Data API wait for `state: "ready"`, never for 200 alone.
-- `GET /status` (same port, backend network only): `{"apiUp":bool,"outageSince":ISO?,"lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?}}`.
+- `GET /status` (same port, backend network only): `{"apiUp":bool,"searchReady":bool,"outageSince":ISO?,"lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?}}`.
   `lastSync` is the last attempt; `error` is our own label (`target:auth:403`, `verdict:no-completed`, `crash:sync:exit-1`, …),
-  never CLI or server text.
+  never CLI or server text. `searchReady` is false whenever `apiUp` is false and from every `server start` until upstream's
+  search index has caught up: 11 s after `/ping` and a probe (`GET /events`, then `GET /search?query=id:<newest new note>`),
+  or 120 s at the latest (one warning line).
 - The CLI's Data API listens on `127.0.0.1:41184` only, so nothing outside the container's network namespace reaches it.
-  In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token.
+  In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token. `{ search: true }` holds the call until `searchReady`
+  and `{ resource: id }` holds it while that attachment's blob is still being downloaded and decrypted (polled every 1 s);
+  both inside the one `CYCLE_QUEUE_TIMEOUT` from the call's arrival, then a 503 with `Retry-After`.
 
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses
@@ -83,6 +89,15 @@ ends on its own, is a crash; five crashes within two minutes make the state `deg
 serves again). A sync target that is down backs off but never degrades.
 Cycles start from a timer (`SYNC_INTERVAL`), a debounce after writes made with `withApi(…, { write: true })`, and
 `supervisor.triggers.request('manual')` (`sync_now`); they coalesce and start at least 30 s apart.
+
+## E2EE
+A wrong or missing master password is not a crash. `joplin sync` prints `/!\ Your password is needed to decrypt some of your
+data.` (locale `en_GB`) when an enabled master key is not unlocked, and `e2ee decrypt --force` then exits 1: the state
+becomes `degraded` with `reason` `e2ee-password` (`/status` label `e2ee:password`), attempts continue once a minute and
+the supervisor never exits. A decrypt that exits 1 without that line is `e2ee-decrypt` (`e2ee:decrypt`; the log says to
+remove the secret if the account does not use E2EE). Other ends (a signal, another code) are crashes as before. Without the
+secret no decrypt runs, and the sync line alone gives `e2ee-password`. Secrets are not re-read: fix the secret and restart
+the container. A serve-back in this state starts no decrypt.
 
 ## Exit codes
 `64` invalid configuration (the message names the variable or file, never a value), `70` the installed CLI doesn't
