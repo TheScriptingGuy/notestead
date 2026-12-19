@@ -7,11 +7,13 @@
 //        1 s, 2 s, 4 s); no exit; neither the password nor the session id in any log line (control: the password was sent).
 //   ai02 NEG the probe passes and `sync` reports "Last error: Error: Invalid email or password": never degraded, no reason,
 //        lastSync.error verdict:last-error, the next attempt after the 1 s backoff (a second session request within 5 s).
+//   ai04 NEG (ADR-0003 A11 §2) a front proxy's HTML 403 (`proxy-403`) is http:403, a plain failure: never degraded, no reason,
+//        attempts back off 1 s, 2 s, 4 s; the page's marker in no log line. Control: `forbidden` (the server's JSON 403) is ai01.
 //   ai03 NEG a 429 with Retry-After 2, and a reset: failures, never degraded or sync-auth; labels target:rate-limited:2 and
 //        target:unreachable:<code>.
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { holdsFor, waitFor } from '../../support/poll.ts';
-import { email, makeEnv, password } from './support.ts';
+import { email, makeEnv, password, proxyMarker } from './support.ts';
 import type { Env } from './support.ts';
 
 jest.setTimeout(90_000);
@@ -81,6 +83,24 @@ describe('M3-AC18 sync-auth from the session probe\'s 403 (integration, default 
 		expect(String(await lastError())).toMatch(/^target:unreachable:[A-Za-z0-9_.-]+$/);
 		expect(s.strategy.status().state).not.toBe('degraded');
 		expect((await env.getJson('/healthz')).body.reason).toBeUndefined();
+		expect(env.syncStarts()).toBe(0);
+	});
+
+	test('ai04 NEG a front proxy\'s HTML 403 is http:403: never degraded, the 1, 2, 4 s backoff, the page in no log line (control: ai01, the JSON 403)', async () => {
+		env.setMode('proxy-403');
+		const s = await env.boot();
+		const states = new Set<string>();
+		await waitFor('four session requests', async () => {
+			states.add(s.strategy.status().state);
+			return env.posts.length >= 4 ? true : undefined;
+		}, { timeoutMs: 15_000, intervalMs: 20 });
+		const gaps = env.posts.slice(1, 4).map((p, i) => p.t - env.posts[i].t);
+		expect(gaps.every(g => g < 6_000)).toBe(true);
+		expect(states.has('degraded')).toBe(false);
+		const hz = await env.getJson('/healthz');
+		expect({ status: hz.status, state: hz.body.state, reason: hz.body.reason }).toEqual({ status: 503, state: 'starting', reason: undefined });
+		expect(await lastError()).toBe('target:http:403');
+		expect(env.lines.filter(l => l.includes(proxyMarker))).toEqual([]);
 		expect(env.syncStarts()).toBe(0);
 	});
 });

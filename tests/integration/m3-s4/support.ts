@@ -35,7 +35,8 @@ export const password = 'nstm3s4PWMARKER Δ$x!';
 export const master = 'nstm3s4MPMARKER';
 export const email = 'm3s4@example.com';
 
-export type Mode = 'ok' | 'forbidden' | 'reset' | 'limited';
+export type Mode = 'ok' | 'forbidden' | 'reset' | 'limited' | 'proxy-403';
+export const proxyMarker = 'nstm3s4PROXYPAGEMARKER';
 
 export interface Post {
 	t: number;
@@ -94,6 +95,7 @@ export const makeEnv = async (prefix: string): Promise<Env> => {
 				posts.push({ t: Date.now(), body });
 				if (mode === 'reset') req.socket.destroy();
 				else if (mode === 'forbidden') res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Invalid email or password' }));
+				else if (mode === 'proxy-403') res.writeHead(403, { 'Content-Type': 'text/html' }).end(`<!doctype html><html><body><h1>403 Forbidden</h1><p>${proxyMarker}</p></body></html>`);
 				else if (mode === 'limited') res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(retryAfter) }).end(JSON.stringify({ error: 'Too many login attempts' }));
 				else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: 'nstm3s4SESSIONIDMARKER012345678', user_id: 'u1' }));
 			} else {
