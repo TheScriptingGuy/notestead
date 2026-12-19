@@ -16,6 +16,13 @@
 // `server start` also answers every other path: 200 {"ok":true,"server":<pid>} when ?token= is the api.token it was
 // started with (from imported.json), else 403, so a test can tell which server, with which token, answered.
 // Each process appends {pid, command, t, code, signal} to <profile>/ends.jsonl when it exits (M3-S2 order checks).
+// M3-S4 additions (docs/test-plans/M3-S4.md, M3-AC8 and M3-AC18), also from control.json:
+//   "echoTokens": true: the CLI prints its Data API token the way upstream's request log does. `sync` prints
+//     `Request: GET /api/items?token=<api.token>` on stdout and on stderr; `server start` prints `Request: <method> <url>` (the
+//     URL with its query, token included) on stdout and on stderr for every request but /ping, and appends
+//     `<ISO time>: Request: <method> <url>` to <profile>/log-clipper.txt, as upstream's ClipperServer does (ADR-0008 fact 3).
+//   "sync": "auth-error": exit 0 with the report's Completed line and upstream's text for a wrong password,
+//     `Last error: Error: Invalid email or password` (ADR-0003 A4), which must never be what classifies `sync-auth`.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -56,8 +63,14 @@ if (name === 'config' && command.includes('--import')) {
 } else if (name === 'sync') {
 	if (control.syncMs) await later(control.syncMs);
 	process.stdout.write('Synchronisation target: Joplin Server (9)\nStarting synchronisation...\n');
+	if (control.echoTokens && existsSync(join(profile, 'imported.json'))) {
+		const token = JSON.parse(readFileSync(join(profile, 'imported.json'), 'utf8'))['api.token'];
+		process.stdout.write(`Request: GET /api/items?token=${token}\n`);
+		process.stderr.write(`Request: GET /api/items?token=${token}\n`);
+	}
 	if (control.sync === 'crash') process.exit(1);
-	if (control.sync !== 'no-completed') process.stdout.write('Completed: 16/12/2026 08:00 (0s)\n');
+	if (control.sync === 'auth-error') process.stdout.write('Completed: 16/12/2026 08:00 (0s) Last error: Error: Invalid email or password\n');
+	else if (control.sync !== 'no-completed') process.stdout.write('Completed: 16/12/2026 08:00 (0s)\n');
 } else if (name === 'e2ee decrypt') {
 	if (control.decrypt === 'crash') {
 		recordEnd(null, 'SIGKILL');
@@ -76,6 +89,11 @@ if (name === 'config' && command.includes('--import')) {
 		if (req.url?.startsWith('/ping')) {
 			res.end('JoplinClipperServer');
 			return;
+		}
+		if (control.echoTokens) {
+			process.stdout.write(`Request: ${req.method} ${req.url}\n`);
+			process.stderr.write(`Request: ${req.method} ${req.url}\n`);
+			appendFileSync(join(profile, 'log-clipper.txt'), `${new Date().toISOString()}: Request: ${req.method} ${req.url}\n`);
 		}
 		const given = new URL(req.url ?? '/', 'http://x').searchParams.get('token');
 		res.writeHead(given === token ? 200 : 403, { 'Content-Type': 'application/json' });

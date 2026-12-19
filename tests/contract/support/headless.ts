@@ -214,6 +214,8 @@ export const makeSecret = (label: string): Secret => {
 export interface User {
 	email: string;
 	password: Secret;
+	// The server's user id (M3-S4: the admin changes the password).
+	id?: string;
 }
 
 const json = (text: string): unknown => {
@@ -242,7 +244,7 @@ export const createUser = async (server: JoplinServer): Promise<User> => {
 	const patched = await direct(server, `/api/users/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-API-AUTH': admin }, body: JSON.stringify({ password: password.value, must_set_password: 0 }) });
 	if (patched.status !== 200 && patched.status !== 204) throw new Error(`PATCH /api/users/${id} returned ${patched.status}: ${patched.text.slice(0, 300)}`);
 	await sessionFor(server, email, password.value); // the password works
-	return { email, password };
+	return { email, password, id };
 };
 
 // The raw item a client uploaded for a note, read straight from the server as that user.
@@ -299,7 +301,8 @@ export interface HeadlessOptions {
 	label: string;
 	env: Record<string, string>;
 	password: Secret;
-	master: Secret;
+	// null: no e2ee_master_password secret (an account without E2EE, ADR-0003 A9 §5).
+	master: Secret | null;
 	// Hold the image's own entrypoint until the process watcher is attached (see the test plan, M1-AC14).
 	gate?: boolean;
 	// Reuse this profile volume (the next start of the same profile, M3-AC2) instead of creating a fresh one.
@@ -316,7 +319,7 @@ export const startHeadless = (hs: HeadlessStack, opts: HeadlessOptions): Headles
 	// joplin_password ends with a newline (as `echo pw > file` writes it), e2ee_master_password doesn't: the contract
 	// strips exactly one trailing newline.
 	writeFileSync(join(secretsDir, 'joplin_password'), `${opts.password.value}\n`, { mode: 0o444 });
-	writeFileSync(join(secretsDir, 'e2ee_master_password'), opts.master.value, { mode: 0o444 });
+	if (opts.master) writeFileSync(join(secretsDir, 'e2ee_master_password'), opts.master.value, { mode: 0o444 });
 	const name = containerName(hs.stack, `headless-${opts.label}`);
 	const volume = opts.volume ?? `nst-${hs.stack.suite}-data-${opts.label}-${runId()}`;
 	if (!opts.volume) podman(['volume', 'create', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, volume]);
@@ -328,7 +331,7 @@ export const startHeadless = (hs: HeadlessStack, opts: HeadlessOptions): Headles
 		'--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, ...headlessHardening,
 		'-v', `${volume}:/data`,
 		'-v', `${join(secretsDir, 'joplin_password')}:/run/secrets/joplin_password:ro,Z`,
-		'-v', `${join(secretsDir, 'e2ee_master_password')}:/run/secrets/e2ee_master_password:ro,Z`,
+		...(opts.master ? ['-v', `${join(secretsDir, 'e2ee_master_password')}:/run/secrets/e2ee_master_password:ro,Z`] : []),
 		'-v', `${inContainerDir}:${inContainerMount}:ro,Z`, ...(opts.extraArgs ?? [])];
 	for (const [key, value] of Object.entries(env)) args.push('-e', `${key}=${value}`);
 	if (opts.gate) {
@@ -341,7 +344,7 @@ export const startHeadless = (hs: HeadlessStack, opts: HeadlessOptions): Headles
 	}
 	hs.stack.containers.push(name);
 	podman(args);
-	return { name, ip, volume, secretsDir, secrets: [opts.password, opts.master], ownsVolume: !opts.volume };
+	return { name, ip, volume, secretsDir, secrets: opts.master ? [opts.password, opts.master] : [opts.password], ownsVolume: !opts.volume };
 };
 
 // Writes the container's log (secrets scrubbed, token= redacted), removes it, its volume and the secrets dir.
@@ -443,6 +446,8 @@ export interface WatchReport {
 	processes: WatchedProcess[];
 	hits: { label: string; pid: number; where: 'cmdline' | 'environ' }[];
 	unreadable: { pid: number; file: string; argv: string[] }[];
+	// With `tokenFile` (M3-S4): every api.token value seen, in order. Never written to an artifact.
+	tokens?: string[];
 }
 
 export interface Watcher {
@@ -454,7 +459,7 @@ export interface Watcher {
 }
 
 // Attaches proc-watch.mjs to a (gated) headless container. Needle values travel on stdin only.
-export const startWatcher = async (h: Headless, needles: { label: string; value: string }[]): Promise<Watcher> => {
+export const startWatcher = async (h: Headless, needles: { label: string; value: string }[], extra: { tokenFile?: string } = {}): Promise<Watcher> => {
 	const child = spawn('podman', ['exec', '-i', h.name, 'node', `${inContainerMount}/proc-watch.mjs`], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let out = '';
 	let errorOutput = '';
@@ -465,7 +470,7 @@ export const startWatcher = async (h: Headless, needles: { label: string; value:
 		errorOutput += chunk.toString('utf8');
 	});
 	const closed = new Promise<number | null>(resolve => child.on('close', resolve));
-	child.stdin.write(`${JSON.stringify({ needles, readyFile: gateFile, intervalMs: 10 })}\n`);
+	child.stdin.write(`${JSON.stringify({ needles, readyFile: gateFile, intervalMs: 10, ...extra })}\n`);
 	await waitFor(`the process watcher in ${h.name}`, async () => (out.includes('WATCHING') ? true : undefined), {
 		timeoutMs: 60_000,
 		failFast: () => (child.exitCode !== null ? `watcher exited ${child.exitCode}: ${errorOutput.slice(-1000)}` : exitedWith(h.name)),
