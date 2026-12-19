@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768.
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -25,7 +25,7 @@
                           ┌──────────────────┐   │
                           │ headless          │───┘  sync.9.path = http://web:8089/joplin-server
                           │  supervisor :8090 │◄──── /mcp, /healthz, (opt-in) /api gateway, via web
-                          │  joplin CLI 127.0.0.1:41184 (never exposed)
+                          │  joplin CLI 127.0.0.1:8091 (never exposed)
                           └──────────────────┘
 ```
 - **`web`** is the only container with a published port (default `127.0.0.1:8080`) and the only one on a network with egress. It serves:
@@ -34,7 +34,9 @@
   - opt-in `/mcp` and `/api` routes to the supervisor
   - an **internal listener `:8089` on the backend network** that only proxies `/joplin-server/api/*` for the headless service
 - **`headless`** is attached **only** to the `backend` network (`internal: true`). It has no route to the internet or the LAN, so its only egress is the `web` container's internal proxy to the configured Joplin Server. This enforces "outbound traffic limited to the Joplin Server" with plain podman/docker networking, with no host firewall changes.
-- **No shared pod.** In a pod, `127.0.0.1:41184` would be reachable from `web`.
+- **No shared pod.** In a pod, `127.0.0.1:8091` (the CLI's Data API) would be reachable from `web`.
+- **Every port a container listens on lies below 32768.** That is outside Linux's default ephemeral range (32768–60999), so the kernel never hands one to a local client as its source port. The ports are `web` :8080 and :8089, the supervisor :8090 and the Data API :8091.
+  - *Amended 2026-12-19 (ADR-0003 A12, M3-F4):* the Data API moved from upstream's default 41184, which a loopback client could hold between cycles.
 - **Hardening** (both containers):
   - non-root
   - read-only root filesystem, `tmpfs` for `/tmp`
