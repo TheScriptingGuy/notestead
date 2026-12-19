@@ -300,7 +300,18 @@ describe('M3-S2 cycles with the real CLI and a throwaway server (in-process supe
 			}
 			return done ? true : undefined;
 		}, { timeoutMs: 40 * 60_000, intervalMs: 250 + 80 * k }));
-		for (let i = 0; i < 10; i++) await r.sup.strategy.requestSync('manual');
+		// Ten back-to-back cycles. After each one resolves, wait until the sampler has seen /ping up before requesting the
+		// next: the up window between two chained cycles is only the next one's target check (~100 ms on x64), about the
+		// sampler interval, so without this two outages can merge into one (x64 CI run 50437287910: 9 outages, the first
+		// 9 313 ms = two cycles). The wait is a condition, not a sleep, and it changes nothing the assertions measure.
+		const sm = r.events.length;
+		for (let i = 0; i < 10; i++) {
+			await r.sup.strategy.requestSync('manual');
+			const resolvedAt = Date.now();
+			await waitFor(`the sampler sees /ping up after cycle ${i + 1}`, async () => (samples.some(x => x.up && x.t > resolvedAt) ? true : undefined), { timeoutMs: 10_000, intervalMs: 20 });
+		}
+		// Cross-check from the CLI's own events: exactly ten new servers were started by these cycles.
+		const serversStarted = r.events.slice(sm).filter(e => e.kind === 'start' && e.name === 'server start').length;
 		done = true;
 		await Promise.all([pinger, ...readers]);
 
@@ -325,7 +336,7 @@ describe('M3-S2 cycles with the real CLI and a throwaway server (in-process supe
 		// returned after its last down sample, i.e. that waited for the cycle and were then answered.
 		const queuedPerOutage = outages.map(o => calls.filter(c => c.issuedAt >= o.firstDown && c.issuedAt <= o.lastDown && c.returnedAt > o.lastDown && c.status === 200 && c.title === seeded.notes[0].title).length);
 		if (stack) writeFileSync(join(stack.logsDir, 'c03-outages.json'), JSON.stringify({ outages, durations, p95, queuedPerOutage, calls: calls.length, failures: calls.filter(c => c.status !== 200 || c.title !== seeded.notes[0].title) }, null, 1));
-		expect(outages).toHaveLength(10);
+		expect({ outages: outages.length, serversStarted }).toEqual({ outages: 10, serversStarted: 10 });
 		expect(p95).toBeLessThanOrEqual(outageP95BoundMs);
 		expect(queuedPerOutage.filter(n => n < 1)).toEqual([]);
 		expect(calls.filter(c => c.status !== 200 || c.title !== seeded.notes[0].title)).toEqual([]);
