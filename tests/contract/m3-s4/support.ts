@@ -15,6 +15,7 @@ import type { JoplinServer } from '../support/services.ts';
 import { execIn, runLogged, sessionFor } from '../support/headless.ts';
 import type { Headless, Secret, User } from '../support/headless.ts';
 import { podman, redact, repoRoot, runId, runLabel, testLabel } from '../support/podman.ts';
+import { dataApiPortExecArgs } from '../../support/dataApiPort.ts';
 
 export const m3s4InContainer = join(repoRoot, 'tests', 'fixtures', 'm3-s4', 'in-container');
 export const m3s4Mount = '/opt/notestead-m3s4';
@@ -37,7 +38,7 @@ export const unredactedToken = /token=(?!\[redacted\])[^\s&"'<>]+/i;
 
 // Runs `node <fixture>` inside the container with `input` on stdin; returns the parsed `RESULT` line.
 export const inContainer = <T>(h: Headless, fixture: string, input: unknown, timeoutMs = 5 * 60_000): T => {
-	const r = spawnSync('podman', ['exec', '-i', h.name, 'node', `${m3s4Mount}/${fixture}`], { input: JSON.stringify(input), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+	const r = spawnSync('podman', ['exec', '-i', ...dataApiPortExecArgs(), h.name, 'node', `${m3s4Mount}/${fixture}`], { input: JSON.stringify(input), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
 	const line = (r.stdout ?? '').split('\n').filter(l => l.startsWith('RESULT ')).pop();
 	if (!line) throw new Error(`${fixture} in ${h.name} printed no result (exit ${r.status}, signal ${r.signal}): ${redact(`${r.stdout ?? ''}\n${r.stderr ?? ''}`).slice(-1500)}`);
 	return JSON.parse(line.slice('RESULT '.length)) as T;

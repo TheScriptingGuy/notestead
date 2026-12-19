@@ -1,11 +1,16 @@
 // Data API token check for the M3-S4 contract suite (docs/test-plans/M3-S4.md, M3-AC8). It runs INSIDE the headless container
-// under test, the only network namespace where the CLI's Data API (127.0.0.1:41184) exists:
-// `podman exec -i <c> node /opt/notestead-m3s4/token-check.mjs`, with {"tokens":[…]} on stdin (never argv or env).
+// under test, the only network namespace where the CLI's Data API (127.0.0.1:<port>) exists:
+// `podman exec -i -e NST_DATA_API_PORT=<port> <c> node /opt/notestead-m3s4/token-check.mjs`, with {"tokens":[…]} on stdin (never argv or env).
 // In this order: reads <profile>/log-clipper.txt (which of the tokens it contains), `GET /ping`, then for each token
 // `GET /notes?fields=id&limit=1&token=<token>` (its HTTP status), then reads log-clipper.txt again. Prints one line
 // `RESULT {"ping", "statuses", "clipperBefore", "clipperAfter", "clipperLines"}`: per token a status or a boolean, never a value.
 import { readFileSync } from 'node:fs';
 
+const port = Number(process.env.NST_DATA_API_PORT);
+if (!Number.isInteger(port) || port <= 0) {
+	process.stdout.write(`RESULT ${JSON.stringify({ error: 'NST_DATA_API_PORT is not set (podman exec -e NST_DATA_API_PORT=<port>; tests/support/dataApiPort.ts)' })}\n`);
+	process.exit(0);
+}
 const clipper = '/data/profile/log-clipper.txt';
 const input = await new Promise(resolve => {
 	const chunks = [];
@@ -30,10 +35,10 @@ const get = async url => {
 	}
 };
 const before = readClipper();
-const ping = await get('http://127.0.0.1:41184/ping');
+const ping = await get(`http://127.0.0.1:${port}/ping`);
 const statuses = [];
 for (const t of tokens) {
-	const r = await get(`http://127.0.0.1:41184/notes?fields=id&limit=1&token=${encodeURIComponent(t)}`);
+	const r = await get(`http://127.0.0.1:${port}/notes?fields=id&limit=1&token=${encodeURIComponent(t)}`);
 	statuses.push(r.status ?? r.error);
 }
 const after = readClipper();

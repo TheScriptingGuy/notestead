@@ -1,6 +1,7 @@
 // The headless supervisor (ADR-0003): configuration → health endpoint → SyncStrategy. It owns one CLI profile and
 // runs the CLI only as its direct children. Every log line passes the Redactor (ADR-0008).
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { CliRunner } from './cliRunner.ts';
 import { ConfigError, loadConfig } from './config.ts';
@@ -8,6 +9,7 @@ import type { SupervisorConfig } from './config.ts';
 import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
+import { ephemeralPortWarning } from './portCheck.ts';
 import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { CliLike } from './stopTheWorldStrategy.ts';
@@ -18,8 +20,10 @@ export const defaults = {
 	profileDir: '/data/profile',
 	healthHost: '0.0.0.0',
 	healthPort: 8090,
-	// api.port: the CLI binds it on 127.0.0.1 only (ADR-0006: unreachable from outside the container).
-	dataApiPort: 41184,
+	// api.port: the CLI binds it on 127.0.0.1 only (ADR-0006: unreachable from outside the container). 8091 lies outside
+	// the default ephemeral range (32768-60999), so no client socket can be given it as source port (ADR-0003 A12).
+	dataApiPort: 8091,
+	sysctlDir: '/proc/sys/net/ipv4',
 };
 
 // sysexits(3), as the web entrypoint uses: 64 = bad configuration, 73 = cannot create the profile.
@@ -39,6 +43,8 @@ export interface SupervisorOptions {
 	healthHost?: string;
 	healthPort?: number;
 	dataApiPort?: number;
+	// Where the ephemeral-port sysctls are read from (default /proc/sys/net/ipv4); a seam for tests.
+	sysctlDir?: string;
 	// This process's pid (default process.pid); 1 means no init runs in the container.
 	pid?: number;
 	// Seams for tests: a stand-in for the CLI runner, and the Data API readiness probe.
@@ -112,6 +118,15 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		}
 		return shuttingDown;
 	};
+	const readSysctl = (name: string): string | undefined => {
+		try {
+			return readFileSync(join(options.sysctlDir ?? defaults.sysctlDir, name), 'utf8');
+		} catch {
+			return undefined;
+		}
+	};
+	const portWarning = ephemeralPortWarning(options.dataApiPort ?? defaults.dataApiPort, readSysctl('ip_local_port_range'), readSysctl('ip_local_reserved_ports'));
+	if (portWarning) log(portWarning);
 	const strategy = new StopTheWorldStrategy({
 		cli,
 		config,

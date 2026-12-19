@@ -13,15 +13,19 @@
 //     fails; the Data API answers again within 30 s of the `sync` child's exit and serves the seeded note; lastSync is
 //     unchanged and /status.lastSync.result is "failed"; with the proxy left resetting, no further outage for 90 s (the
 //     next attempts fail their check before the stop). Control: in pass mode a cycle succeeds and lastSync moves.
+// M3-F4 (docs/test-plans/M3-F4.md): both tests watch the Data API port's sockets and every `server start` (pid, ppid, first
+// and last seen) and write `<test>-port-evidence.json` (also when the test fails); both assert that no `server start` hit
+// EADDRINUSE and that each `server start` was reaped before the next one started.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
-	cliCommand, createBack, createUser, dataApi, deviceImage, execIn, headlessImage, hosts, isCli, makeSecret, removeBack, scrub,
+	cliCommand, createBack, createUser, dataApi, dataApiPort, deviceImage, execIn, headlessImage, hosts, isCli, makeSecret, removeBack, scrub,
 	seedDevice, startHeadless, startStack, startWatcher, stopContainer, stopHeadless,
 } from '../support/headless.ts';
-import type { Back, Headless, HeadlessStack, Secret, User, WatchedProcess, Watcher } from '../support/headless.ts';
+import type { Back, Headless, HeadlessStack, Secret, User, WatchedProcess, Watcher, WatchReport } from '../support/headless.ts';
+import { eaddrinuseTimes, portEvidence } from '../support/portEvidence.ts';
 import { holdsFor } from '../../support/poll.ts';
 import { containerLogs, containerName, createStack, freeSubnetPrefix, nodeImage, podman, repoRoot, runId, runLabel, teardownStack, testLabel, waitFor } from '../support/podman.ts';
 import type { Stack } from '../support/podman.ts';
@@ -104,6 +108,14 @@ describe('M3-S2 cycles in the headless container', () => {
 		writeFileSync(join(hs.stack.logsDir, `${label}.json`), scrub(JSON.stringify(value, null, 1), secrets));
 	};
 
+	// M3-F4: stops the watcher (if it still runs) and writes the port evidence; returns the report and the log it used.
+	const finishWatch = async (label: string, watcher: Watcher, h: Headless, secrets: Secret[]): Promise<{ report: WatchReport; log: string }> => {
+		const report = await watcher.stop();
+		const log = containerLogs(h.name);
+		writeJson(`${label}-port-evidence`, portEvidence(dataApiPort, report, log), secrets);
+		return { report, log };
+	};
+
 	test('ac19-healthz-cycles: ≥ 3 timer cycles at the 30 s spacing; /healthz always 200 ready|syncing within 1 s, syncing in every cycle; the stack healthcheck never fails; /status.apiUp false exactly while syncing', async () => {
 		const user = await createUser(hs.server);
 		const master = makeSecret('e2ee_master_password');
@@ -115,7 +127,7 @@ describe('M3-S2 cycles in the headless container', () => {
 		try {
 			poller = startPoller(hs, hs.back, 'ac19');
 			h = startHeadless(hs, { label: 'ac19', env: envFor(user), password: user.password, master, gate: true, extraArgs: flags });
-			watcher = await startWatcher(h, []);
+			watcher = await startWatcher(h, [], { ports: [dataApiPort] });
 			const ready = await firstReady(poller, h);
 			const name = h.name;
 			const w = watcher;
@@ -142,12 +154,20 @@ describe('M3-S2 cycles in the headless container', () => {
 				podmanStatus.push({ t: Date.now(), status: podman(['inspect', '--format', '{{.State.Health.Status}}', name], { allowFail: true }).stdout.trim() });
 				return cyclesDone() ? true : undefined;
 			}, { timeoutMs: 12 * 60_000, intervalMs: 2_000 });
-			const report = await watcher.stop();
+			const { report, log } = await finishWatch('ac19', watcher, h, [user.password, master]);
 			watcher = undefined;
 			const all = answers(poller);
 			const after = all.filter(a => a.t >= ready.t);
 			const syncs = syncChildren(report.processes, ready.t);
 			writeJson('ac19-observations', { ready: ready.t, syncs: syncs.map(s => ({ first: s.firstSeen, last: s.lastSeen })), checks, podmanStatus, answers: after.map(a => ({ t: a.t, path: a.path, ms: a.ms, status: a.status, error: a.error, body: a.json })) }, [user.password, master]);
+			// M3-F4: no `server start` failed with EADDRINUSE, and each was reaped before the next one started.
+			const evidence = portEvidence(dataApiPort, report, log);
+			expect(eaddrinuseTimes(log).map(t => new Date(t).toISOString())).toEqual([]);
+			expect(evidence.overlaps).toEqual([]);
+			expect(evidence.strayListeners).toEqual([]);
+			expect(evidence.serverStarts.length).toBeGreaterThanOrEqual(4);
+			// Control: the watcher saw the Data API's listener (the socket watch works).
+			expect(evidence.sockets.filter(s => s.kind === 'listener').length).toBeGreaterThanOrEqual(1);
 
 			// Every /healthz answer after the first ready: 200, ready or syncing, within 1 s.
 			const healthz = after.filter(a => a.path === '/healthz');
@@ -196,7 +216,7 @@ describe('M3-S2 cycles in the headless container', () => {
 			const note = dataApi(h, `/notes/${seeded.notes[0].id}?fields=id,title,body`);
 			expect({ status: note.status, body: note.body }).toEqual({ status: 200, body: expect.objectContaining({ title: seeded.notes[0].title, body: seeded.notes[0].body }) as unknown });
 		} finally {
-			if (watcher) await watcher.stop().catch(() => undefined);
+			if (watcher && h) await finishWatch('ac19', watcher, h, [user.password, master]).catch(() => undefined);
 			stopHeadless(hs, h);
 			stopContainer(hs, poller);
 		}
@@ -226,7 +246,7 @@ describe('M3-S2 cycles in the headless container', () => {
 
 			poller = startPoller(hs2, back2, 'ac20');
 			h = startHeadless(hs2, { label: 'ac20', env: envFor(user), password: user.password, master, gate: true });
-			watcher = await startWatcher(h, []);
+			watcher = await startWatcher(h, [], { ports: [dataApiPort] });
 			const ready = await firstReady(poller, h);
 			const l0 = String(ready.json?.lastSync);
 			// Control: in pass mode the next timer cycle succeeds and lastSync moves.
@@ -256,14 +276,19 @@ describe('M3-S2 cycles in the headless container', () => {
 				if (bad) return `an outage after the serve-back: ${JSON.stringify({ t: bad.t, path: bad.path, status: bad.status, body: bad.json })}`;
 				return syncChildren(w.gone(), sync.lastSeen + 1).length > 0 ? 'another sync ran' : undefined;
 			}, { windowMs: 90_000, intervalMs: 1_000 });
-			const report = await watcher.stop();
+			const { report, log } = await finishWatch('ac20', watcher, h, [user.password, master]);
 			watcher = undefined;
+			// M3-F4: no `server start` failed with EADDRINUSE (the serve-back starts one too), each reaped before the next.
+			expect(eaddrinuseTimes(log).map(t => new Date(t).toISOString())).toEqual([]);
+			const evidence = portEvidence(dataApiPort, report, log);
+			expect(evidence.overlaps).toEqual([]);
+			expect(evidence.strayListeners).toEqual([]);
 			expect(syncChildren(report.processes, sync.lastSeen + 1)).toEqual([]);
 			// The following attempts did try (and were reset): controls that the hold window saw checks.
 			expect(proxyLog().filter(e => e.action === 'reset' && e.t >= holdFrom).length).toBeGreaterThan(0);
 			writeJson('ac20-observations', { l0, l1, armed: armed.t, sync: { first: sync.firstSeen, last: sync.lastSeen }, backAt: backAt.t, proxy: proxyLog().filter(e => e.t >= armedFrom).slice(0, 300) }, [user.password, master]);
 		} finally {
-			if (watcher) await watcher.stop().catch(() => undefined);
+			if (watcher && h) await finishWatch('ac20', watcher, h, [user.password, master]).catch(() => undefined);
 			stopHeadless(hs2, h);
 			stopContainer(hs2, poller);
 			stopContainer(hs, proxy);

@@ -11,6 +11,13 @@
 // and adds every new value as a needle labelled `api.token#<n>` (the supervisor rotates it on every CLI start, so the values
 // can't be known up front). The report then carries `tokens` (the values, in order) for the test's own log scan; the test
 // removes them before it writes the report as an artifact.
+// Optional (M3-F4): "ports": [8091]. Each sample then also reads /proc/net/tcp and /proc/net/tcp6 (this container's network
+// namespace) and records every socket whose LOCAL port is one of them: the listener, its accepted connections, and any client
+// socket the kernel bound to that port (the F4 holder). Each record: local, remote (hex address:port as the kernel prints it,
+// plus decoded `localPort`/`remotePort`), the TCP states seen (hex: 0A LISTEN, 01 ESTABLISHED, 06 TIME_WAIT, …), the inode
+// and the pids whose /proc/<pid>/fd holds that inode (TIME_WAIT sockets have inode 0 and no owner), firstSeen and lastSeen.
+// The report then carries `sockets`. No payload, no URL: nothing secret can be in it.
+// Every process record carries `ppid` (M3-F4: which process started each `server start`).
 // It writes readyFile after its first complete sample (the test's start gate waits for it) and prints `WATCHING`;
 // while running it prints `GONE <json>` (pid, argv, firstSeen, lastSeen) for every process that ends.
 import { readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
@@ -23,6 +30,7 @@ lines.on('close', () => {
 	stopped = true;
 });
 const config = JSON.parse(await firstLine);
+const ports = new Set((config.ports ?? []).map(Number));
 const needles = config.needles.map(n => ({ label: n.label, value: n.value, bytes: Buffer.from(n.value, 'utf8') }));
 const tokens = [];
 const trackToken = () => {
@@ -59,6 +67,66 @@ const readProc = (pid, file) => {
 	}
 };
 
+// M3-F4: sockets on the watched local ports, keyed by local|remote|inode (a TIME_WAIT socket is a new key: inode 0).
+const sockets = new Map();
+const hexPort = text => Number.parseInt(text.split(':')[1], 16);
+const readNetTcp = file => {
+	try {
+		return readFileSync(file, 'utf8').split('\n').slice(1).filter(Boolean).map(line => line.trim().split(/\s+/));
+	} catch {
+		return [];
+	}
+};
+// inode → pids, by reading every process's fd links (only when a socket with an unknown owner shows up).
+const ownersOf = inode => {
+	const owners = [];
+	const target = `socket:[${inode}]`;
+	for (const entry of readdirSync('/proc')) {
+		if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+		let fds;
+		try {
+			fds = readdirSync(`/proc/${entry}/fd`);
+		} catch {
+			continue;
+		}
+		for (const fd of fds) {
+			try {
+				if (readlinkSync(`/proc/${entry}/fd/${fd}`) === target) {
+					owners.push(Number(entry));
+					break;
+				}
+			} catch {
+				// closed meanwhile
+			}
+		}
+	}
+	return owners;
+};
+const sampleSockets = now => {
+	if (ports.size === 0) return;
+	for (const [family, file] of [['tcp', '/proc/net/tcp'], ['tcp6', '/proc/net/tcp6']]) {
+		for (const fields of readNetTcp(file)) {
+			const [, local, remote, st] = fields;
+			const inode = fields[9];
+			const localPort = hexPort(local);
+			if (!ports.has(localPort)) continue;
+			const key = `${family}|${local}|${remote}|${inode}`;
+			let record = sockets.get(key);
+			if (!record) {
+				record = { family, local, remote, localPort, remotePort: hexPort(remote), inode: Number(inode), states: [], pids: [], firstSeen: now, lastSeen: now, ownerScans: 0 };
+				sockets.set(key, record);
+			}
+			// An owner we can't see (another uid) is looked for three times, not on every 10 ms sample.
+			if (record.inode !== 0 && record.pids.length === 0 && record.ownerScans < 3) {
+				record.ownerScans++;
+				record.pids = ownersOf(inode);
+			}
+			if (!record.states.includes(st)) record.states.push(st);
+			record.lastSeen = now;
+		}
+	}
+};
+
 const sample = () => {
 	trackToken();
 	const now = Date.now();
@@ -71,6 +139,7 @@ const sample = () => {
 		const statText = stat.toString('utf8');
 		const fields = statText.slice(statText.lastIndexOf(')') + 2).split(' ');
 		const state = fields[0];
+		const ppid = Number(fields[1]);
 		const starttime = fields[19];
 		const key = `${pid}:${starttime}`;
 		const cmdline = readProc(pid, 'cmdline');
@@ -87,7 +156,7 @@ const sample = () => {
 		}
 		let record = processes.get(key);
 		if (!record) {
-			record = { pid, starttime, argv: [], firstSeen: now, lastSeen: now, states: [], read: { cmdline: false, environ: false }, denied: { cmdline: false, environ: false } };
+			record = { pid, ppid, starttime, argv: [], firstSeen: now, lastSeen: now, states: [], read: { cmdline: false, environ: false }, denied: { cmdline: false, environ: false } };
 			processes.set(key, record);
 		}
 		if (cmdline && cmdline !== 'denied') {
@@ -113,8 +182,9 @@ const sample = () => {
 	for (const record of processes.values()) {
 		if (record.lastSeen === now || record.gone !== undefined) continue;
 		record.gone = now;
-		process.stdout.write(`GONE ${JSON.stringify({ pid: record.pid, argv: record.argv, firstSeen: record.firstSeen, lastSeen: record.lastSeen })}\n`);
+		process.stdout.write(`GONE ${JSON.stringify({ pid: record.pid, ppid: record.ppid, argv: record.argv, firstSeen: record.firstSeen, lastSeen: record.lastSeen })}\n`);
 	}
+	sampleSockets(now);
 	samples++;
 };
 
@@ -129,5 +199,5 @@ while (!stopped) {
 sample();
 const all = [...processes.values()];
 const unreadable = all.flatMap(p => ['cmdline', 'environ'].filter(f => p.denied[f] && !p.read[f]).map(file => ({ pid: p.pid, file, argv: p.argv })));
-const report = { samples, durationMs: Date.now() - started, processes: all, hits, unreadable, ...(config.tokenFile ? { tokens } : {}) };
+const report = { samples, durationMs: Date.now() - started, processes: all, hits, unreadable, ...(config.tokenFile ? { tokens } : {}), ...(ports.size > 0 ? { sockets: [...sockets.values()] } : {}) };
 process.stdout.write(`REPORT ${JSON.stringify(report)}\n`);
