@@ -111,10 +111,14 @@ describe('M3-S3 M3-AC6 search freshness with the real CLI and a throwaway server
 
 	test('ac6-01 (M3-AC6) after cycle N, /status.searchReady turns true ≤ 15 s after /ping and one search then finds the other device\'s note and the REST note written before cycle N', async () => {
 		const { user, master, seed, r } = await setUp('ac6-01');
-		const sampler = startSampler(r);
+		// Two samplers: the device join below runs `podman run` synchronously and blocks this process's event loop for
+		// ~20 s, so a /ping in flight across it times out and records a false "down" (dispute D3). The first sampler covers
+		// the initial cycle and stops before the join; the second starts after it, before cycle N.
+		const initial = startSampler(r);
+		let sampler: ReturnType<typeof startSampler> | undefined;
 		try {
 			// The initial cycle: the seam exists, it turns true within the bound, and one search finds the seeded note.
-			const firstUp = sampler.samples.find(s => s.up)?.t ?? Date.now();
+			const firstUp = initial.samples.find(s => s.up)?.t ?? Date.now();
 			const initialReady = await untilSearchReady(r, 'searchReady after the initial cycle');
 			expect(initialReady - firstUp).toBeLessThanOrEqual(readyBoundMs + 500);
 			expect(await r.withApi(api => searchIds(api, seed.note.word))).toEqual([seed.note.id]);
@@ -122,7 +126,11 @@ describe('M3-S3 M3-AC6 search freshness with the real CLI and a throwaway server
 			// Before cycle N: a REST note and a note from the other device.
 			const restWord = uniqueWord('m3s3rest');
 			const restId = await createRestNote(r, await folderIdByTitle(r, seed.folder), `M3-S3 REST note ${tag()}`, `Written through REST ${restWord}`);
+			await initial.stop();
 			const device = addFromDevice(user, master, 'ac6-01');
+			sampler = startSampler(r);
+			// Control for the measurement: the new sampler sees the old server up before the cycle starts.
+			await waitFor('the second sampler\'s first /ping answer', async () => (sampler?.samples.some(s => s.up) ? true : undefined), { timeoutMs: 10_000, intervalMs: 50 });
 
 			const cycleStart = Date.now();
 			await r.sup.strategy.requestSync('manual');
@@ -142,7 +150,8 @@ describe('M3-S3 M3-AC6 search freshness with the real CLI and a throwaway server
 			const downButReady = sampler.samples.filter(s => s.t >= cycleStart && (s.apiUp === false || !s.up) && s.searchReady === true);
 			expect(downButReady).toEqual([]);
 		} finally {
-			await sampler.stop().catch(() => undefined);
+			await initial.stop().catch(() => undefined);
+			await sampler?.stop().catch(() => undefined);
 		}
 	}, 30 * 60_000);
 

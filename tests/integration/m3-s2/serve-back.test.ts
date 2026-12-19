@@ -19,6 +19,8 @@
 //        server; control: sb06 runs none
 //   sb08 the server ends on its own while serving, the check failing: the Data API answers again after the first
 //        backoff step, with no sync
+//   sb09 (A9 §4) a decrypt exit 1 without the password line: degraded e2ee-decrypt, served back without a decrypt.
+//        The fixture's decrypt "crash" is a SIGKILL since M3-S3 (dispute D2): exit 1 is no longer a crash.
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
@@ -362,5 +364,30 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 		// test's /ping poller can see it up to one probe interval earlier); then the state is serving within 1 s.
 		expect((await withTimeout('a request on the new server', notes(s), 10_000))).toEqual({ status: 200, server: back.server.pid });
 		await waitFor('the state serving', async () => (s.strategy.status().state === 'serving' ? true : undefined), { timeoutMs: 1_000, intervalMs: 10 });
+	});
+
+	test('sb09 (ADR-0003 A9 §4, M3-S3 dispute D2) an `e2ee decrypt` exit 1 without the password line is a configuration failure, not a crash: served back WITHOUT a decrypt, degraded e2ee-decrypt, no exit (control: sb03 crashes by a signal and decrypts in the serve-back)', async () => {
+		const s = await boot();
+		control({ decrypt: 'exit-1' });
+		passes = 1;
+		void s.strategy.requestSync('manual');
+		const failedEnd = await waitFor('the cycle\'s decrypt to exit 1', async () => ends('e2ee decrypt').find(r => r.code === 1), { timeoutMs: 15_000, intervalMs: 10 });
+		const serveBack = await waitFor('a serve-back server answering /ping', async () => {
+			const later = starts('server start').filter(r => r.t >= failedEnd.t);
+			return later.length > 0 && await pingOk() ? later[0] : undefined;
+		}, { timeoutMs: 20_000, intervalMs: 10 }).catch(error => {
+			throw new Error(`${(error as Error).message}; state ${s.strategy.status().state}; starts ${JSON.stringify(records('pids.jsonl').filter(r => r.t >= failedEnd.t))}; log tail:\n${tail()}`);
+		});
+		expect(starts('e2ee decrypt').filter(r => r.pid !== failedEnd.pid && r.t >= failedEnd.t && r.t <= serveBack.t)).toEqual([]);
+		const health = await waitFor('/healthz degraded', async () => {
+			const h = await getJson(healthPort(), '/healthz');
+			return h.body.state === 'degraded' ? h : undefined;
+		}, { timeoutMs: 5_000, intervalMs: 20 });
+		const status = await getJson(healthPort(), '/status');
+		const last = status.body.lastSync as { result?: string; error?: string } | undefined;
+		expect({ healthz: health.status, reason: health.body.reason, apiUp: status.body.apiUp, result: last?.result, error: last?.error })
+			.toEqual({ healthz: 503, reason: 'e2ee-decrypt', apiUp: true, result: 'failed', error: 'e2ee:decrypt' });
+		expect((await withTimeout('a request on the served-back server', notes(s), 10_000))).toEqual({ status: 200, server: serveBack.pid });
+		expect(exits).toEqual([]);
 	});
 });

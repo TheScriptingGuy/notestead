@@ -38,10 +38,16 @@ export const untilApiUp = async (ctx: Ctx, withinMs = 100_000): Promise<number> 
 	throw new Error(`the Data API did not come up within ${withinMs} ms (fake clock); state ${ctx.state()}; log tail:\n${ctx.lines.slice(-10).join('\n')}`);
 };
 
-// After serving: request a cycle, wait until the Data API is down, then until it is back; returns the instant it is back.
+// After serving: request a cycle, wait until it has started a new `server start` (proof that the old server was replaced:
+// with the default healthy script a whole cycle takes no fake time, so an "apiUp false" phase may never be observable,
+// dispute D1), then until /status.apiUp is true; returns that instant (at most 50 ms after the supervisor's /ping).
+// Fails if no new `server start` comes within 20 s of fake time, instead of falling through.
 export const cycleUntilBack = async (ctx: Ctx): Promise<number> => {
+	const mark = ctx.cli.events.length;
+	const newStart = (): boolean => ctx.cli.events.slice(mark).some(e => e.kind === 'start' && e.name === 'server start');
 	void ctx.sup.strategy.requestSync('manual');
-	for (let i = 0; i < 2_000 && (await ctx.status()).body.apiUp !== false; i++) await advance(10);
+	for (let i = 0; i < 2_000 && !newStart(); i++) await advance(10);
+	if (!newStart()) throw new Error(`the requested cycle started no new server start within 20 s (fake clock); state ${ctx.state()}; CLI events: ${JSON.stringify(ctx.cli.events.slice(mark))}`);
 	return untilApiUp(ctx);
 };
 
