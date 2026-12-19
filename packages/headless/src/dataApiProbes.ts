@@ -22,7 +22,7 @@ export type FetchJson = (api: ApiAccess, path: string) => Promise<{ status: numb
 
 export const fetchDataApi: FetchJson = async (api, path) => {
 	const url = `${api.baseUrl}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(api.token)}`;
-	const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+	const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
 	const text = await res.text();
 	let body: unknown = null;
 	try {
