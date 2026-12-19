@@ -432,6 +432,8 @@ export const waitForReady = async (observer: string, h: Headless, timeoutMs = 10
 
 export interface WatchedProcess {
 	pid: number;
+	// M3-F4: the parent pid at the first sample that saw the process.
+	ppid?: number;
 	starttime: string;
 	argv: string[];
 	firstSeen: number;
@@ -448,6 +450,23 @@ export interface WatchReport {
 	unreadable: { pid: number; file: string; argv: string[] }[];
 	// With `tokenFile` (M3-S4): every api.token value seen, in order. Never written to an artifact.
 	tokens?: string[];
+	// With `ports` (M3-F4): every socket seen whose local port is one of them.
+	sockets?: WatchedSocket[];
+}
+
+// A socket in the container's network namespace (proc-watch.mjs, `ports`). `states` are /proc/net/tcp's hex states
+// (0A LISTEN, 01 ESTABLISHED, 06 TIME_WAIT, …); `pids` own the inode (none for TIME_WAIT, inode 0).
+export interface WatchedSocket {
+	family: 'tcp' | 'tcp6';
+	local: string;
+	remote: string;
+	localPort: number;
+	remotePort: number;
+	inode: number;
+	states: string[];
+	pids: number[];
+	firstSeen: number;
+	lastSeen: number;
 }
 
 export interface Watcher {
@@ -459,7 +478,7 @@ export interface Watcher {
 }
 
 // Attaches proc-watch.mjs to a (gated) headless container. Needle values travel on stdin only.
-export const startWatcher = async (h: Headless, needles: { label: string; value: string }[], extra: { tokenFile?: string } = {}): Promise<Watcher> => {
+export const startWatcher = async (h: Headless, needles: { label: string; value: string }[], extra: { tokenFile?: string; ports?: number[] } = {}): Promise<Watcher> => {
 	const child = spawn('podman', ['exec', '-i', h.name, 'node', `${inContainerMount}/proc-watch.mjs`], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let out = '';
 	let errorOutput = '';
