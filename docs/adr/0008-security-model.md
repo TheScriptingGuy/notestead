@@ -1,7 +1,7 @@
 # ADR-0008: Security model: secrets, Data API token, file:// download guard, MCP exposure
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front (see Amendments). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments). Proposed in Phase A (2026-10-03).
 
 ## Context
 Four facts from upstream drive this ADR (verified at `cli-v3.7.1` unless noted):
@@ -130,3 +130,7 @@ ADR-0003 A2 adds one more use of the sync password. Before each sync the supervi
 - **Data API token.** Not involved: it still never leaves the container.
 - **Login limiter.** The probe counts toward the server's 10 logins per minute per client IP (ADR-0003 A2 login budget).
 - **Verification:** the probe's unit tests (no password, session id or body in any log line, NEG: a planted marker in the password), M3-AC7's `/proc` and stdout probes (they cover the supervisor process).
+
+## Amendments (2026-12-19, M3-S4 rulings, ADR-0003 A11)
+- **`log-clipper.txt` is never relayed or collected unredacted.** The supervisor redacts `token=` in every line it relays from its children's stdout and stderr, and it does not read, relay or collect `<profile>/log-clipper.txt`; it truncates the file at each CLI start, so the file holds at most the current token, which never leaves the container. Any future collector of that file (a support bundle, a test artifact) passes it through `redact.ts` first. M3-AC8's "lines relayed from `log-clipper.txt`" means exactly this (ADR-0003 A11 §3).
+- **The session probe reads the 403 body for its shape only.** To tell Joplin Server's credential refusal from a 403 of a proxy in front of it, the probe parses a 403 body as JSON and checks for a string `error` field (ADR-0003 A11 §2). The body is never logged, stored or put in a label; the log line keeps method, path, status and the classification (`auth:403` or `http:403`). **Verification:** the A11 §2 unit cases plant a marker in the 403 body and find it in no log line.
