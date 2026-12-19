@@ -131,6 +131,9 @@ export interface Ctx {
 	// The api.token of each `config --import` (in order) and the token each `server start` was started with.
 	importedTokens: () => string[];
 	serverTokens: () => string[];
+	// M3-S4: the CLI profile directory the supervisor was given, and the secret values written to the secret files.
+	profileDir: string;
+	secretValues: { syncPassword: string; masterPassword: string | null };
 }
 
 export interface BootOptions {
@@ -142,6 +145,8 @@ export interface BootOptions {
 	options?: Record<string, unknown>;
 	// M3-S3 (ADR-0003 A9 §5): the e2ee_master_password secret file's content; null = no file. Default: a value.
 	masterSecret?: string | null;
+	// M3-S4 (M3-AC7): runs before runSupervisor with the profile path (for example to pre-create it with another mode).
+	prepareProfile?: (profileDir: string) => void;
 }
 
 export interface Harness {
@@ -152,17 +157,21 @@ export interface Harness {
 	bootRefused: (env: Record<string, string>, masterSecret?: string | null) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
 }
 
+// The secret files' values (the sync password file ends with one newline, which the supervisor strips).
+const syncPasswordValue = 'nstm3s2syncpw Δ$x!';
+const defaultMasterSecret = 'nstm3s2masterpw Δ$x!';
+
 export const makeHarness = (prefix: string): Harness => {
 	let dir = '';
 	let sup: ExpectedSupervisor | null = null;
 
-	const prepare = (masterSecret: string | null = 'nstm3s2masterpw Δ$x!'): { secretsDir: string; profileDir: string } => {
+	const prepare = (masterSecret: string | null = defaultMasterSecret): { secretsDir: string; profileDir: string } => {
 		jest.useFakeTimers({ now: pinned, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
 		dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
 		const secretsDir = join(dir, 'secrets');
 		const profileDir = join(dir, 'data', 'profile');
 		mkdirSync(secretsDir);
-		writeFileSync(join(secretsDir, 'joplin_password'), 'nstm3s2syncpw Δ$x!\n');
+		writeFileSync(join(secretsDir, 'joplin_password'), `${syncPasswordValue}\n`);
 		if (masterSecret !== null) writeFileSync(join(secretsDir, 'e2ee_master_password'), masterSecret);
 		return { secretsDir, profileDir };
 	};
@@ -171,6 +180,7 @@ export const makeHarness = (prefix: string): Harness => {
 
 	const boot = async (options: BootOptions = {}): Promise<Ctx> => {
 		const { secretsDir, profileDir } = prepare(options.masterSecret);
+		options.prepareProfile?.(profileDir);
 		const lines: string[] = [];
 		const exits: { code: number; t: number }[] = [];
 		const checks: CheckCall[] = [];
@@ -204,6 +214,8 @@ export const makeHarness = (prefix: string): Harness => {
 		const state = (): string => s.strategy.status().state;
 		const ctx: Ctx = {
 			sup: s,
+			profileDir,
+			secretValues: { syncPassword: syncPasswordValue, masterPassword: options.masterSecret === undefined ? defaultMasterSecret : options.masterSecret },
 			cli,
 			lines,
 			exits,

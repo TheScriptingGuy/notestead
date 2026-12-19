@@ -153,18 +153,18 @@ describe('ADR-0003 A2 target check in the supervisor (integration)', () => {
 		expectNoSecretLogged();
 	});
 
-	test('i06: 403 → no sync starts, the failure is logged as auth:403 and backs off; no password logged', async () => {
+	// Amended by M3-S4 (docs/test-plans/M3-S4.md, M3-AC18; ADR-0003 A4 placed the classification in S4): a 403 is now
+	// `degraded` with reason sync-auth and retried once per 60 s, so this case no longer waits for a second attempt or asserts
+	// "not degraded". The timing is tests/unit/m3-s4/sync-auth.test.ts and tests/integration/m3-s4/sync-auth.test.ts.
+	test('i06: 403 → no sync starts, the failure is logged as auth:403; no password logged', async () => {
 		mode = 'forbidden';
 		const s = await boot();
-		await waitFor('two session attempts', async () => (sessionPosts().length >= 2 ? true : undefined), { timeoutMs: 15_000, intervalMs: 50 })
+		await waitFor('the refused session attempt logged', async () => (sessionPosts().length >= 1 && lines.some(l => l.includes('auth:403')) ? true : undefined), { timeoutMs: 15_000, intervalMs: 50 })
 			.catch(error => {
 				throw new Error(`${(error as Error).message}; requests ${JSON.stringify(seen.map(x => `${x.method} ${x.path}`))}; log tail:\n${lines.slice(-12).join('\n')}`);
 			});
-		const posts = sessionPosts();
-		expect(posts[1].t - posts[0].t).toBeGreaterThanOrEqual(1_000); // backoff, not a tight loop
 		expect(pids().filter(p => p.command === 'sync')).toEqual([]);
 		expect(s.strategy.status().state).not.toBe('serving');
-		expect(s.strategy.status().state).not.toBe('degraded'); // a failure, not a crash (A3)
 		expect(lines.join('\n')).toContain('auth:403');
 		expectNoSecretLogged();
 	});

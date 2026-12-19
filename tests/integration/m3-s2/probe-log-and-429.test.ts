@@ -117,10 +117,11 @@ describe('A2 probe logging and the 429 wait in the running supervisor (integrati
 		expect({ password: log.includes('PWMARKER'), body: log.includes(bodyMarker) }).toEqual({ password: false, body: false });
 	};
 
+	// Amended by M3-S4 (M3-AC18): a 403 is retried once per 60 s now, so this waits for the first refusal's log line only.
 	test('pl01 a refused probe (403) is logged with its method, path and status: `POST /api/sessions` … 403; never the password or the body', async () => {
 		answer = { status: 403, headers: {} };
 		await boot();
-		await waitFor('two session requests', async () => (posts.length >= 2 ? true : undefined), { timeoutMs: 15_000, intervalMs: 20 });
+		await waitFor('a refused session request logged', async () => (posts.length >= 1 && lines.some(l => l.includes('POST /api/sessions')) ? true : undefined), { timeoutMs: 15_000, intervalMs: 20 });
 		const probeLines = lines.filter(l => l.includes('POST /api/sessions'));
 		expect({ logged: probeLines.length > 0, withStatus: probeLines.some(l => /\b403\b/.test(l)) }).toEqual({ logged: true, withStatus: true });
 		expect(syncStarted()).toBe(false);

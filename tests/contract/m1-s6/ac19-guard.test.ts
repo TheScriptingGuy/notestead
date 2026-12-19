@@ -88,7 +88,7 @@ describe('M1-AC19 real-server guard', () => {
 		const pin = readPin();
 		try {
 			podman(['run', '-d', '--name', name, '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, '-p', '127.0.0.1::22300',
-				'-e', 'APP_PORT=22300', '-e', 'APP_BASE_URL=https://joplin.example.test', '-e', 'JOPLIN_IS_TESTING=1',
+				'-e', 'APP_PORT=22300', '-e', 'APP_BASE_URL=https://joplin.example.test', '-e', 'JOPLIN_IS_TESTING=1', '-e', 'MAX_TIME_DRIFT=0',
 				`${pin.server.image}:${pin.server.tag}`, 'node', 'dist/index.js', '--env', 'dev', '--env-file', '/dev/null']);
 			const port = podman(['port', name, '22300/tcp']).stdout.trim().split(':').pop() ?? '';
 			const url = `http://127.0.0.1:${port}`;

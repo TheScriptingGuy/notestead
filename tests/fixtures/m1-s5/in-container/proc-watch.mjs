@@ -7,6 +7,10 @@
 //   processes: every process seen (pid, starttime, argv with needle values and token= redacted, firstSeen, lastSeen,
 //     fd0 for processes that carry `--import`), hits: [{label, pid, where: 'cmdline'|'environ'}] (labels only, never
 //     values), unreadable: [{pid, file, argv}] for processes whose cmdline/environ no sample could read (EACCES/EPERM).
+// Optional (M3-S4, M3-AC7): "tokenFile": "/data/profile/settings.json". Each sample then also reads `api.token` from that file
+// and adds every new value as a needle labelled `api.token#<n>` (the supervisor rotates it on every CLI start, so the values
+// can't be known up front). The report then carries `tokens` (the values, in order) for the test's own log scan; the test
+// removes them before it writes the report as an artifact.
 // It writes readyFile after its first complete sample (the test's start gate waits for it) and prints `WATCHING`;
 // while running it prints `GONE <json>` (pid, argv, firstSeen, lastSeen) for every process that ends.
 import { readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
@@ -20,6 +24,19 @@ lines.on('close', () => {
 });
 const config = JSON.parse(await firstLine);
 const needles = config.needles.map(n => ({ label: n.label, value: n.value, bytes: Buffer.from(n.value, 'utf8') }));
+const tokens = [];
+const trackToken = () => {
+	if (!config.tokenFile) return;
+	let token;
+	try {
+		token = JSON.parse(readFileSync(config.tokenFile, 'utf8'))['api.token'];
+	} catch {
+		return; // not there yet, or caught mid-write: the next sample reads it
+	}
+	if (typeof token !== 'string' || token === '' || tokens.includes(token)) return;
+	tokens.push(token);
+	needles.push({ label: `api.token#${tokens.length}`, value: token, bytes: Buffer.from(token, 'utf8') });
+};
 
 const redact = text => {
 	let out = text;
@@ -43,6 +60,7 @@ const readProc = (pid, file) => {
 };
 
 const sample = () => {
+	trackToken();
 	const now = Date.now();
 	for (const entry of readdirSync('/proc')) {
 		if (!/^\d+$/.test(entry)) continue;
@@ -111,5 +129,5 @@ while (!stopped) {
 sample();
 const all = [...processes.values()];
 const unreadable = all.flatMap(p => ['cmdline', 'environ'].filter(f => p.denied[f] && !p.read[f]).map(file => ({ pid: p.pid, file, argv: p.argv })));
-const report = { samples, durationMs: Date.now() - started, processes: all, hits, unreadable };
+const report = { samples, durationMs: Date.now() - started, processes: all, hits, unreadable, ...(config.tokenFile ? { tokens } : {}) };
 process.stdout.write(`REPORT ${JSON.stringify(report)}\n`);
