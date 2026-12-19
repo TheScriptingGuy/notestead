@@ -2,7 +2,7 @@
 # ADR-0006, ADR-0008). One compose project per test account (ADR-0007: a fresh headless container and profile per test
 # that needs one), attached to the core stack's internal `back` network (compose.yaml), its only network: the sync
 # path is web's internal listener http://web:8089/joplin-server. Started only by tests/stack/stack.ts.
-# No shared pod (ADR-0006: in a pod, web would reach headless's 127.0.0.1:41184). podman-compose defaults to one pod per
+# No shared pod (ADR-0006: in a pod, web would reach headless's Data API on 127.0.0.1:8091, ADR-0003 A12). podman-compose defaults to one pod per
 # project; docker compose ignores x- keys.
 x-podman:
   in_pod: false

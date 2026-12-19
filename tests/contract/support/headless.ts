@@ -23,6 +23,7 @@ import type { Stack } from './podman.ts';
 import { direct, startJoplinServer, startWeb, webEnvFor } from './services.ts';
 import type { JoplinServer, Web } from './services.ts';
 import { contractDeviceChoice } from '../../stack/imageTags.ts';
+import { dataApiPort, dataApiPortEnv } from '../../support/dataApiPort.ts';
 
 export const story = 'm1-s5';
 export const resultsDir = join(repoRoot, 'test-results', 'contract', story);
@@ -32,7 +33,8 @@ export const inContainerMount = '/opt/notestead-test';
 export const headlessContainerfileRel = 'packages/headless/Containerfile';
 export const headlessTag = 'localhost/notestead-headless:m1-s5-test';
 export const healthPort = 8090;
-export const dataApiPort = 41184;
+// ADR-0003 A12 (M3-F4): 127.0.0.1:8091; the one constant lives in tests/support/dataApiPort.ts.
+export { dataApiPort };
 export const gateFile = '/tmp/.nst-watch-ready';
 
 interface FullPin {
@@ -368,9 +370,9 @@ export interface DataApiResult {
 	error?: string;
 }
 
-// GET on the CLI's Data API from inside the headless container (127.0.0.1:41184).
+// GET on the CLI's Data API from inside the headless container (127.0.0.1:<dataApiPort>, passed as NST_DATA_API_PORT).
 export const dataApi = (h: Headless, path: string, { token = true } = {}): DataApiResult => {
-	const r = execIn(h.name, ['node', `${inContainerMount}/data-api.mjs`, ...(token ? [] : ['--no-token']), path]);
+	const r = execIn(h.name, ['node', `${inContainerMount}/data-api.mjs`, ...(token ? [] : ['--no-token']), path], { env: { [dataApiPortEnv]: String(dataApiPort) } });
 	const line = r.stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop();
 	if (!line) return { error: `data-api probe printed no result (exit ${r.code}): ${redact(`${r.stdout}\n${r.stderr}`).slice(-1000)}` };
 	return JSON.parse(line.slice('RESULT '.length)) as DataApiResult;

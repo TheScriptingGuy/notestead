@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-	backClient, cliCommand, createBack, createUser, dataApi, deviceImage, execIn, hasTokens, headlessImage, healthLines,
+	backClient, cliCommand, createBack, createUser, dataApi, dataApiPort, deviceImage, execIn, hasTokens, headlessImage, healthLines,
 	healthPort, isCli, makeSecret, parseBody, removeBack, scrub, seedDevice, serverItem, startHeadless, startObserver, startStack,
 	startWatcher, stopContainer, stopHeadless, waitForReady,
 } from '../support/headless.ts';
@@ -259,7 +259,7 @@ describe('M1-S5 headless container', () => {
 		}
 	}, 30 * 60_000);
 
-	test('ac17: the CLI Data API (127.0.0.1:41184) is not reachable from outside the headless network namespace (NEG: from web; controls: inside, and web → :8090)', async () => {
+	test('ac17: the CLI Data API (127.0.0.1:8091, ADR-0003 A12) is not reachable from outside the headless network namespace (NEG: from web; controls: inside, and web → :8090)', async () => {
 		const user = await createUser(hs.server);
 		const master = makeSecret('e2ee_master_password');
 		const seeded = seedDevice(hs, user, master, 'ac17');
@@ -283,7 +283,7 @@ describe('M1-S5 headless container', () => {
 				const health = wget(`http://${host}:${healthPort}/healthz`);
 				expect({ host, code: health.code, ready: health.out.includes('"ready"') }).toEqual({ host, code: 0, ready: true });
 				// NEG: the Data API port is closed to web.
-				const api = wget(`http://${host}:41184/ping`);
+				const api = wget(`http://${host}:${dataApiPort}/ping`);
 				expect({ host, code: api.code === 0 ? 0 : 'failed', body: api.out }).toEqual({ host, code: 'failed', body: '' });
 				expect(api.stderr).toMatch(/refused|timed out|unreachable|no route/i);
 			}

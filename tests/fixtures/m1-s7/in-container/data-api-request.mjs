@@ -1,8 +1,8 @@
 // Data API request probe for the E2E harness (docs/test-plans/M1-S7.md §Fixtures). It runs INSIDE a headless container,
-// the only network namespace where the CLI's Data API (127.0.0.1:41184) exists, piped to `node -` on stdin by the
+// the only network namespace where the CLI's Data API (127.0.0.1:<port>) exists, piped to `node -` on stdin by the
 // `dataApi` fixture (tests/e2e/support/fixtures.ts): no test file is mounted into the container and the token never
 // leaves it.
-//   podman exec -i <container> node - <METHOD> <path> [<base64 JSON body>]
+//   podman exec -i -e NST_DATA_API_PORT=<port> <container> node - <METHOD> <path> [<base64 JSON body>]
 // The token is read from the CLI profile (`api.token` in /data/profile/settings.json) at call time, so a token rotated
 // by a restart of the service is always current. Prints one line `RESULT {"status", "body"}`; the token is never
 // printed. Any failure prints `RESULT {"error"}` and exits 0, so the test reports the reason.
@@ -10,7 +10,11 @@
 import { readFileSync } from 'node:fs';
 
 const [method = 'GET', path = '/ping', encodedBody] = process.argv.slice(2);
-const port = 41184;
+const port = Number(process.env.NST_DATA_API_PORT);
+if (!Number.isInteger(port) || port <= 0) {
+	process.stdout.write(`RESULT ${JSON.stringify({ error: 'NST_DATA_API_PORT is not set (podman exec -e NST_DATA_API_PORT=<port>; tests/support/dataApiPort.ts)' })}\n`);
+	process.exit(0);
+}
 
 const print = value => process.stdout.write(`RESULT ${JSON.stringify(value)}\n`);
 

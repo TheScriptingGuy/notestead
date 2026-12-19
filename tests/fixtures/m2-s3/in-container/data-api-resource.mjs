@@ -1,5 +1,5 @@
 // Resource probe for the E2E harness (docs/test-plans/M2-S3.md D4, D5). It runs INSIDE a headless container, the only network
-// namespace where the CLI's Data API (127.0.0.1:41184) exists, piped to `node -` on stdin by the dataApi fixture. The token is
+// namespace where the CLI's Data API (127.0.0.1:<port>, from NST_DATA_API_PORT) exists, piped to `node -` on stdin by the dataApi fixture. The token is
 // read from the profile at call time and never printed, and no file body leaves the container.
 //   podman exec -i <c> node - digest <resource id> <timeout ms>
 //       GET /resources/:id/file streamed into a sha256: RESULT {"status","sha256","size","contentType"}
@@ -11,10 +11,15 @@ import { readFileSync } from 'node:fs';
 
 const [mode, ...args] = process.argv.slice(2);
 const print = value => process.stdout.write(`RESULT ${JSON.stringify(value)}\n`);
+const port = Number(process.env.NST_DATA_API_PORT);
+if (!Number.isInteger(port) || port <= 0) {
+	process.stdout.write(`RESULT ${JSON.stringify({ error: 'NST_DATA_API_PORT is not set (podman exec -e NST_DATA_API_PORT=<port>; tests/support/dataApiPort.ts)' })}\n`);
+	process.exit(0);
+}
 const withToken = path => {
 	const token = JSON.parse(readFileSync('/data/profile/settings.json', 'utf8'))['api.token'];
 	if (typeof token !== 'string' || token === '') throw new Error('no api.token in /data/profile/settings.json');
-	return `http://127.0.0.1:41184${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
+	return `http://127.0.0.1:${port}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 };
 
 try {

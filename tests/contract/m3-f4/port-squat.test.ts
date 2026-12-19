@@ -9,15 +9,21 @@
 //   f4-k01-*: the mechanism on this kernel and runtime, in a bare Node container with a narrowed range (both ways take the
 //     port and listen() fails with EADDRINUSE); the negative control: the same with the port in ip_local_reserved_ports
 //     (nothing takes it, listen() succeeds). Passes before and after the fix; it proves what f4-c02 relies on.
-//   f4-c01: the headless image as run: the port the Data API listens on is not one the kernel can hand to a client
-//     (outside ip_local_port_range, or reserved). Control: that listener is the Data API (/ping answers JoplinClipperServer).
-//   f4-c02: the same image with the range narrowed to a window around 41184 (a magnified piece of the default range) and a
-//     loopback client sweep doing what the healthcheck does, faster: the initial start and two timer cycles reach
-//     `ready`, no `server start` fails with EADDRINUSE, no crash, each `server start` is reaped before the next one, and
-//     the Data API serves the seeded note. Controls: the sweep's source ports all fell in the window, covered ≥ 20 of its
-//     ports, and took the Data API port whenever the kernel could hand it out.
-//   f4-c03 (negative control of f4-c02): the same sweep in a window that does not contain the Data API port: passes today,
-//     so f4-c02's failure is the port being taken, not the narrowed range or the sweep's load.
+// The fix (ADR-0003 A12): the Data API moves to 127.0.0.1:8091, outside the default range, and the supervisor logs one
+// warning at start when the container's range covers the port and it is not reserved (F4-AC4).
+//   f4-c01 (F4-AC3, F4-AC4 NEG): the headless image as run: the Data API listens on 8091, which the kernel can't hand to a
+//     client (outside ip_local_port_range, or reserved), and the start logs no port warning. Control: that listener is the
+//     Data API (/ping answers JoplinClipperServer).
+//   f4-c02 (F4-AC1..AC3): the same image with the range narrowed to a window around 41184 (a magnified piece of the default
+//     range, kept there on purpose: the defect's port) and a loopback client sweep doing what the healthcheck does,
+//     faster: the initial start and two timer cycles reach `ready`, no `server start` fails with EADDRINUSE, no crash,
+//     each `server start` is reaped before the next one, and the Data API serves the seeded note. Controls: the sweep's
+//     source ports all fell in the window, covered ≥ 20 of its ports and took 41184 (the old port would have been held),
+//     and took the Data API port too whenever the kernel could hand it out.
+//   f4-c03 (negative control of f4-c02): the same sweep in a window without 41184 and without the Data API port.
+//   f4-c04 (F4-AC4): `ip_local_port_range` widened to 1024-60999 (it now covers 8091): exactly one warning line naming both
+//     remedies and no secret, across the initial start and one cycle; the service still reaches ready, /healthz 200 ready.
+//   f4-c05 (F4-AC4 NEG): the same widened range plus ip_local_reserved_ports=8091: no warning line.
 // Every headless test writes `<id>-port-evidence.json` (sockets on the port with owners, every `server start` with pid,
 // ppid, first and last seen, the holders at each EADDRINUSE) through the same scrub as every other artifact.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
@@ -42,8 +48,13 @@ const rangeFlag = (range: [number, number]): string[] => ['--sysctl', `net.ipv4.
 // f4-c02's window: 200 ports of the default range around 41184 (upstream's api.port default, the port the CI run lost).
 // Wide enough for the CLI's own outgoing connections to web:8089 (non-loopback TIME_WAITs are not reused), narrow enough
 // that a 20 ms loopback sweep revisits every port in seconds. f4-c03's window is the next 200 ports, without 41184.
+// The port the defect took (41184: upstream's api.port default and the Data API's port before ADR-0003 A12). The mechanism
+// tests use it, and f4-c02 keeps its window around it on purpose (A12 Seams): it is inside the default range.
+const squatPort = 41184;
 const squatWindow: [number, number] = [41084, 41283];
 const controlWindow: [number, number] = [41300, 41499];
+// F4-AC4 (ADR-0003 A12 §3): a range an operator widened so that it covers the Data API port.
+const widenedRange: [number, number] = [1024, 60999];
 
 interface MechanismResult {
 	range: [number, number];
@@ -57,7 +68,7 @@ interface MechanismResult {
 const mechanism = (mode: 'self-connect' | 'client-time-wait', range: [number, number], reserved?: number): MechanismResult => {
 	const r = podman(['run', '--rm', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, ...rangeFlag(range),
 		...(reserved === undefined ? [] : ['--sysctl', `net.ipv4.ip_local_reserved_ports=${reserved}`]), ...mount,
-		nodeImage, 'node', `${m3f4Mount}/squat-mechanism.mjs`, String(dataApiPort), mode], { allowFail: true, timeoutMs: 120_000 });
+		nodeImage, 'node', `${m3f4Mount}/squat-mechanism.mjs`, String(squatPort), mode], { allowFail: true, timeoutMs: 120_000 });
 	const line = r.stdout.trim().split('\n').pop() ?? '';
 	if (r.code !== 0 || !line.startsWith('{')) throw new Error(`squat-mechanism ${mode} failed (exit ${r.code}): ${r.stdout}\n${r.stderr}`.slice(-2000));
 	return JSON.parse(line) as MechanismResult;
@@ -69,29 +80,29 @@ describe('M3-F4 the Data API port held by a client socket', () => {
 
 	describe('the mechanism: a client socket without bind() takes the port, listen() then fails', () => {
 		test('f4-k01-self-connect: connect to 127.0.0.1:41184 with nothing listening and 41184 the only even source port → the socket connects to itself, TIME_WAIT, listen EADDRINUSE', () => {
-			const r = mechanism('self-connect', [dataApiPort, dataApiPort + 1]);
-			expect(r.range).toEqual([dataApiPort, dataApiPort + 1]);
-			expect(r.client).toEqual({ result: 'connected', localPort: dataApiPort });
-			expect(r.tcp).toEqual(expect.arrayContaining([{ local: `0100007F:${hexPort(dataApiPort)}`, remote: `0100007F:${hexPort(dataApiPort)}`, st: '06' }]));
+			const r = mechanism('self-connect', [squatPort, squatPort + 1]);
+			expect(r.range).toEqual([squatPort, squatPort + 1]);
+			expect(r.client).toEqual({ result: 'connected', localPort: squatPort });
+			expect(r.tcp).toEqual(expect.arrayContaining([{ local: `0100007F:${hexPort(squatPort)}`, remote: `0100007F:${hexPort(squatPort)}`, st: '06' }]));
 			expect(r.listen).toBe('EADDRINUSE');
 		});
 
 		test('f4-k01-client-time-wait: a healthcheck-style client process (fetch 127.0.0.1:8090, exit) gets source port 41184 → TIME_WAIT on it, listen EADDRINUSE', () => {
-			const r = mechanism('client-time-wait', [dataApiPort, dataApiPort + 1]);
-			expect(r.client).toEqual({ result: 'fetched', localPort: dataApiPort });
-			expect(r.tcp).toEqual(expect.arrayContaining([{ local: `0100007F:${hexPort(dataApiPort)}`, remote: `0100007F:${hexPort(8090)}`, st: '06' }]));
+			const r = mechanism('client-time-wait', [squatPort, squatPort + 1]);
+			expect(r.client).toEqual({ result: 'fetched', localPort: squatPort });
+			expect(r.tcp).toEqual(expect.arrayContaining([{ local: `0100007F:${hexPort(squatPort)}`, remote: `0100007F:${hexPort(8090)}`, st: '06' }]));
 			expect(r.listen).toBe('EADDRINUSE');
 		});
 
 		test('f4-k01-reserved (negative control): the same two clients with the port in ip_local_reserved_ports never get it, and listen succeeds', () => {
-			const self = mechanism('self-connect', [dataApiPort, dataApiPort + 3], dataApiPort);
-			expect(self.reserved).toBe(String(dataApiPort));
+			const self = mechanism('self-connect', [squatPort, squatPort + 3], squatPort);
+			expect(self.reserved).toBe(String(squatPort));
 			expect(self.client).toEqual({ result: 'ECONNREFUSED' });
 			expect(self.tcp).toEqual([]);
 			expect(self.listen).toBe('ok');
-			const tw = mechanism('client-time-wait', [dataApiPort, dataApiPort + 3], dataApiPort);
+			const tw = mechanism('client-time-wait', [squatPort, squatPort + 3], squatPort);
 			expect(tw.client.result).toBe('fetched');
-			expect(tw.client.localPort).not.toBe(dataApiPort);
+			expect(tw.client.localPort).not.toBe(squatPort);
 			expect(tw.tcp).toEqual([]);
 			expect(tw.listen).toBe('ok');
 		});
@@ -187,7 +198,14 @@ describe('M3-F4 the Data API port held by a client socket', () => {
 			const report = await watcher.stop();
 			const log = containerLogs(h.name);
 			writeJson(`${label}-port-evidence`, portEvidence(dataApiPort, report, log), secrets);
+			if ((dataApiPort as number) !== squatPort) writeJson(`${label}-port-evidence-${squatPort}`, portEvidence(squatPort, report, log), secrets);
 			return { report, log };
+		};
+		// F4-AC4: the supervisor's port warning (ADR-0003 A12 §3): it names the range and the reserve remedy for the port.
+		const portWarnings = (log: string): string[] => log.split('\n').filter(l => /ip_local_port_range|ip_local_reserved_ports/.test(l));
+		const healthz = (h: Headless): { status?: number; state?: unknown; error?: string } => {
+			const r = execIn(h.name, ['node', '-e', "fetch('http://127.0.0.1:8090/healthz').then(async r=>console.log(JSON.stringify({status:r.status,state:(await r.json()).state})),e=>console.log(JSON.stringify({error:String(e.cause?.code??e.name)})))"]);
+			return JSON.parse(r.stdout.trim().split('\n').pop() ?? '{}') as { status?: number; state?: unknown; error?: string };
 		};
 		// Waits for `count` Data API starts; fails at once on EADDRINUSE, a crash, `degraded` or the container ending.
 		const waitForReadies = (h: Headless, count: number): Promise<true> => waitFor(`${count} × "ready: Data API up" in ${h.name}`, async () => (readyLines(containerLogs(h.name)).length >= count ? true : undefined), {
@@ -214,6 +232,8 @@ describe('M3-F4 the Data API port held by a client socket', () => {
 				const listener = dataApiListener(facts);
 				expect(listener).toBeDefined();
 				const port = listener?.port ?? -1;
+				// ADR-0003 A12: the Data API listens on 8091.
+				expect(port).toBe(dataApiPort);
 				// Control: the listener held by `server start` on 127.0.0.1 is the Data API.
 				expect({ address: listener?.address, ping: facts.pings[String(port)] }).toEqual({ address: '127.0.0.1', ping: { status: 200, text: 'JoplinClipperServer' } });
 				// The container runs with the kernel's default range (no sysctl from the test): the case every deployment has.
@@ -221,6 +241,8 @@ describe('M3-F4 the Data API port held by a client socket', () => {
 				const reserved = parseReservedPorts(facts.reserved);
 				expect({ port, range: facts.range, reserved: facts.reserved, autobindable: autobindable(port, facts.range, reserved) })
 					.toEqual({ port, range: facts.range, reserved: facts.reserved, autobindable: false });
+				// F4-AC4 NEG: with the default range the start logs no port warning.
+				expect(portWarnings(containerLogs(h.name))).toEqual([]);
 			} finally {
 				stopHeadless(hs, h);
 			}
@@ -246,7 +268,7 @@ describe('M3-F4 the Data API port held by a client socket', () => {
 			let sweeper: Sweeper | undefined;
 			try {
 				h = startHeadless(hs, { label: id, env: envFor(user), password: user.password, master, gate: true, extraArgs: [...rangeFlag(window), ...mount] });
-				watcher = await startWatcher(h, [], { ports: [dataApiPort] });
+				watcher = await startWatcher(h, [], { ports: [dataApiPort, squatPort] });
 				sweeper = await startSweeper(h);
 				await waitForReadies(h, 3);
 				const sweep = await sweeper.stop();
@@ -289,22 +311,70 @@ describe('M3-F4 the Data API port held by a client socket', () => {
 		};
 
 		test('f4-c02: with the range narrowed around 41184 and a loopback client sweep, the initial start and two cycles reach ready; no EADDRINUSE, no crash; each server start reaped before the next; the seeded note is served', async () => {
-			expect(squatWindow[0] >= linuxDefaultEphemeralRange[0] && squatWindow[1] <= linuxDefaultEphemeralRange[1] && squatWindow[0] <= dataApiPort && dataApiPort <= squatWindow[1]).toBe(true);
+			expect(squatWindow[0] >= linuxDefaultEphemeralRange[0] && squatWindow[1] <= linuxDefaultEphemeralRange[1] && squatWindow[0] <= squatPort && squatPort <= squatWindow[1]).toBe(true);
 			const run = await sweepRun('f4-c02', squatWindow);
 			expectHealthyRun(run);
 			expectSweepCovered(run, squatWindow);
-			// Control: whenever the kernel could hand out the Data API port, the sweep did take it (the squat was exercised).
+			// Controls: the sweep took 41184 (the old port would have been held), and the Data API port too whenever the kernel
+			// could hand it out (the squat was exercised on whatever port the Data API uses).
+			expect(run.sweep.localPorts).toContain(squatPort);
 			const port = dataApiListener(run.facts)?.port ?? -1;
 			if (autobindable(port, run.facts.range, parseReservedPorts(run.facts.reserved))) expect(run.sweep.localPorts).toContain(port);
 		}, 40 * 60_000);
 
 		test('f4-c03 (negative control): the same sweep in a window without the Data API port: ready three times, no EADDRINUSE, no crash, the note is served', async () => {
-			expect(controlWindow[0] > dataApiPort || controlWindow[1] < dataApiPort).toBe(true);
+			expect([dataApiPort, squatPort].filter(p => p >= controlWindow[0] && p <= controlWindow[1])).toEqual([]);
 			const run = await sweepRun('f4-c03', controlWindow);
 			expectHealthyRun(run);
 			expectSweepCovered(run, controlWindow);
 			expect(run.sweep.localPorts).not.toContain(dataApiListener(run.facts)?.port ?? -1);
 		}, 40 * 60_000);
+
+		// F4-AC4: a start with the range widened over the Data API port (and optionally the port reserved). Two `ready`s
+		// (the initial start and one timer cycle): the warning is a start-time line, never repeated per cycle.
+		const widenedRun = async (id: string, extraSysctls: string[]): Promise<{ log: string; health: ReturnType<typeof healthz>; secrets: Secret[] }> => {
+			const user = await createUser(hs.server);
+			let h: Headless | undefined;
+			try {
+				h = startHeadless(hs, { label: id, env: envFor(user), password: user.password, master: null, extraArgs: [...rangeFlag(widenedRange), ...extraSysctls, ...mount] });
+				await waitForReadies(h, 2);
+				const facts = portFacts(h);
+				const health = healthz(h);
+				const log = containerLogs(h.name);
+				writeJson(`${id}-port-facts`, facts, [user.password]);
+				// Controls: the sysctls applied, and the Data API's port is inside the widened range.
+				expect(facts.range).toEqual(widenedRange);
+				expect(dataApiPort >= widenedRange[0] && dataApiPort <= widenedRange[1]).toBe(true);
+				return { log, health, secrets: [user.password] };
+			} finally {
+				stopHeadless(hs, h);
+			}
+		};
+
+		test('f4-c04: with ip_local_port_range 1024-60999 (covering the Data API port) the start logs exactly one warning naming both remedies and no secret; the service still serves (ready twice, /healthz 200 ready, no crash)', async () => {
+			const { log, health, secrets } = await widenedRun('f4-c04', []);
+			const warnings = portWarnings(log);
+			expect(warnings).toHaveLength(1);
+			const line = warnings[0] ?? '';
+			// Both remedies (A12 §3): remove the range override, or reserve the port (`--sysctl …` / compose `sysctls:`).
+			expect(line).toContain('ip_local_port_range');
+			expect(line).toContain(`net.ipv4.ip_local_reserved_ports=${dataApiPort}`);
+			expect(line).toContain('sysctls');
+			expect(line).toContain(String(dataApiPort));
+			// No secret: neither the sync password nor any token-shaped value.
+			for (const s of secrets) expect(line).not.toContain(s.value);
+			expect(line).not.toMatch(/token=|[0-9a-f]{64}/i);
+			// Never changes the state, /healthz or the crash count.
+			expect(crashLines(log)).toEqual([]);
+			expect(health).toEqual({ status: 200, state: 'ready' });
+		}, 30 * 60_000);
+
+		test('f4-c05 (F4-AC4 NEG): the same widened range with ip_local_reserved_ports=8091: no warning line; ready twice, /healthz 200 ready', async () => {
+			const { log, health } = await widenedRun('f4-c05', ['--sysctl', `net.ipv4.ip_local_reserved_ports=${dataApiPort}`]);
+			expect(portWarnings(log)).toEqual([]);
+			expect(crashLines(log)).toEqual([]);
+			expect(health).toEqual({ status: 200, state: 'ready' });
+		}, 30 * 60_000);
 	});
 
 });

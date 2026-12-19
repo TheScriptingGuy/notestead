@@ -67,6 +67,7 @@ import { parseAccessLog } from './accessLog.ts';
 import type { AccessEntry } from './accessLog.ts';
 import { excusedStartupFailures } from './webSqlite.ts';
 import type { TestBundles } from './testBundles.ts';
+import { dataApiPortExecArgs } from '../../support/dataApiPort.ts';
 
 export interface JoplinServerHandle {
 	// http://127.0.0.1:<published port>; needs the Host of APP_BASE_URL (use `request`)
@@ -284,7 +285,7 @@ const dataApiRequestProbe = (): string => readFileSync(join(findRepoRoot(), 'tes
 const noteBodyProbe = (input: unknown): string => `const NST_INPUT = ${JSON.stringify(input)};\n${readFileSync(join(findRepoRoot(), 'tests', 'fixtures', 'm2-s11', 'in-container', 'data-api-note-body.mjs'), 'utf8')}`;
 
 const runProbe = (container: string, probe: string, args: string[], timeoutMs = 120_000): DataApiResult => {
-	const r = spawnSync('podman', ['exec', '-i', container, 'node', '-', ...args], { input: probe, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' });
+	const r = spawnSync('podman', ['exec', '-i', ...dataApiPortExecArgs(), container, 'node', '-', ...args], { input: probe, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' });
 	const line = (r.stdout ?? '').split('\n').filter(l => l.startsWith('RESULT ')).pop();
 	if (!line) return { error: `data-api probe printed no result (exit ${r.status}): ${redactText(`${r.stdout}\n${r.stderr}`).slice(-1000)}` };
 	return JSON.parse(line.slice('RESULT '.length)) as DataApiResult;

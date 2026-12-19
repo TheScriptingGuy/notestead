@@ -89,7 +89,7 @@ export interface PortEvidence {
 
 export const portEvidence = (port: number, report: WatchReport, log: string): PortEvidence => {
 	const starts = serverStarts(report.processes);
-	const sockets = (report.sockets ?? []).map(s => describeSocket(s, report.processes));
+	const sockets = (report.sockets ?? []).filter(s => s.localPort === port).map(s => describeSocket(s, report.processes));
 	const times = eaddrinuseTimes(log);
 	return {
 		port,

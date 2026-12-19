@@ -7,7 +7,7 @@
 # The `headless` service is in compose.headless.yaml: one compose project per account, on this stack's `back` network.
 # Healthchecks: every service has one here (ADR-0006 amendment 2026-10-05; images carry no HEALTHCHECK). Healthcheck
 # tests are strings (CMD-SHELL), so an override file replaces them instead of appending (podman-compose merges lists).
-# No shared pod (ADR-0006: in a pod, web would reach headless's 127.0.0.1:41184). podman-compose defaults to one pod per
+# No shared pod (ADR-0006: in a pod, web would reach headless's Data API on 127.0.0.1:8091, ADR-0003 A12). podman-compose defaults to one pod per
 # project; docker compose ignores x- keys.
 x-podman:
   in_pod: false

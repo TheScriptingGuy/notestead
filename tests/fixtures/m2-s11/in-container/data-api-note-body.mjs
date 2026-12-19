@@ -1,5 +1,5 @@
 // Data API note-body probe for M2-AC21 (docs/test-plans/M2-S11.md D1). It runs INSIDE a headless container, the only network
-// namespace where the CLI's Data API (127.0.0.1:41184) exists, piped to `node -` on stdin by the `dataApi` fixture
+// namespace where the CLI's Data API (127.0.0.1:<port>, from NST_DATA_API_PORT) exists, piped to `node -` on stdin by the `dataApi` fixture
 // (tests/e2e/support/fixtures.ts). A note body of 1 MiB fits neither in argv (Linux caps one argument at 128 KiB) nor in the
 // fixture's stdout buffer, so:
 //   - the input comes on stdin too: the fixture prepends one line `const NST_INPUT = <JSON>;` to this source;
@@ -14,7 +14,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-const port = 41184;
+const port = Number(process.env.NST_DATA_API_PORT);
+if (!Number.isInteger(port) || port <= 0) {
+	process.stdout.write(`RESULT ${JSON.stringify({ error: 'NST_DATA_API_PORT is not set (podman exec -e NST_DATA_API_PORT=<port>; tests/support/dataApiPort.ts)' })}\n`);
+	process.exit(0);
+}
 const fields = 'id,title,body,is_conflict,encryption_applied';
 
 const print = value => process.stdout.write(`RESULT ${JSON.stringify(value)}\n`);

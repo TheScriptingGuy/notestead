@@ -11,7 +11,7 @@
 // and adds every new value as a needle labelled `api.token#<n>` (the supervisor rotates it on every CLI start, so the values
 // can't be known up front). The report then carries `tokens` (the values, in order) for the test's own log scan; the test
 // removes them before it writes the report as an artifact.
-// Optional (M3-F4): "ports": [41184]. Each sample then also reads /proc/net/tcp and /proc/net/tcp6 (this container's network
+// Optional (M3-F4): "ports": [8091]. Each sample then also reads /proc/net/tcp and /proc/net/tcp6 (this container's network
 // namespace) and records every socket whose LOCAL port is one of them: the listener, its accepted connections, and any client
 // socket the kernel bound to that port (the F4 holder). Each record: local, remote (hex address:port as the kernel prints it,
 // plus decoded `localPort`/`remotePort`), the TCP states seen (hex: 0A LISTEN, 01 ESTABLISHED, 06 TIME_WAIT, …), the inode
