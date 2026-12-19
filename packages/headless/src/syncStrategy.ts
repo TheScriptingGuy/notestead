@@ -24,7 +24,7 @@ export interface SyncStatus {
 	// is false and from every start until the 11 s floor and the probe have passed (or 120 s, fail-open).
 	searchReady: boolean;
 	// Why the state is `degraded`, when it is one of our configuration failures (A9 §4).
-	degradedReason?: 'e2ee-password' | 'e2ee-decrypt';
+	degradedReason?: 'e2ee-password' | 'e2ee-decrypt' | 'sync-auth';
 	// True exactly while `server start` answers /ping (false before the first success and from step 3 of a cycle to step 7).
 	apiUp: boolean;
 	// When the Data API went down, only while it is down after the first success (A6: the /healthz `since`).

@@ -54,6 +54,17 @@ export const pingSyncTarget = async (serverUrl: string, fetchImpl: FetchLike = f
 // `id` is a non-empty string. The session id and the response body are discarded, and `detail` is only a
 // classification (`unreachable:<code>`, `http:<status>`, `auth:403`, `rate-limited:<seconds>`): neither the password nor
 // the id can reach a log through the result.
+// ADR-0003 A11 §2: Joplin Server's own refusal is a JSON object with a string `error` field. Any other 403 (a proxy's HTML
+// page, plain text, other JSON) is an ordinary failure. The body is read here only and never logged or kept.
+const isJoplinServerError = (text: string): boolean => {
+	try {
+		const body = JSON.parse(text) as unknown;
+		return typeof body === 'object' && body !== null && !Array.isArray(body) && typeof (body as { error?: unknown }).error === 'string';
+	} catch {
+		return false;
+	}
+};
+
 export const probeSession = async (serverUrl: string, credentials: { email: string; password: string }, fetchImpl: FetchLike = fetch, timeoutMs = 15_000): Promise<ProbeResult> => {
 	let res: FetchResponse;
 	let text: string;
@@ -81,7 +92,7 @@ export const probeSession = async (serverUrl: string, credentials: { email: stri
 		}
 		return { ok: false, detail: 'http:200' };
 	}
-	if (res.status === 403) return { ok: false, detail: 'auth:403' };
+	if (res.status === 403) return { ok: false, detail: isJoplinServerError(text) ? 'auth:403' : 'http:403' };
 	if (res.status === 429) {
 		const seconds = Number.parseInt(res.headers?.get('retry-after') ?? '', 10);
 		return { ok: false, detail: Number.isFinite(seconds) && seconds >= 0 ? `rate-limited:${seconds}` : 'http:429' };

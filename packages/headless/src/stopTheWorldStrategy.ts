@@ -68,7 +68,9 @@ export const searchFailOpenMs = 120_000;
 // A9 §4: the `sync` line printed exactly when an enabled master key is not unlocked by the configured password.
 const passwordNeededLine = /(^|\s)\/!\\ Your password is needed to decrypt some of your data\./;
 
+// A configuration failure that degrades the state at its first occurrence (A9 §4 for the E2EE ones, A3/A4/A11 for sync-auth).
 type E2eeReason = 'e2ee-password' | 'e2ee-decrypt';
+type DegradedReason = E2eeReason | 'sync-auth';
 
 // Joplin Server (ADR-0002: through web's internal listener).
 export const joplinServerSyncTarget = 9;
@@ -101,7 +103,7 @@ interface Outcome {
 	label: string;
 	crash: boolean;
 	// A configuration failure that degrades the state at once and is retried once a minute (A9 §4).
-	degraded?: E2eeReason;
+	degraded?: DegradedReason;
 	// A 429's Retry-After: the next attempt waits at least this long (A2).
 	retryAfterMs?: number;
 }
@@ -148,7 +150,7 @@ class Stopped extends Error {}
 // one nobody sent (for example the OOM killer under the container's memory limit).
 const isCrash = (exit: CliExit): boolean => exit.error !== undefined || exit.code !== 0;
 
-type TargetCheck = { ok: true } | { ok: false; reason: string; label: string; retryAfterMs?: number };
+type TargetCheck = { ok: true } | { ok: false; reason: string; label: string; retryAfterMs?: number; degraded?: 'sync-auth' };
 
 export class StopTheWorldStrategy implements SyncStrategy {
 	private options_: StopTheWorldOptions;
@@ -168,7 +170,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private crashTimes_: number[] = [];
 	private serverDied_ = false;
 	// Why the state is `degraded`, for the two configuration failures of A9 §4; cleared by the next success.
-	private degradedReason_: E2eeReason | undefined;
+	private degradedReason_: DegradedReason | undefined;
 	// A9 §2: `searchReady`, the event cursor confirmed so far, and the watch of the current `server start`.
 	private searchReady_ = false;
 	private searchPingAt_: number | undefined;
@@ -282,10 +284,14 @@ export class StopTheWorldStrategy implements SyncStrategy {
 
 	// A9 §4: a configuration failure. Not a crash (the crash window is untouched): `degraded` with its reason at the first
 	// occurrence, and from there attempts follow A3's one per 60 s.
-	private noteDegraded(reason: E2eeReason): void {
+	private noteDegraded(reason: DegradedReason): void {
 		if (this.stopping_) return;
 		this.degradedReason_ = reason;
-		if (this.state_ !== 'degraded') this.options_.log(`degraded (${reason}): attempts continue every ${degradedRetryMs / 1000} s; fix the configuration and restart the container`);
+		if (this.state_ !== 'degraded') {
+			this.options_.log(reason === 'sync-auth' ?
+				`degraded (sync-auth): the sync server refused the login (a configuration failure); correct the joplin_password secret, or the account's password on the server, and for an account with two-factor authentication (MFA) use an application credential; restarting will not help; the check is repeated every ${degradedRetryMs / 1000} s and no sync runs until it passes` :
+				`degraded (${reason}): attempts continue every ${degradedRetryMs / 1000} s; fix the configuration and restart the container`);
+		}
 		this.state_ = 'degraded';
 	}
 
@@ -413,7 +419,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		// 1. No sync is started while the target check fails (a sync against a target that drops its sync routes would run
 		// for minutes and still exit 0). The check runs while the old server serves, and calls made now run at once (A7 §2).
 		const before = await this.checkTarget('before');
-		if (!before.ok) return failed(before.reason, before.label, before.retryAfterMs);
+		if (!before.ok) return { ...failed(before.reason, before.label, before.retryAfterMs), ...(before.degraded ? { degraded: before.degraded } : {}) };
 
 		// 2-3. Stop-the-world: nothing else may touch the profile while the CLI syncs.
 		let cycleOutageStart: number | undefined;
@@ -538,7 +544,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private targetFailure(detail: string): TargetCheck {
 		const limited = /^rate-limited:(\d+)$/.exec(detail);
 		const retryAfterMs = limited ? Math.min(Number(limited[1]) * 1000, maxRetryAfterMs) : undefined;
-		return { ok: false, reason: `the sync target check failed: ${describeTargetFailure(detail)}`, label: `target:${labelDetail(detail)}`, retryAfterMs };
+		return { ok: false, reason: `the sync target check failed: ${describeTargetFailure(detail)}`, label: `target:${labelDetail(detail)}`, retryAfterMs, ...(detail === 'auth:403' ? { degraded: 'sync-auth' as const } : {}) };
 	}
 
 	private async startServer(): Promise<Outcome> {

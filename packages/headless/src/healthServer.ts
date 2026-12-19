@@ -4,7 +4,7 @@
 //   200 {"state":"ready","lastSync":"<ISO-8601 UTC>"} while it serves,
 //   200 {"state":"syncing","lastSync","since"} while it is down inside a cycle, a crash recovery or a serve-back,
 //   503 {"state":"stalled","lastSync","since"} when that lasts longer than HEALTH_STALL_AFTER,
-//   503 {"state":"degraded"} (with "reason": "e2ee-password" | "e2ee-decrypt" for those configuration failures, A9 §4) / {"state":"stopping"}.
+//   503 {"state":"degraded"} (with "reason": "e2ee-password" | "e2ee-decrypt" | "sync-auth" for those configuration failures, A9 §4, A11) / {"state":"stopping"}.
 // `/status` (backend network only, A7 §5) is the instant fact: {apiUp, searchReady, outageSince?, lastSync?: {startedAt, finishedAt,
 // result, error?}}; `lastSync` there is the last attempt, and `error` is our own label. M3-S5 extends it.
 // Nothing of the CLI's Data API is relayed (the gateway is opt-in and M3); every other path is 404.
