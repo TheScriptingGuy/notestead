@@ -2,7 +2,7 @@
 
 The supervisor runs the pinned Joplin CLI (`joplin`, exact version from `upstream/joplin-version.json`, installed from
 this repository's `yarn.lock`) under a small Node process (ADR-0003). It configures one CLI profile, performs an
-initial `sync` and `e2ee decrypt`, then serves the CLI's REST Data API on `127.0.0.1:41184` inside the container.
+initial `sync` and `e2ee decrypt`, then serves the CLI's REST Data API on `127.0.0.1:8091` inside the container.
 
 Scope so far: the initial cycle (M1-S5), the supervised lifecycle with backoff and `degraded` (M3-S1), and the cycles
 with their triggers, request queueing, a token per cycle, serve-back, `/healthz` during cycles and a minimal `/status`
@@ -65,7 +65,7 @@ the volume on an encrypted disk.
   never CLI or server text. `searchReady` is false whenever `apiUp` is false and from every `server start` until upstream's
   search index has caught up: 11 s after `/ping` and a probe (`GET /events`, then `GET /search?query=id:<newest new note>`),
   or 120 s at the latest (one warning line).
-- The CLI's Data API listens on `127.0.0.1:41184` only, so nothing outside the container's network namespace reaches it.
+- The CLI's Data API listens on `127.0.0.1:8091` only, so nothing outside the container's network namespace reaches it.
   In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token. `{ search: true }` holds the call until `searchReady`
   and `{ resource: id }` holds it while that attachment's blob is still being downloaded and decrypted (polled every 1 s);
   both inside the one `CYCLE_QUEUE_TIMEOUT` from the call's arrival, then a 503 with `Retry-After`.
