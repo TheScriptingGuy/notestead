@@ -5,7 +5,8 @@
 // device seeding is needed. Tokens are read from the profile's settings.json and kept in the test's memory only.
 //   ac8-restart  the headless container (podman restart: a new supervisor on the same profile volume): T1 answers 200 and is in
 //                log-clipper.txt before (controls); after the restart T2 ≠ T1, both 32 bytes; log-clipper.txt holds no T1 before
-//                any request of ours; T1 → 403 (NEG), T2 → 200, and log-clipper.txt then holds T2 (control); the container's
+//                any request of ours (our T1 request is logged by the CLI too, so it is checked before it); T1 → 403 (NEG),
+//                T2 → 200, and log-clipper.txt then holds T2 (control); the container's
 //                stdout/stderr holds neither token and no unredacted `token=`.
 //   ac8-cycle    the in-process supervisor with the real pinned CLI (the M3-S3 harness): a requested stop-the-world cycle rotates
 //                the token the same way (T1 → 403 after it, T2 → 200, log-clipper.txt truncated), and no supervisor line holds
@@ -79,7 +80,8 @@ describe('M3-S4 M3-AC8 token rotation and log-clipper.txt', () => {
 			expect(after.ping).toBe(true);
 			expect(after.clipperBefore).toEqual([false, expect.any(Boolean)]); // T1 gone before any request of ours
 			expect(after.statuses).toEqual([403, 200]); // NEG: the previous token is rejected
-			expect(after.clipperAfter).toEqual([false, true]); // control: the CLI logs into the truncated file
+			// Control: the CLI logs into the truncated file. (Our own T1 request is logged too, so T1 is only checked before it.)
+			expect(after.clipperAfter[1]).toBe(true);
 
 			const out = podman(['logs', h.name], { allowFail: true });
 			for (const [stream, text] of [['stdout', out.stdout], ['stderr', out.stderr]] as const) {
