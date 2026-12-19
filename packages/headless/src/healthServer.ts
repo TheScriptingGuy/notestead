@@ -4,8 +4,8 @@
 //   200 {"state":"ready","lastSync":"<ISO-8601 UTC>"} while it serves,
 //   200 {"state":"syncing","lastSync","since"} while it is down inside a cycle, a crash recovery or a serve-back,
 //   503 {"state":"stalled","lastSync","since"} when that lasts longer than HEALTH_STALL_AFTER,
-//   503 {"state":"degraded"} / {"state":"stopping"}.
-// `/status` (backend network only, A7 §5) is the instant fact: {apiUp, outageSince?, lastSync?: {startedAt, finishedAt,
+//   503 {"state":"degraded"} (with "reason": "e2ee-password" | "e2ee-decrypt" for those configuration failures, A9 §4) / {"state":"stopping"}.
+// `/status` (backend network only, A7 §5) is the instant fact: {apiUp, searchReady, outageSince?, lastSync?: {startedAt, finishedAt,
 // result, error?}}; `lastSync` there is the last attempt, and `error` is our own label. M3-S5 extends it.
 // Nothing of the CLI's Data API is relayed (the gateway is opt-in and M3); every other path is 404.
 import { createServer } from 'node:http';
@@ -15,7 +15,8 @@ import type { SyncStatus } from './syncStrategy.ts';
 export const defaultStallAfterMs = 900_000;
 
 export const healthBody = (status: SyncStatus, nowMs: number = Date.now(), stallAfterMs: number = defaultStallAfterMs): { code: number; body: Record<string, string> } => {
-	if (status.state === 'stopping' || status.state === 'degraded') return { code: 503, body: { state: status.state } };
+	if (status.state === 'degraded') return { code: 503, body: { state: 'degraded', ...(status.degradedReason ? { reason: status.degradedReason } : {}) } };
+	if (status.state === 'stopping') return { code: 503, body: { state: status.state } };
 	// Before the first success nothing is served: starting (M1-AC15), however long it takes.
 	if (!status.lastSync) return { code: 503, body: { state: 'starting' } };
 	if (status.state === 'serving') return { code: 200, body: { state: 'ready', lastSync: status.lastSync } };
@@ -26,6 +27,7 @@ export const healthBody = (status: SyncStatus, nowMs: number = Date.now(), stall
 
 export const statusBody = (status: SyncStatus): Record<string, unknown> => ({
 	apiUp: status.apiUp,
+	searchReady: status.searchReady,
 	...(status.outageSince ? { outageSince: status.outageSince } : {}),
 	...(status.lastAttempt ? { lastSync: status.lastAttempt } : {}),
 });

@@ -20,6 +20,11 @@ export interface SyncStatus {
 	state: SyncState;
 	// ISO-8601 UTC time of the last successful sync (Date#toISOString), once there has been one.
 	lastSync?: string;
+	// ADR-0003 A9 §2: upstream's search index has caught up with the data this `server start` serves. False whenever `apiUp`
+	// is false and from every start until the 11 s floor and the probe have passed (or 120 s, fail-open).
+	searchReady: boolean;
+	// Why the state is `degraded`, when it is one of our configuration failures (A9 §4).
+	degradedReason?: 'e2ee-password' | 'e2ee-decrypt';
 	// True exactly while `server start` answers /ping (false before the first success and from step 3 of a cycle to step 7).
 	apiUp: boolean;
 	// When the Data API went down, only while it is down after the first success (A6: the /healthz `since`).
@@ -47,6 +52,8 @@ export interface SyncStrategy {
 	busy(): boolean;
 	// Runs `fn` against the Data API at once while it is up, and queues it from a cycle's drain until the new server
 	// answers; after CYCLE_QUEUE_TIMEOUT a queued call is refused with a SyncingError (503) and `fn` never runs.
-	withApi<T>(fn: (api: ApiAccess) => Promise<T>, options?: { write?: boolean }): Promise<T>;
+	// `search` holds the call until `searchReady` (A9 §3); `resource` holds it while that resource's blob is still encrypted
+	// (A9 §1); both inside the one CYCLE_QUEUE_TIMEOUT.
+	withApi<T>(fn: (api: ApiAccess) => Promise<T>, options?: { write?: boolean; search?: boolean; resource?: string }): Promise<T>;
 	stop(): Promise<void>;
 }

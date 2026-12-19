@@ -10,7 +10,8 @@
 // test can change them between cycles (absent keys keep the M3-S1 behaviour):
 //   "sync": "ok" | "no-completed" (exit 0 without the report's Completed line: a negative verdict) | "crash" (exit 1);
 //   "syncMs": how long `sync` runs before it ends (default 0);
-//   "decrypt": "ok" | "crash" (exit 1);
+//   "decrypt": "ok" | "crash" (killed by SIGKILL, like the OOM killer: a crash under ADR-0003 A3) | "exit-1" (exit 1: since
+//     A9 §4 a configuration failure, `e2ee-decrypt`, not a crash; M3-S3 dispute D2);
 //   "serverCrashStarts": [n, …]: the n-th `server start` (1-based, counted in <profile>/server-starts) exits 1 at once.
 // `server start` also answers every other path: 200 {"ok":true,"server":<pid>} when ?token= is the api.token it was
 // started with (from imported.json), else 403, so a test can tell which server, with which token, answered.
@@ -58,7 +59,12 @@ if (name === 'config' && command.includes('--import')) {
 	if (control.sync === 'crash') process.exit(1);
 	if (control.sync !== 'no-completed') process.stdout.write('Completed: 16/12/2026 08:00 (0s)\n');
 } else if (name === 'e2ee decrypt') {
-	if (control.decrypt === 'crash') process.exit(1);
+	if (control.decrypt === 'crash') {
+		recordEnd(null, 'SIGKILL');
+		process.removeAllListeners('exit');
+		process.kill(process.pid, 'SIGKILL');
+	}
+	if (control.decrypt === 'exit-1') process.exit(1);
 } else if (name === 'server start') {
 	const counter = join(profile, 'server-starts');
 	const n = (existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0) + 1;

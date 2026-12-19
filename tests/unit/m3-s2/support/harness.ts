@@ -138,6 +138,10 @@ export interface BootOptions {
 	env?: Record<string, string>;
 	// The target check; true = passes; may be async (a slow check, ADR-0003 A7 §2). Default: always passes.
 	target?: (phase: string) => Probe | boolean | Promise<Probe | boolean>;
+	// M3-S3: extra runSupervisor options (seams such as probeSearchIndex, probeResource), passed through as given.
+	options?: Record<string, unknown>;
+	// M3-S3 (ADR-0003 A9 §5): the e2ee_master_password secret file's content; null = no file. Default: a value.
+	masterSecret?: string | null;
 }
 
 export interface Harness {
@@ -145,28 +149,28 @@ export interface Harness {
 	// For afterEach.
 	cleanup: () => Promise<void>;
 	// Boots expecting a refusal (configuration error): returns the exit codes, log and whether a CLI command ran.
-	bootRefused: (env: Record<string, string>) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
+	bootRefused: (env: Record<string, string>, masterSecret?: string | null) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
 }
 
 export const makeHarness = (prefix: string): Harness => {
 	let dir = '';
 	let sup: ExpectedSupervisor | null = null;
 
-	const prepare = (): { secretsDir: string; profileDir: string } => {
+	const prepare = (masterSecret: string | null = 'nstm3s2masterpw Δ$x!'): { secretsDir: string; profileDir: string } => {
 		jest.useFakeTimers({ now: pinned, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
 		dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
 		const secretsDir = join(dir, 'secrets');
 		const profileDir = join(dir, 'data', 'profile');
 		mkdirSync(secretsDir);
 		writeFileSync(join(secretsDir, 'joplin_password'), 'nstm3s2syncpw Δ$x!\n');
-		writeFileSync(join(secretsDir, 'e2ee_master_password'), 'nstm3s2masterpw Δ$x!');
+		if (masterSecret !== null) writeFileSync(join(secretsDir, 'e2ee_master_password'), masterSecret);
 		return { secretsDir, profileDir };
 	};
 
 	const baseEnv = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'm3s2@example.com', PATH: process.env.PATH };
 
 	const boot = async (options: BootOptions = {}): Promise<Ctx> => {
-		const { secretsDir, profileDir } = prepare();
+		const { secretsDir, profileDir } = prepare(options.masterSecret);
 		const lines: string[] = [];
 		const exits: { code: number; t: number }[] = [];
 		const checks: CheckCall[] = [];
@@ -190,7 +194,8 @@ export const makeHarness = (prefix: string): Harness => {
 			pid: 4242,
 			write: line => lines.push(line),
 			exit: code => exits.push({ code, t: Date.now() }),
-		});
+			...(options.options ?? {}),
+		} as ExpectedOptions);
 		if (!s) throw new Error(`runSupervisor returned null (refused to start?); log:\n${lines.join('\n')}`);
 		sup = s;
 		await advance(0);
@@ -255,8 +260,8 @@ export const makeHarness = (prefix: string): Harness => {
 		return ctx;
 	};
 
-	const bootRefused = async (env: Record<string, string>): Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }> => {
-		const { secretsDir, profileDir } = prepare();
+	const bootRefused = async (env: Record<string, string>, masterSecret?: string | null): Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }> => {
+		const { secretsDir, profileDir } = prepare(masterSecret);
 		const lines: string[] = [];
 		const exits: number[] = [];
 		const cli = new FakeCli(healthy);

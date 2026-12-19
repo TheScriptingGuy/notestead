@@ -16,7 +16,6 @@ export interface TriggersOptions {
 	intervalMs: number;
 	debounceMs: number;
 	spacingMs?: number;
-	log: (line: string) => void;
 }
 
 export class Triggers {

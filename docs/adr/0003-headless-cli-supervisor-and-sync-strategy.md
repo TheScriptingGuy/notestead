@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -66,6 +66,7 @@ Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 
      Each CLI process start costs ~4.5 s on the Pi. The outage is reported by `/status` (`outageMsP50/P95`).
    - **Search readiness:** after `/ping`, the upstream search index catches up ~10 s later (`SearchEngine.scheduleSyncTables` 10 s timer). The supervisor reports `searchReady` separately and holds `search_notes`/`/search` calls until it is true.
+     - *(A9 §2–§3, 2026-12-18)* How the supervisor learns it (a floor of 11 s after `/ping`, then a `GET /search?query=id:<X>` probe for the newest note created since the last confirmed start), the 120 s fail-open bound, and the hold's single `CYCLE_QUEUE_TIMEOUT` bound.
 3. **Rejected as a default by S3 (kept as a documented experiment only):** run the CLI's interactive mode (`joplin` without a command, which gives `hasGui() = true` and therefore desktop-like services) under a pseudo-terminal. Start the API with `:server start --exit-early` and trigger sync with `:sync`. S3 showed that the API does stay up and the in-process services do run (DecryptionWorker, FTS indexing). But keystroke injection was unreliable: the first attempt misparsed the commands, and in the second `:sync` silently didn't run. There is no machine-readable status. NO-GO.
 4. **Not adopted: in-process hooks into CLI internals** (`reg.setupRecurrentSync`, `DecryptionWorker.instance()`, `SearchEngine.scheduleSyncTables`). This would mean a Node host that `require`s `joplin/app/*` and `@joplin/lib` services. It is reconsidered only if the stop-the-world outage proves unacceptable to the user, and then only behind `SyncStrategy` with a dedicated contract suite.
 5. **Opt-in Data API gateway** (`DATA_API_GATEWAY=true`): the supervisor exposes the **same REST Data API** (same routes and shapes) to LAN clients through `web` at `/api/*`.
@@ -75,7 +76,7 @@ Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
    - This is how the stack delivers "the same REST API the desktop app exposes" without exposing the CLI's port or token.
 6. **Configuration** comes from env plus secrets:
    - `JOPLIN_SERVER_URL` (internal path via `web:8089`), the username
-   - the secrets `joplin_password` and `e2ee_master_password`
+   - the secrets `joplin_password` and `e2ee_master_password` (*A9 §5, 2026-12-18:* the latter is optional; absent means the account doesn't use E2EE)
    - the `mcp_token` and `gateway_token` secrets
    - `SYNC_INTERVAL`, `WRITE_DEBOUNCE`, `CYCLE_QUEUE_TIMEOUT` (ranges: A7 §1, M3-AC4; `HEALTH_STALL_AFTER`: A6)
 
@@ -436,3 +437,106 @@ Where the attempt failed doesn't matter: the target check, `config --import`, `s
 - §4:
   - `ra05` (unit): `rate-limited:7200` makes the next check wait 3600 s (none before, ± slack). **Control:** `rate-limited:3599` waits 3599 s.
   - `q04` (unit): `CYCLE_QUEUE_TIMEOUT` of 0, −1, 1.5, `x` or empty exits 64 naming the setting, before any CLI command. **NEG:** 1 is accepted (90 is `q03`'s).
+
+## Amendment (2026-12-18, M3-S3 rulings)
+These answer Q-S3-1 … Q-S3-8 and finding F-S3-1 of `docs/test-plans/M3-S3.md` (branch `feat/M3-S3-e2ee-search` at `2544c2a`). Upstream is read at the pins in `upstream/joplin-version.json` (tag `cli-v3.7.1` for the CLI and `@joplin/lib`; `v3.7.21` for the docs under `readme/`). §1 corrects the mechanism behind F-S3-1 and left the wording of M3-AC5 to the user (**O16**), because every option changes either the promise or the outage; *the user chose option A on 2026-12-18* (ARCHITECTURE §14.3). §2–§7 are architect rulings: they change no user-facing default and no CLAUDE.md rule; §4 adds a supported configuration (an account without E2EE) without changing any existing behaviour for E2EE accounts.
+
+### A9. Attachment blobs, search readiness, E2EE classification, accounts without E2EE
+
+**1. F-S3-1: attachment blobs arrive *seconds after* the cycle, fetched by the serving `server start`, not one cycle late (Q-S3-8).**
+
+*What the code does* (read at `cli-v3.7.1`; not traced):
+- `joplin sync` downloads blobs after the sync with `ResourceFetcher.fetchAll()` (`upstream:packages/app-cli/app/command-sync.ts:250-254`), which only queues resources whose metadata is already decrypted (`Resource.needToBeFetched`: `encryption_applied = 0 AND fetch_status = IDLE`, `upstream:packages/lib/models/Resource.ts:111-119`). A resource that arrives in this cycle still has encrypted metadata then, so its blob is not fetched. QA's reading is right up to here.
+- `e2ee decrypt --force` decrypts the metadata and skips the missing blob (`upstream:packages/lib/services/DecryptionWorker.ts:254-258`). It emits `resourceMetadataButNotBlobDecrypted` (`:265-266`), whose handler schedules a fetch 1 s later (`upstream:packages/lib/BaseApplication.ts:330-332`, `upstream:packages/lib/services/ResourceFetcher.ts:283-290`), but the command ends with `process.exit(0)` first (`upstream:packages/app-cli/app/app.ts:431-436`).
+- **Every CLI process, `server start` included, starts the `ResourceFetcher` at boot, outside the `hasGui()` gates** (`upstream:packages/lib/BaseApplication.ts:924-931`; `ResourceFetcher.start()` → `autoAddResources(10)`, `ResourceFetcher.ts:261-264`, refilled by `processQueue_`, `:204-214`). So the `server start` of step 6 finds the resource (metadata now decrypted, `fetch_status` idle), downloads its blob through upstream's own sync client, and on `downloadComplete` with `encrypted: true` schedules the `DecryptionWorker` 1 s later (`BaseApplication.ts:324-328`, `ResourceFetcher.ts:155`, `DecryptionWorker.ts:100-109`), which decrypts the blob in that process. `sync.resourceDownloadMode` defaults to `always` (`upstream:packages/lib/models/settings/builtInMetadata.ts:458-459`), so no `resources_to_download` condition applies.
+- *Consistent with QA's RED logs* (`test-results/contract/m3-s3/…`, not a measurement): `ac5-01` read the file 0.2 s after `/ping` (ENOENT, the 500); in `ac6-neg-l6` the second cycle's decrypt printed `Decrypted items: 0` although the seed's attachment blob had not been decrypted in the first cycle, and in `ac5-02` the second decrypt counted only the 6 new items. Under the "one cycle late" model each would have counted the seed's blob. Under this model the serving process had already fetched and decrypted it.
+
+*Consequences:* the file of an attachment synced in cycle N becomes readable a few seconds after cycle N's `/ping`, while the Data API serves (time not yet measured; it grows with the blob size). Until then `GET /resources/:id/file` answers 500 (ENOENT) and the resource reads `encryption_blob_encrypted: 1`. A download that fails (the target blips) leaves `fetch_status = ERROR`, and upstream never retries it by itself; only a GUI "retry" (`upstream:packages/lib/services/ReportService.ts:334-348`) or a remote change of the resource (`upstream:packages/lib/Synchronizer.ts:1082`) resets it. That is pre-existing upstream behaviour for every CLI user, but serve-back (A6 §3, A8 §1) during a target outage makes it likelier. Stated as limitation **L28**; upstream-first **U33**.
+
+*Options for M3-AC5* (**O16**, decided by the user on 2026-12-18: **option A**):
+- **A. Keep the cycle; reads of a pending file wait for it (recommended; chosen).** The cycle stays as it is (no extra outage, no extra login of ours). Notestead's file reads (M3-S6 gateway `GET /resources/:id/file`, M4-S5 attachment tools, and in M3-S3 the strategy seam below) **hold** a call for one resource while that resource reads `encryption_applied: 0` and `encryption_blob_encrypted: 1`, polling `GET /resources/:id?fields=encryption_applied,encryption_blob_encrypted` every 1 s, inside the call's one `CYCLE_QUEUE_TIMEOUT` bound from its arrival (§3); on expiry, the 503 / `isError` shape of A6 §4 with the text "the attachment is still being downloaded". M3-AC5 then reads "after one cycle … attachments have their files: a read of the file made right after the cycle waits until it is ready (at most `CYCLE_QUEUE_TIMEOUT`)". Seam: `strategy.withApi(fn, { resource: id })`. Raw reads of the CLI's port are not held (nothing outside the container reaches it, ADR-0008).
+- **B. A second `sync` and `decrypt` in every cycle.** The supervisor can't tell from public signals which cycles brought new resource metadata (only the decrypt's text says so), so it would run in every cycle: +~11 s outage on the Pi per cycle (16–19 s → 27–30 s, L7) and a third login per cycle by our cycle (A2's budget: ≤ 6 per minute at the 30 s spacing, still below 10). Large blobs then download inside the outage.
+- **C. Keep the gate closed after `/ping` until the cycle's new attachments are ready, capped at 30 s.** It keeps "after one cycle" literal for small files, adds the download time to the outage of cycles with attachments, and needs the same per-resource polling as A for every resource in the cycle's window.
+- Not an option: changing `sync.resourceDownloadMode`. The `encryption_applied = 0` condition is independent of it.
+
+*Decision (O16 = A, 2026-12-18).* The cycle is unchanged. The hold is the strategy seam `withApi(fn, { resource: id })`: while the resource reads `encryption_applied: 0` and `encryption_blob_encrypted: 1` the call is held, polling every 1 s, and `fn` runs when the blob is decrypted; the call's single `CYCLE_QUEUE_TIMEOUT` timer from its arrival (§3; default 60 s, at most 90 s) bounds queue and file wait together, then the A6 §4 / A7 §4 rejection with the text "the attachment is still being downloaded" (503 at `withApi` and on the gateway, `isError` in MCP). A resource whose download failed (L28) is rejected at the bound, never served as an error body or encrypted bytes. Calls without `{ resource }` and resources already decrypted are never held. M3-AC5, M3-AC11 and M4-S5 carry it. `ac5-01`/`ac5-02` read the file through the seam (QA updates them; options B and C are not built). A8 §1's decrypt-pending flag needs no "blob pending" counterpart under A or C: the blob is fetched and decrypted by whichever `server start` runs next, serve-back included.
+
+**2. `searchReady` (Q-S3-1): a time floor from upstream's index timer, plus an exact probe through two documented interfaces.**
+
+*Facts* (`cli-v3.7.1`): every CLI process arms `SearchEngine.scheduleSyncTables()` at boot (`upstream:packages/lib/BaseApplication.ts:935`), a 10 s timer (`upstream:packages/lib/services/search/SearchEngine.ts:179-190`), armed before `server start` binds its port. The run processes note changes in ascending change id, in batches of 10, each committed with its `lastProcessedChangeId` (`SearchEngine.ts:222-275`), and indexes each note's *current* row, skipping conflicts, encrypted, locked and trashed notes (`:243-246`). Two documented interfaces observe it without reading content or internals:
+- `GET /events?cursor=<n>` lists item changes (`item_type`, `item_id`, `type`) after a cursor (`readme/api/references/rest_api.md:534-542` at `v3.7.21`; `upstream:packages/lib/services/rest/routes/events.ts`).
+- The search filter `id:<note id>` (`readme/apps/search.md:38`) is answered from the index table (`notes_normalized`, `upstream:packages/lib/services/search/queryBuilder.ts:226-249, 289-292`), so `GET /search?query=id:<X>` returns X **only once X is indexed**.
+
+*The rule.* `searchReady` is `false` whenever `apiUp` is `false` and from every `server start` (cycle, serve-back, initial) until both hold:
+1. **Floor:** at least **11 s** have passed since `/ping` answered (upstream's 10 s timer, armed before the bind, plus 1 s). After the floor the run has started; for small deltas it has finished.
+2. **Probe:** let *W* be the change window `(indexedCursor, cursorAtPing]`, where `cursorAtPing` is the `cursor` of `GET /events` (no cursor parameter) read right after `/ping`, and `indexedCursor` is the `cursorAtPing` of the last `server start` whose readiness was confirmed (0 after a supervisor start). The supervisor pages `GET /events?cursor=…&fields=id,item_type,item_id,type` through *W* (at most 500 pages) and takes the note **creations** in it (`item_type` 1, `type` 1), newest first. The first of at most 10 candidates that still reads as indexable (`GET /notes/:id?fields=id,is_conflict,encryption_applied,is_locked,deleted_time` answers 200 with all four 0) is *X*. If there is an *X*, the probe passes when `GET /search?query=id:<X>&fields=id` returns it, polled every 500 ms from the floor. If there is none (an update-only cycle, or more than 500 pages), the floor alone decides.
+
+  Then `indexedCursor := cursorAtPing`. *W* covers both notes synced in the cycle and notes written through REST while the previous server served (L6), because those changes happened after the previous `cursorAtPing`.
+
+*Why X found means "caught up":* X is the newest creation in *W*, the run takes changes in ascending id, and it indexes each note's current row at its first change in the run. So every note created in *W* is indexed with its current content once X is. **Residual:** a note that was only *updated* in *W* after X's creation can be found with its previous content for the length of one or two batches; and in update-only cycles the floor alone decides, which a very large delta can outrun. Both last seconds and affect only search freshness, never data.
+
+*Fail-open bound.* If the probe has not passed **120 s** after `/ping`, `searchReady` turns true with one warning line (no note id, no query). A flag stuck at false would turn every search into a 503 (§3); late freshness is the lesser harm.
+
+*Cost and privacy.* A few `GET` requests per cycle to `127.0.0.1` with the internal token; ids and flags only, no titles or bodies, nothing logged but counts. The probe is cancelled when the gate closes or the server stops.
+
+*Rejected:* (a) the floor alone: correct for the S3-sized delta, early on large initial syncs, the case where an AI client most likely searches right after setup; (b) a sentinel note: writes into user data (A2); (c) `log.txt` (`Updated FTS table`): internal text, can hold titles (A1, A2); (d) the profile database (`item_changes` against `searchEngine.lastProcessedChangeId`): exact, but an internal schema and a second reader of the live profile, against CLAUDE.md's published-interfaces rule (A1 rejected it for settings).
+
+*Seam:* `probeSearchIndex?: (api, ctx: { pingAt, indexedCursor }) => Promise<{ ready: boolean; cursorAtPing?: number }>`, injectable like `pingTarget`; unit tests drive it, the default implements the rule. `/status.searchReady` is the flag (M3-AC9's field).
+
+**3. The search hold's bound (Q-S3-3): QA's proposal is accepted.** A call made with `withApi(fn, { search: true })` (and under option A, `{ resource: id }`) has **one** timer, `CYCLE_QUEUE_TIMEOUT`, from its arrival, covering the queue (gate closed) and the index (or blob) wait. On expiry it gets the A6 §4 / A7 §4 rejection (`{ status: 503, retryAfter, body }` at `withApi`; HTTP 503 on the gateway; an `isError` result in MCP), `fn` never runs. While the gate is open and only the index is awaited, `Retry-After` is `clamp(ceil((pingAt + 15 s − now) / 1000), 5, 60)`. Gate 1 (≤ 90 s) holds unchanged.
+
+**4. Classifying `e2ee-password` (Q-S3-2) and the `/status` label (Q-S3-6).**
+- *No non-text signal exists.* `e2ee decrypt --force` exits 1 both for a wrong password (`Master key is not loaded`, thrown via `upstream:packages/lib/services/DecryptionWorker.ts:168-172`) and for an account with no master key (`:157-180`); `app.ts:421-428` maps every command error to exit 1. The Data API is not running during the decrypt step, its `/master_keys` route is undocumented, and checking a master key ourselves would re-implement upstream's crypto.
+- *Decision: one consumed English line, the A1 precedent.* `joplin sync` prints `/!\ Your password is needed to decrypt some of your data. …` exactly when an enabled master key is not unlocked by the configured password, wrong or missing (`upstream:packages/app-cli/app/command-sync.ts:256-257`; `masterKeysWithoutPassword`, `upstream:packages/lib/services/e2ee/utils.ts:397-409`, via `findMasterKeyPassword`, `:142-153`), and never for an account without master keys. The supervisor matches `(^|\s)/!\\ Your password is needed to decrypt some of your data\.` in the attempt's `sync` output under `locale` `en_GB` (A1). A4's "no CLI text" rule stands where a status code exists (`sync-auth`); here none does.
+- *Classification* (a new `classifyE2ee` next to `judgeSync`, after a positive verdict):
+
+  | `e2ee_master_password` | `sync` printed the line | decrypt | outcome |
+  |---|---|---|---|
+  | set | no | exit 0 | success path |
+  | set | yes | exit 1 | **`e2ee-password`** |
+  | set | no | exit 1 | **`e2ee-decrypt`** (§5) |
+  | set | any | signal, other code, spawn error | crash (A3), as today |
+  | absent | yes | not run | **`e2ee-password`** (the secret is missing) |
+  | absent | no | not run | success path (§5) |
+
+  A set secret with the line printed and decrypt exiting 0 (a legacy key unlocked through the password cache) is the success path: decrypt is what decides.
+- *Behaviour:* `e2ee-password` and `e2ee-decrypt` are **configuration failures, not crashes** (QA's I-S3-2): the state becomes `degraded` with that `reason` at the first occurrence (`/healthz` 503 `{"state":"degraded","reason":"e2ee-password"}`, A6), attempts continue at one per 60 s (A3), the supervisor never exits for it, the crash window is untouched. A serve-back in this state **skips its decrypt** (it can only fail again); the pending flag stays set. Before the first success nothing is served (M1-AC15).
+- *Labels* (Q-S3-6): `/status.lastSync.error` is `e2ee:password` or `e2ee:decrypt`. M3-AC9's grammar gains the family `e2ee:(password|decrypt)`.
+- *Fail-safe on a bump:* if upstream rewords the line, a wrong password becomes `e2ee-decrypt` (still `degraded`, still no crash loop, a less precise reason); `ac5-neg` fails on the reason and points the bump's reviewer here.
+
+**5. Accounts without E2EE (Q-S3-4): the `e2ee_master_password` secret becomes optional.**
+- **Absent** means "this account does not use E2EE": `config --import` sets `encryption.masterPassword` to `""` (clearing an old value), and the cycle and the serve-back skip `e2ee decrypt`. If the account does use E2EE after all, the `sync` line of §4 classifies it as `e2ee-password` and the log says to provide the secret. An empty secret file is still refused at start (exit 64), as today.
+- **Set on an account without master keys** gives `e2ee-decrypt`, with one log line saying that decrypt found no key to unlock and that the secret should be removed if the account doesn't use E2EE (other causes: see the CLI log). It fails closed rather than serving, because the same exit also covers an unexpected decrypt error on an E2EE account, where serving would hand out encrypted items as if they were current.
+- A user who turns E2EE on later adds the secret and restarts (§6).
+- Unchanged for E2EE accounts with the secret set: the cycle is exactly M3-AC3's.
+
+**6. Recovery once a secret is fixed (Q-S3-5): restart the container; the supervisor does not re-read secrets.**
+- Podman and compose secrets are fixed for a container's lifetime, and file-backed ones are bind mounts that keep the old inode when an editor replaces the file, so a re-read would work for some edits and silently not for others. Restarting (`podman compose up -d`) is the documented, uniform path. The `degraded` log line and the deploy guide (M5) say so.
+- A3's one-per-60 s retry still recovers from fixes made *outside* the container: for `e2ee-password`, the master password changed on another device to the secret's value (the next `sync` brings the re-encrypted key); for `sync-auth`, the account's password (M3-AC18).
+- *Test:* after a wrong-password run reaches `degraded`, a supervisor restarted on **the same profile** with the right secret reaches `ready` and serves every item decrypted. This proves the wrong-password run left the profile and the account usable.
+
+**7. Search and file holds on every surface (Q-S3-7).** The hold belongs to the strategy (`withApi`), and every surface that searches uses it: MCP `search_notes` (upstream's tool through the passthrough, and the REST fallback) goes through `withApi(fn, { search: true })` (new **M4-AC21**), and so does the gateway's `GET /search` (added to **M3-AC11**). With O16 = A (2026-12-18), the gateway's `GET /resources/:id/file` (M3-AC11) and the M4-S5 attachment reads use `{ resource: id }`.
+
+**8. Login budget (A2) restated.** The serving `server start` logs in once (upstream's client, `upstream:packages/lib/JoplinServerApi.ts:86-115`; sessions are per process, `upstream:packages/lib/SyncTargetJoplinServer.ts:27`) when it has blobs to fetch (§1). A cycle that brings attachments therefore costs 3 logins (probe, `sync`, server), ≤ 6 per minute at the 30 s spacing, still below upstream's 10. This was already true before this ruling; it is now written down.
+
+**Upgrade impact.** New consumed interfaces (reuse map row 4):
+- the `sync` line `/!\ Your password is needed to decrypt some of your data.` under `en_GB` (§4);
+- `GET /events` with `cursor`, and the `id:` search filter (both documented, §2);
+- upstream's 10 s `scheduleSyncTables` timer at process start, as a floor (behaviour, §2);
+- the `server start` process fetching and decrypting pending blobs at boot (behaviour, §1).
+
+A bump that changes them fails these tests: `ac5-neg` (the line), `ac6-01`/`ac6-02` and `sr*` (search readiness), `ac5-01`/`ac5-02` (blobs). Failures are fail-safe (§2's 120 s bound, §4's fallback to `e2ee-decrypt`).
+
+**Upstream-first.**
+- **U33:** retry failed resource downloads automatically (for example, `ResourceFetcher.start()` resetting `FETCH_STATUS_ERROR` with a backoff, or `joplin sync` retrying them).
+- **U34:** machine-readable E2EE state from the CLI: distinct exit codes for "master key not loaded" and "no master key", or `e2ee status --json`. That would replace §4's text match.
+- U3 (indexing and decryption while `server start` runs) would remove §2.
+
+**Verification** (QA adds the cases; the IDs are suggestions):
+- §1 (O16 = A): `ac5-01`/`ac5-02` read the file through `withApi(fn, { resource: id })` and get the original bytes with no retry in the test; unit `rh01` (a held file read runs once the fake resource reads `encryption_blob_encrypted: 0`), `rh02` (expiry → 503 shape, `fn` never ran), NEG `rh03` (a resource with `encryption_blob_encrypted: 0` is not held). **Measurement (QA, next contract run, every option):** after `ac5-01`'s `ready`, poll the resource for 60 s and record the time to `encryption_blob_encrypted: 0` and the file's 200; this confirms §1's mechanism.
+- §2: `ac6-01`, `ac6-02`, `sr01`–`sr03` as committed; new unit `sr04` (never true before `pingAt` + 11 s), `sr05` (the probe never passes → true at `pingAt` + 120 s, one warning, no note id in it), `sr06` (no candidate → true at the floor), `sr07` (`indexedCursor` advances only on a confirmed start: a start stopped before readiness keeps the old window).
+- §3: unit `sr08` (a held search call with the flag stuck false → 503 at `CYCLE_QUEUE_TIMEOUT` from arrival, `fn` never ran; control: the flag turning true at `CYCLE_QUEUE_TIMEOUT` − 1 s runs it).
+- §4: `ac5-neg` as committed (with I-S3-2); unit table `e2ee01`–`e2ee06` for `classifyE2ee` (every row above), plus the labels `e2ee:password`/`e2ee:decrypt` and a serve-back in `e2ee-password` that starts no decrypt.
+- §5: contract `ac21-plain` (an account without E2EE, no master secret: `ready`, items readable, no `e2ee decrypt` child), `ac21-nosecret` (an E2EE account, no secret: `degraded: e2ee-password`, no decrypt child, items not in plaintext in the profile), `ac21-plain-secret` (an account without E2EE with a secret: `degraded: e2ee-decrypt`, never `crash-loop`).
+- §6: contract `ac5-recover` (§6's test).
+- §7: M4-AC21 (M4-S2) and M3-AC11's new case (M3-S6).
