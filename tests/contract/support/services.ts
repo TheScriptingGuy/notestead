@@ -36,7 +36,9 @@ export const startJoplinServer = async (stack: Stack, { role, host, testing, ali
 		host,
 		image: `${pin.server.image}:${pin.server.tag}`,
 		publish: [22300],
-		env: { APP_PORT: '22300', APP_BASE_URL: publicUrl, JOPLIN_IS_TESTING: testing ? '1' : undefined },
+		// MAX_TIME_DRIFT=0: no NTP query at boot (upstream app.ts exits when pool.ntp.org:123 does not answer, which made boots
+		// depend on outside UDP; a throwaway server's clock is the host's). Nothing under test reads the drift check.
+		env: { APP_PORT: '22300', APP_BASE_URL: publicUrl, JOPLIN_IS_TESTING: testing ? '1' : undefined, MAX_TIME_DRIFT: '0' },
 		args: aliases.flatMap(alias => ['--network-alias', alias]),
 		command: ['node', 'dist/index.js', '--env', 'dev', '--env-file', '/dev/null'],
 	});

@@ -20,6 +20,8 @@ services:
       APP_PORT: "22300"
       APP_BASE_URL: ${NST_PUBLIC_URL}
       JOPLIN_IS_TESTING: "1"
+      # No NTP query at boot (a pool.ntp.org timeout makes the server exit); see tests/contract/support/services.ts.
+      MAX_TIME_DRIFT: "0"
     ports:
       - "127.0.0.1::22300"
     networks:
