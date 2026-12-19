@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -637,3 +637,85 @@ These answer Q-S4-1 … Q-S4-4 of `docs/test-plans/M3-S4.md` (branch `feat/M3-S4
 - §2, integration (`tests/integration/m3-s4`): a stand-in mode `proxy-403` (`text/html`) → never `degraded`, attempts back off 1, 2, 4 … s; **control:** `forbidden` (the JSON 403) → `degraded`/`sync-auth`.
 - §3: `rr01`, `rr02`, `ac8-restart`, `ac8-cycle` as committed.
 - §4: nothing in S4; M3-AC22's tests in S5.
+
+## Amendment (2026-12-19, M3-F4 rulings)
+These answer Q-F4-1 and Q-F4-2 of `docs/test-plans/M3-F4.md` (branch `fix/M3-F4-port-held` at `f3ae601`). Upstream is read at `cli-v3.7.1`. The change is internal to the `headless` container: no new setting, no sysctl, no upstream patch, and nothing a user configures. That is why the architect rules here and does not ask the user.
+
+### A12. The Data API port sits outside the kernel's ephemeral range: 127.0.0.1:8091 instead of 41184
+
+**1. The defect (QA's finding, accepted as stated).**
+- 41184 lies inside Linux's default `net.ipv4.ip_local_port_range` (32768–60999). Every new network namespace starts with that default, whatever the host uses, so the `headless` container has it too.
+- Between a cycle's stop and the next `server start`, the kernel may give 41184 to any loopback client in the container as its source port. Examples are the compose healthcheck's `fetch` of `:8090`, and the supervisor's own `/ping`, which self-connects when source = destination.
+- Such a client socket blocks `listen()` for as long as it lives, including 60 s of TIME_WAIT. Client sockets carry no SO_REUSEADDR, so the server's own SO_REUSEADDR doesn't help. The result is EADDRINUSE, a crash (A3), and after five crashes `degraded`.
+- An old server never keeps serving with an old token: nothing listens while the port is held. The defect is an outage, not a leak.
+
+**2. Upstream facts this rests on (`cli-v3.7.1`).**
+- `api.port` is a public, CLI-only integer setting ("Specify the port that should be used by the API server"; `upstream:packages/lib/models/settings/builtInMetadata.ts:2127-2135`). `config --import` sets it like any other key.
+- When `api.port` is set, `ClipperServer.start()` uses it as is and does **no** port scan (`upstream:packages/lib/ClipperServer.ts:151-154`). It then calls `listen(port, '127.0.0.1')` (`:280`).
+- The scan `findAvailablePort` (41184 upward for `env` prod, 27583 upward for dev; `upstream:packages/lib/randomClipperPort.ts`) runs only when `api.port` is unset. It must stay unused:
+  - it would move the server to a port the supervisor doesn't ping;
+  - its `tcp-port-used` connects are themselves loopback clients.
+- `server start` first runs `isRunning()`, a `connect()` to `api.port` (`ClipperServer.ts:137-142`, `command-server.ts:47-51`). A self-connect there needs a source port equal to the destination port. With the destination outside the range, that can't happen.
+- The supervisor already imports `api.port` on every `config --import`, including the initial one at each container start (`packages/headless/src/stopTheWorldStrategy.ts:87`). A profile volume that still holds 41184 from an earlier version is therefore overwritten at the first start after the upgrade. No migration is needed.
+
+**3. Q-F4-2: the fix is (a), plus (c) reduced to a startup check that only logs. Option (b) is not required.**
+- **(a) The default Data API port becomes `8091`** (`defaults.dataApiPort` in `packages/headless/src/supervisor.ts`). Why this port:
+  - it is outside the default range (32768–60999);
+  - it is also outside the ranges operators commonly widen to: 49152–65535 (IANA dynamic), and 9000–65500 or 10000–65535 (common DB/high-load tunings);
+  - it is above 1024 (the CLI runs non-root);
+  - it is clear of upstream's dev start port 27583;
+  - it sits next to the container's other internal listeners: `web` `:8080`/`:8089`, the supervisor `:8090`.
+  - Every port a Notestead container listens on now lies below 32768. This is a standing rule for future listeners (ADR-0006).
+  - With this fix the kernel can never give the Data API port to a client socket, so the self-connect and the healthcheck's TIME_WAIT both become impossible. The fix needs no sysctl and no upstream change. The port never leaves the container, so users see no difference.
+- **(c) A startup check that never blocks.** Once, before the first `config --import`, the supervisor:
+  - reads `/proc/sys/net/ipv4/ip_local_port_range` and `/proc/sys/net/ipv4/ip_local_reserved_ports` (a comma-separated list of ports and `lo-hi` ranges, possibly empty);
+  - logs exactly **one warning line** if the Data API port is inside the range and not reserved, and logs nothing otherwise.
+  - The line says that a local client can take the port between cycles and make `server start` fail with EADDRINUSE. It names the two remedies: remove the container's `ip_local_port_range` override, or reserve the port (`--sysctl net.ipv4.ip_local_reserved_ports=8091`, compose `sysctls:`). It contains no secret.
+  - If either file can't be read or parsed (a runtime without them, gVisor), the supervisor logs nothing and carries on.
+  - The check is a pure function (the port and the two file contents in, the line or nothing out), so it can be unit-tested. It never changes the state, `/healthz` or the crash count. It runs once only, because an unprivileged container can't change its own sysctls while it runs.
+  - The supervisor does **not** pick a port dynamically. A fixed port keeps the gateway (M3-AC11), the tests and the docs simple. The warning plus the reserve sysctl covers the rare widened range.
+- **(b) `ip_local_reserved_ports` is not part of the default deployment.** It would add a line to every user's compose file and `docker run` command for a port that (a) already moves out of reach. It stays the documented remedy in the warning, for operators who widen the range. The M5 run docs mention it next to the healthcheck advice.
+- **Rejected, as QA says:** retry or back off on EADDRINUSE (the port stays taken for up to 60 s, and every new client can take it again), and pinging less often (lower odds, same defect).
+
+**4. Must the port be configurable? No.**
+- The container's network namespace is private (no pod, ADR-0006). The only other listeners in it are ours, so there is nothing to collide with.
+- The one case a different port would solve, an operator range that covers 8091, is solved better by reserving the port. That needs no new setting and no support surface.
+- `dataApiPort` stays a code-level option for tests (integration tests already pass `freePort()`). No env var is added. If a real need appears later, adding a `DATA_API_PORT` setting is a user-facing change and comes back as an open question.
+
+**5. If the operator's range was widened to cover 8091.**
+- The defect returns, as rare as before (odds per connection about 1 in the size of the range; only connections made while no server holds the port count).
+- The startup warning names the cause and both remedies before anything fails. If an EADDRINUSE happens anyway, the crash counting and `degraded` of A3 apply unchanged.
+- Host networking (`network_mode: host`) is unsupported and out of scope. It would put the Data API on the host's loopback (against ADR-0006/0008), and the host's range would apply.
+
+**6. The healthcheck and the readiness ping stay as they are.**
+- Neither can take a port outside the range. The ping's destination port is outside the range too, so it can't self-connect.
+- The ping interval (250 ms) stays as built. A 10 ms poll is no longer an F4 risk, but changing it remains a dispute-first change (M3-S2 process note).
+- The production healthcheck advice (M5-AC16: a lighter command, or a longer timeout with retries) is a separate matter and stays open.
+
+**7. Q-F4-1: wording.** QA's broader cause is right. The holder is any socket in the container's network namespace, not only a process the supervisor spawned. The final F4 criteria are below. QA copies them into the test plan.
+- **F4-AC1.** After any stop the supervisor performs, no process listens on the Data API port until the supervisor starts the next `server start`. *(contract; control: the watcher saw ≥ 1 listener)*
+- **F4-AC2.** Every `server start` the supervisor spawns is reaped (gone from `/proc`, zombies included) before the next one starts. *(contract)*
+- **F4-AC3.** A `server start` the supervisor spawns never fails with EADDRINUSE because of any socket in the container's network namespace. With the container's default sysctls, the Data API port (default 8091) lies outside `ip_local_port_range`, so the kernel can never give it to a client socket as its source port. *(contract: `f4-c01` port facts, with P = 8091 and P outside the range; `f4-c02` the magnified loopback sweep around 41184 shows no EADDRINUSE, three `ready`, the E2EE note served. Negative controls: `f4-k01-*` (the mechanism) and `f4-k01-reserved`.)*
+- **F4-AC4.** At start the supervisor logs exactly one warning line when the Data API port is inside the container's `ip_local_port_range` and not in `ip_local_reserved_ports`. The line names both remedies and carries no secret. It logs no such line otherwise, and nothing when the files are unreadable. The warning never changes the state, `/healthz` or the crash count. *(unit: the pure check over range and reserved-list strings, including the boundaries `lo`/`hi`, a single port, a `lo-hi` entry, an empty list, unparsable input. Contract: one headless run with `--sysctl net.ipv4.ip_local_port_range="1024 60999"` → the line appears; negative controls: the default run (`f4-c01`) shows no line, and the widened range plus `--sysctl net.ipv4.ip_local_reserved_ports=8091` shows no line.)*
+
+**Seams (for QA and the SE).**
+- The SE changes:
+  - `defaults.dataApiPort` to 8091;
+  - adds the check (§3);
+  - updates the `41184` mentions in `packages/headless/README.md` and the comment in `supervisor.ts`.
+- QA owns the test side and decides the details:
+  - the harness constant `dataApiPort` in `tests/contract/support/headless.ts`;
+  - the in-container fixtures that hard-code 41184 (better: they take the port as an argument);
+  - the watcher's `ports`;
+  - the comments in `tests/stack/compose*.yaml`;
+  - the unit harnesses that pass 41184 explicitly (they may keep doing so; they test no default).
+  - `f4-c02` keeps its window around 41184 on purpose: the defect's original port, inside the default range.
+- Integration tests that run the supervisor on the host keep `freePort()`. The host's loopback and its range are out of scope.
+
+**Upgrade impact.**
+- One more consumed behaviour: a set `api.port` is used as is, with no scan (reuse map row 5 already lists `api.port`).
+- If upstream started scanning anyway, or ignored `api.port`, the CLI would listen on 41184+ while the supervisor pings 8091. The initial attempt would then never become ready, which fails safe (nothing reachable serves), and `f4-c01` and every contract `ready` wait would fail on the bump.
+
+**Upstream-first.** Nothing to propose: upstream's setting already does what we need. A note for the docs at most: the CLI's default 41184 is inside Linux's ephemeral range, and a headless `server start` that restarts often should set `api.port` below 32768.
+
+**Verification.** F4-AC1–AC4 as worded in §7: `f4-k01-*`, `f4-c01`, `f4-c02`, `f4-c03`, `ac19-healthz-cycles` and `ac20-serve-back` with `ports: [dataApiPort]`, plus QA's new unit and contract cases for F4-AC4. The IDs are QA's to choose.

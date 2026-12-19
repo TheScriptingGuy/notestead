@@ -1,7 +1,7 @@
 # ADR-0008: Security model: secrets, Data API token, file:// download guard, MCP exposure
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace). Proposed in Phase A (2026-10-03).
 
 ## Context
 Four facts from upstream drive this ADR (verified at `cli-v3.7.1` unless noted):
@@ -76,7 +76,7 @@ A fifth fact since gate 1: 5. **The HTTPS front is Cloudflare Tunnel** (ADR-0006
   - read-only root filesystem, `tmpfs` for `/tmp`
   - `--cap-drop=ALL` and `no-new-privileges`
   - memory limits
-- **Separate network namespaces:** no shared pod. In a pod, `127.0.0.1:41184` would be reachable from the `web` container.
+- **Separate network namespaces:** no shared pod. In a pod, `127.0.0.1:8091` (the Data API; 41184 before ADR-0003 A12) would be reachable from the `web` container.
 
 ## Alternatives considered
 - **Reuse upstream as-is (expose the CLI Data API port to the LAN with its token).** The CLI can't bind anything but `127.0.0.1`. Even if it could, the token would travel in query strings through proxies and logs, and `POST /notes` would be reachable with untrusted bodies. Rejected.
