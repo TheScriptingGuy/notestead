@@ -10,6 +10,10 @@
 //   ac9-pin-refusal-container  NEG: the same image with a fixture pin (syncVersion 4) mounted over its pin file
 //     (/app/upstream/joplin-version.json, §Seams) exits with code 3, logs one line naming syncVersion 3 and 4, starts no CLI child.
 //     Control: the same mount with syncVersion 3 (only that field differs) runs and opens its health endpoint.
+//   ac9-sync-version-oracle  ADR-0003 A13 §1, the drift oracle: in the image as built, `joplin --profile <throwaway on /tmp> version`
+//     under LC_ALL=LANG=C.UTF-8 prints exactly one `Sync Version: N` line; N = the repository pin's syncVersion; N =
+//     readCliSyncVersion(<the image's joplin package>) (the supervisor's text read); N = the image's own pin file (the pin the
+//     supervisor reads at /app/upstream/joplin-version.json). Catches a stale `syncVersion: 3,` literal left in Setting.js.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +21,7 @@ import { join } from 'node:path';
 import { alwaysKeys, isoUtc, readPin } from '../../support/statusContract.ts';
 import { backClient, createBack, createUser, execIn, headlessImage, healthPort, removeBack, startHeadless, startObserver, startStack, stopContainer, stopHeadless, waitForReady } from '../support/headless.ts';
 import type { Back, Headless, HeadlessStack, User } from '../support/headless.ts';
-import { containerLogs, containerState, createStack, exitedWith, podman, teardownStack, waitFor } from '../support/podman.ts';
+import { containerLogs, containerState, createStack, exitedWith, podman, runId, runLabel, teardownStack, testLabel, waitFor } from '../support/podman.ts';
 import type { Stack } from '../support/podman.ts';
 
 const minute = 60_000;
@@ -44,6 +48,26 @@ const isStatusBody = (text: string): boolean => {
 	const v = json(text);
 	return v !== null && ('apiUp' in v || 'cliVersion' in v || 'lastSuccessAt' in v);
 };
+
+// Runs in the image (node, as the supervisor): `joplin version` on a throwaway profile, the supervisor's reader, the image's pin.
+// Prints one `RESULT <json>` line. The reader and the image pin are reported as values or as the first line of their error.
+const oracleScript = `
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+const req = createRequire('/app/packages/headless/package.json');
+const dir = dirname(req.resolve('joplin/package.json'));
+const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+const bin = join(dir, typeof manifest.bin === 'string' ? manifest.bin : manifest.bin.joplin);
+const profile = mkdtempSync('/tmp/nst-oracle-');
+const r = spawnSync(process.execPath, [bin, '--profile', profile, 'version'], { env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8' }, encoding: 'utf8', timeout: 180000 });
+const first = e => String((e && e.message) || e).split('\\n')[0];
+let reader = null, readerError = null, imagePin = null, imagePinError = null;
+try { const m = await import('/app/packages/headless/src/versionGuard.ts'); reader = m.readCliSyncVersion(dir); } catch (e) { readerError = first(e); }
+try { imagePin = JSON.parse(readFileSync('${imagePinPath}', 'utf8')).syncVersion; } catch (e) { imagePinError = first(e); }
+console.log('RESULT ' + JSON.stringify({ status: r.status, signal: r.signal, stdout: r.stdout, stderr: (r.stderr || '').slice(-800), reader, readerError, imagePin, imagePinError }));
+`;
 
 describe('M3-S5 /status and the syncVersion refusal in the headless image', () => {
 	let stack: Stack | undefined;
@@ -182,4 +206,16 @@ describe('M3-S5 /status and the syncVersion refusal in the headless image', () =
 			stopHeadless(hs, control);
 		}
 	}, 30 * minute);
+	test('ac9-sync-version-oracle: `joplin version` in the image prints one "Sync Version: N"; N = the pin = readCliSyncVersion = the image\'s pin file', () => {
+		const r = podman(['run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--cap-drop=ALL', '--security-opt', 'no-new-privileges',
+			'--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, '-e', 'HOME=/tmp', '--entrypoint', 'node', headlessImage(),
+			'--input-type=module', '-e', oracleScript], { allowFail: true, timeoutMs: 5 * minute });
+		const line = r.stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop();
+		if (!line) throw new Error(`the oracle printed no result (exit ${r.code}): ${`${r.stdout}\n${r.stderr}`.slice(-1500)}`);
+		const o = JSON.parse(line.slice('RESULT '.length)) as { status: number | null; signal: string | null; stdout: string; stderr: string; reader: unknown; readerError: string | null; imagePin: unknown; imagePinError: string | null };
+		const printed = [...o.stdout.matchAll(/^Sync Version: (\d+)$/gm)].map(m => Number(m[1]));
+		// The published interface first: this part holds before M3-S5 is built (the oracle itself works).
+		expect({ exit: o.status, signal: o.signal, printed, stderr: o.status === 0 ? '' : o.stderr }).toEqual({ exit: 0, signal: null, printed: [readPin().syncVersion], stderr: '' });
+		expect({ reader: o.reader ?? o.readerError, imagePin: o.imagePin ?? o.imagePinError }).toEqual({ reader: printed[0], imagePin: printed[0] });
+	}, 10 * minute);
 });
