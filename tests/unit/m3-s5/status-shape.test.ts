@@ -9,7 +9,7 @@
 //   st04 queuedRequests counts the calls waiting at the closed gate: 0 serving, 3 while three calls wait in a cycle, 0 once
 //        they ran; with CYCLE_QUEUE_TIMEOUT=1 a refused call no longer counts.
 //   st05 outageMsP50/P95 are the measured cycle outages (SIGTERM to /ping, A7 §2): one 10 s cycle → both 10 000 ms; cycles of
-//        10, 20, 30 s → p50 20 000 ms, p95 in [20 000, 30 000] and ≥ p50. The initial attempt is not a cycle.
+//        10, 20, 30 s → p50 20 000 ms, p95 30 000 ms (nearest-rank, ADR-0003 A13 §5), integers. The initial attempt is not a cycle.
 //   st06 NEG (A8 §1): a failed cycle that is served back is not a measured cycle: p50/p95 are unchanged.
 //   st07 nextSyncAt follows the scheduler (A8 §3): start-to-start after a triggered cycle (+ SYNC_INTERVAL), and a write's
 //        debounce (+ WRITE_DEBOUNCE) when that is earlier.
@@ -157,7 +157,7 @@ describe('M3-AC9 the full /status (fake timers, scripted CLI)', () => {
 		expect({ apiUp: (await short.status()).body.apiUp, queuedRequests: (await short.status()).body.queuedRequests }).toEqual({ apiUp: false, queuedRequests: 0 });
 	});
 
-	test('st05 outageMsP50/P95 are the measured cycle outages: one 10 s cycle → both 10 000; cycles of 10, 20, 30 s → p50 20 000, p95 in [20 000, 30 000]', async () => {
+	test('st05 outageMsP50/P95 are the measured cycle outages: one 10 s cycle → both 10 000; cycles of 10, 20, 30 s → p50 20 000, p95 30 000', async () => {
 		const outages = [10_000, 20_000, 30_000];
 		const ctx = await h.boot({ env: quiet, script: (name, n) => (name === 'sync' && n >= 2 && n <= 4 ? slowSync(outages[n - 2]) : healthy(name)) });
 		await ctx.untilState('serving', 30_000);
@@ -174,8 +174,9 @@ describe('M3-AC9 the full /status (fake timers, scripted CLI)', () => {
 		const three = (await ctx.status()).body;
 		const p50 = Number(three.outageMsP50);
 		const p95 = Number(three.outageMsP95);
-		expect(Math.abs(p50 - 20_000)).toBeLessThanOrEqual(slackMs);
-		expect({ p95AtLeastMedian: p95 >= 20_000 - slackMs, p95AtMostMax: p95 <= 30_000 + slackMs, ordered: p95 >= p50 }).toEqual({ p95AtLeastMedian: true, p95AtMostMax: true, ordered: true });
+		// ADR-0003 A13 §5: p95 is nearest-rank, sorted[ceil(0.95 × 3) − 1] = the maximum, 30 000.
+		expect({ integers: Number.isInteger(three.outageMsP50) && Number.isInteger(three.outageMsP95), p50: Math.abs(p50 - 20_000) <= slackMs, p95: Math.abs(p95 - 30_000) <= slackMs })
+			.toEqual({ integers: true, p50: true, p95: true });
 	});
 
 	test('st06 NEG: a failed cycle that is served back is not a measured cycle (A8 §1): outageMsP50/P95 unchanged', async () => {
