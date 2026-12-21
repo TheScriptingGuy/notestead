@@ -44,6 +44,10 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `CYCLE_QUEUE_TIMEOUT` | Seconds a Data API call may wait for a cycle (default 60; 1 to 90) before it is refused with a 503 and `Retry-After`. The same bound limits how long a cycle waits for calls already running. |
 | `HEALTH_STALL_AFTER` | Seconds an outage may last before `/healthz` reads `stalled` (default 900; 300 to 3600). |
 
+| `DATA_API_GATEWAY` | `true` turns on the Data API gateway (below). Unset, empty or `false`: off. Any other value is refused (exit 64), also by `web`'s entrypoint. |
+| `GATEWAY_ALLOW_FILE_URLS` | Same values, validated even while the gateway is off. Used by the write guard of M3-S6b. |
+| `/run/secrets/gateway_token` | Required with `DATA_API_GATEWAY=true`: 32 to 512 characters of `A-Z a-z 0-9 . _ ~ -` after one trailing newline is removed, for example `openssl rand -hex 32`. Anything else exits 64 naming `gateway_token`. |
+
 A value outside its range, or not a whole number, makes the supervisor exit 64 and name the setting before any CLI command runs.
 
 Secret files: exactly one trailing `\n` (or `\r\n`) is removed; every other byte is the secret. Secrets reach the CLI
@@ -85,6 +89,19 @@ the volume on an encrypted disk.
   In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token. `{ search: true }` holds the call until `searchReady`
   and `{ resource: id }` holds it while that attachment's blob is still being downloaded and decrypted (polled every 1 s);
   both inside the one `CYCLE_QUEUE_TIMEOUT` from the call's arrival, then a 503 with `Retry-After`.
+
+## Data API gateway (opt-in, ADR-0003 A14)
+With `DATA_API_GATEWAY=true` the same endpoint serves `/api` and `/api/*`, and `web` publishes them on its own origin (`:8080`).
+- **Authentication:** `Authorization: Bearer <gateway token>` or `?token=<gateway token>`. Every credential presented must match; otherwise
+  `403 {"error":"Invalid or missing gateway token"}` with `Connection: close`, before the body is read and before the route is looked at.
+  `OPTIONS` and `/api/ping` need the token too. `Basic` is not a credential. The Bearer header is the form to use through any front
+  (ADR-0008); `web` strips Cookie and `Cf-Access-*` and passes Authorization. The internal Data API token never leaves the container.
+- **Routes:** `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events`, `revisions`; anything else is `404 {"error":"Not Found"}`.
+- **Cycles:** requests wait for a cycle like any Data API call (`CYCLE_QUEUE_TIMEOUT`, then `503` with `Retry-After`), searches wait for
+  the index and attachment reads for the decrypted blob. A forwarded request that is not GET, HEAD or OPTIONS arms the write debounce.
+- **Headers:** the CLI receives only Content-Type and Content-Length; the client receives only Content-Type, Content-Disposition,
+  Content-Length (and `Retry-After`). There are no CORS headers (L31): browsers on other origins can't call it.
+- **Log:** one line per request, `gateway <METHOD> <path> <status> <ms> ms`, no query.
 
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses
