@@ -50,3 +50,22 @@ No shim, no patch. The gateway uses only the REST Data API through the CLI's own
 - Code-review items named by QA: the constant-time compare (`tokenMatches`) and the percent-encoding of the logged path (`loggedPath`).
 - `deploy/web/README.md` does not mention `DATA_API_GATEWAY` yet; the user-facing deployment docs (compose files, the secret) belong to a later story.
 - The web log filter now uses `multi_regexp`, so a parameter whose name merely ends in `token` (`xtoken=`) is also redacted: over-redaction only.
+
+## Round 2 (lead's r1 findings, branch at `ce0ef7f`)
+Logs in `test-results/verify/m3-s6a-r2/`.
+- **C1** (`gateway.ts`): `clientGone(req, res)` (`res.destroyed || res.closed || req.socket.destroyed || req.errored`) is checked before `withApi` and again at the start of `forward`; a departed client resolves the call without touching the CLI (so a queued write is never executed). Once the CLI request exists, `res` `close` before `writableFinished` (and a `req` error) destroys it and resolves. I did not use `req.destroyed`: Node sets it after a completed request, so it would also be true for a normal one.
+- **C2**: the access line logs `499` when `!res.writableFinished` at `close`, else the real status.
+- **C3**: `ShuttingDownError` exported from `apiQueue.ts` (its three refusal sites); the catch maps it to 503 "Notestead is shutting down" by type. Anything else is 500 `{"error":"Internal error"}` plus one line `Data API gateway: unexpected error on <METHOD> <path>: <name>: <message>` through the supervisor's redacting logger. (The line must not read ` gateway <METHOD> `, because `er01` tells it from the access line that way.)
+- **C5** (`deploy/web/Caddyfile`, both filters): the first `multi_regexp` rule is now `(?i)^(/+(?:%2f)*(?:a|%41|%61)(?:p|%50|%70)(?:i|%49|%69)[^?]*|/+(?:%2f)*(?:m|%4d|%6d)(?:c|%43|%63)(?:p|%50|%70)[^?]*)\?.*` to `$1`: any case, escaped letters, repeated leading slashes. RE2 has no look-ahead, so "drop everything outside /joplin-server" was not expressible; over-matching (`/apix?...`) only drops more.
+- **C6**: no change (A14).
+- **C7** (`deploy/web/README.md`): `DATA_API_GATEWAY` row and a gateway section: `gateway_token` format, auth, routes, L31, and O19 = B (LAN only, not through the tunnel until S6c).
+
+| Command | Result |
+|---|---|
+| `corepack yarn jest tests/unit/m3-s6/ tests/unit/deploy` | first run 50 of 51: `er01` failed (my log line matched the access-line pattern); reworded; then 51 of 51 |
+| `corepack yarn lint` | exit 0 |
+| `corepack yarn test` | only `tests/unit/m3-s6b/*` fail (3 suites, 12 tests, expected); 1447 pass |
+| `test:contract tests/contract/m3-s6 -t 'ac11\|ac13\|headless-off'` | 11 passed, 3 skipped (S6b), incl. `ac13-variants` and `ac13-scan` (about 17 min) |
+| `test:contract tests/contract/m1-s4` | passed |
+
+No ADR deviations, no disputes.
