@@ -23,9 +23,11 @@
 //      ac11-web-off   GUARD the same web image without DATA_API_GATEWAY answers /api/* 404 and nothing reaches the CLI; web's
 //                     internal listener :8089 never serves /api/*.
 //      ac12-guard     POST /api/notes referencing a harmless fixture file in the container (`body`, `body_html`, `base_url`,
-//                     `image_data_url`) → 400 naming the field and file:; data: no such note and no new resource (direct). The
-//                     escaped spelling (file:) → the same 400 body (M3-AC17). Control: the same note without the reference
-//                     → 200 and the note exists.
+//                     `image_data_url`, and A14 §7's `%20file:`, a tab inside `file`, `file&colon;`) → A14's exact 400 for the
+//                     field; data: no such note and no new resource (direct). The escaped spelling (`\u0066ile:`) → the same 400
+//                     body (M3-AC17). A multipart POST /api/notes → A14's 400 (guard on). Control: the same note without the
+//                     reference → 200 and the note exists. Prose (`Profile: …`) → 400; the way out the 400 names (create without
+//                     `body`, then PUT it) stores the text.
 //      ac17-large     the M2-AC21 1 MiB multi-line non-ASCII body as raw UTF-8 JSON through the gateway, POST /notes and
 //                     PUT /notes/:id: read back directly with an equal sha256. NEG: the same raw body sent directly to the CLI
 //                     comes back changed (L27; retired with U28's fix at a pin bump, M2-AC40).
@@ -405,22 +407,28 @@ describe('M3-S6 the Data API gateway through web', () => {
 				{ field: 'body_html', note: { title: `M3-S6 guard html ${t}`, body_html: `<p>x</p><img src="file://${fixturePath}">` } },
 				{ field: 'base_url', note: { title: `M3-S6 guard base ${t}`, base_url: 'file:///tmp/', body_html: `<img src="${fixturePath.slice('/tmp/'.length)}">` } },
 				{ field: 'image_data_url', note: { title: `M3-S6 guard data ${t}`, image_data_url: `file://${fixturePath}` } },
+				// A14 §7: spellings upstream still downloads (WHATWG strips the leading space and drops tab/LF/CR; HTML decodes &colon;).
+				{ field: 'body', note: { title: `M3-S6 guard pct20 ${t}`, body: `![x](%20file://${fixturePath})` } },
+				{ field: 'body', note: { title: `M3-S6 guard tab ${t}`, body: `![x](fi\tle://${fixturePath})` } },
+				{ field: 'body_html', note: { title: `M3-S6 guard colon ${t}`, body_html: `<p>x</p><img src="file&colon;//${fixturePath}">` } },
 			];
+			const guardError = (field: string): unknown => ({ error: `POST /notes: ${field} contains "file:"; the gateway refuses it because POST /notes copies file: URLs into the note. Create the note without ${field}, then set it with PUT /notes/:id, which never downloads files (or set GATEWAY_ALLOW_FILE_URLS=true)` });
 			const resourcesBefore = directJson(direct(hb, [{ path: '/resources?fields=id&limit=100' }]).responses[0]);
 			const answers: WebAnswer[] = [];
 			for (const c of cases) {
 				const r = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify(c.note) });
 				expectGateway(r, 'POST /api/notes');
-				expect({ field: c.field, status: r.status }).toEqual({ field: c.field, status: 400 });
-				const error = String((JSON.parse(r.text) as { error?: unknown }).error ?? '');
-				expect(error).toContain(c.field);
-				expect(error.toLowerCase()).toContain('file:');
+				expect({ title: c.note.title, status: r.status, body: r.status === 400 ? JSON.parse(r.text) as unknown : r.text.slice(0, 200) }).toEqual({ title: c.note.title, status: 400, body: guardError(c.field) });
 				answers.push(r);
 			}
 			// M3-AC17: the reference spelled with JSON escapes is rejected exactly as the plain one.
 			const escaped = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify(cases[0].note).replace('file:', '\\u0066ile:') });
 			expect(escaped.status).toBe(answers[0].status);
 			expect(escaped.text).toBe(answers[0].text);
+			// A14 §7: a multipart POST /notes is refused while the guard is on, even without a reference.
+			const boundary = `----nstm3s6${t}`;
+			const mp = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': `multipart/form-data; boundary=${boundary}` }, body: `--${boundary}\r\nContent-Disposition: form-data; name="props"\r\n\r\n${JSON.stringify({ title: `M3-S6 guard multipart ${t}` })}\r\n--${boundary}--\r\n` });
+			expect({ status: mp.status, body: mp.status === 400 ? JSON.parse(mp.text) as unknown : mp.text.slice(0, 200) }).toEqual({ status: 400, body: { error: 'POST /notes through the gateway takes a JSON body' } });
 			// Data level: no note with any of these titles, no new resource.
 			const notes = directJson(direct(hb, [{ path: '/notes?fields=id,title&limit=100' }]).responses[0]);
 			const titles = (notes.items as { title: string }[]).map(n => n.title);
@@ -431,6 +439,16 @@ describe('M3-S6 the Data API gateway through web', () => {
 			expect(clean.status).toBe(200);
 			const id = String((JSON.parse(clean.text) as { id: string }).id);
 			expect(directJson(direct(hb, [{ path: `/notes/${id}?fields=id,title,body` }]).responses[0])).toMatchObject({ title: `M3-S6 guard clean ${t}`, body: 'no reference' });
+			// A14 §7: prose is a false positive (400); the way out the 400 names (create without the field, then PUT it) stores the text.
+			const prose = `Profile: ${t}`;
+			const refused = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify({ title: `M3-S6 guard prose ${t}`, body: prose }) });
+			expect({ status: refused.status, body: refused.status === 400 ? JSON.parse(refused.text) as unknown : refused.text.slice(0, 200) }).toEqual({ status: 400, body: guardError('body') });
+			const created = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify({ title: `M3-S6 guard prose ${t}` }) });
+			expect(created.status).toBe(200);
+			const proseId = String((JSON.parse(created.text) as { id: string }).id);
+			const put = await viaWeb(hs.web, `/api/notes/${proseId}`, { method: 'PUT', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify({ body: prose }) });
+			expect(put.status).toBe(200);
+			expect(directJson(direct(hb, [{ path: `/notes/${proseId}?fields=id,body` }]).responses[0])).toMatchObject({ body: prose });
 		}, 10 * minute);
 
 		test('ac17-large: the 1 MiB raw UTF-8 note through the gateway (POST, PUT) is stored exactly; NEG: the same raw body sent directly is changed', async () => {

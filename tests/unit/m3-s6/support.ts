@@ -410,8 +410,10 @@ export const expect503 = (r: GwResponse, what: RegExp): number => {
 
 export interface GatewayModule {
 	escapeJsonBody: (body: Buffer) => Buffer;
-	// The size cap on a client's request body, in bytes (Q-S6-4); a larger body is answered 413 and never forwarded.
+	// ADR-0003 A14 §6: the cap on a non-multipart body and on any body to the notes route (10 MiB), and on a multipart body to the
+	// other routes (100 MiB), in bytes; a larger body is answered 413 and never forwarded.
 	gatewayMaxBodyBytes?: number;
+	gatewayMaxUploadBytes?: number;
 }
 
 export const loadGatewayModule = async (): Promise<GatewayModule> => {
