@@ -101,7 +101,15 @@ case $PLUGIN_REPACKAGER in
 	*) fail "PLUGIN_REPACKAGER must be on or off (got '$PLUGIN_REPACKAGER')" ;;
 esac
 
-export JOPLIN_SERVER_URL JOPLIN_SERVER_PUBLIC_URL JOPLIN_SERVER_HOST COEP TRUSTED_PROXIES CLIENT_IP_HEADER PLUGIN_REPACKAGER_MODE
-printf 'notestead-web: /joplin-server/api/* -> %s with Host %s; COEP %s; trusted proxies: %s; plugin repackager: %s\n' \
-	"$JOPLIN_SERVER_URL" "$JOPLIN_SERVER_HOST" "$COEP" "${TRUSTED_PROXIES:-none}" "$PLUGIN_REPACKAGER_MODE" >&2
+# The opt-in Data API gateway (ADR-0003 A14 §1, §2): the same exact comparison. `true` publishes /api/* to the supervisor.
+DATA_API_GATEWAY=${DATA_API_GATEWAY:-}
+case $DATA_API_GATEWAY in
+	'' | false) DATA_API_GATEWAY_MODE=off ;;
+	true) DATA_API_GATEWAY_MODE=on ;;
+	*) fail "DATA_API_GATEWAY must be true or false (got '$DATA_API_GATEWAY')" ;;
+esac
+
+export DATA_API_GATEWAY_MODE JOPLIN_SERVER_URL JOPLIN_SERVER_PUBLIC_URL JOPLIN_SERVER_HOST COEP TRUSTED_PROXIES CLIENT_IP_HEADER PLUGIN_REPACKAGER_MODE
+printf 'notestead-web: /joplin-server/api/* -> %s with Host %s; COEP %s; trusted proxies: %s; plugin repackager: %s; data api gateway: %s\n' \
+	"$JOPLIN_SERVER_URL" "$JOPLIN_SERVER_HOST" "$COEP" "${TRUSTED_PROXIES:-none}" "$PLUGIN_REPACKAGER_MODE" "$DATA_API_GATEWAY_MODE" >&2
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

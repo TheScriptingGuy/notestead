@@ -9,6 +9,7 @@
 #   COEP                      Cross-Origin-Embedder-Policy: credentialless (default) or require-corp
 #   TRUSTED_PROXIES           peers allowed to name the client IP (default: none; tunnel: cloudflared's address/32)
 #   CLIENT_IP_HEADER          the one header those peers set (tunnel: CF-Connecting-IP)
+#   DATA_API_GATEWAY_MODE     on or off, derived from DATA_API_GATEWAY (unset, empty or false: off; true: on). On: /api/* goes to headless:8090
 #   PLUGIN_REPACKAGER_MODE    on or off, derived from PLUGIN_REPACKAGER (unset, empty or off: off; on: on). Selects
 #                             tool-on.caddy or tool-off.caddy for /tools/plugin-repack/ (ADR-0011)
 {
@@ -26,8 +27,9 @@
 	log default {
 		output stderr
 		format filter {
-			request>uri query {
-				replace token REDACTED
+			request>uri multi_regexp {
+				regexp ^(/(?:api|mcp)(?:/[^?]*)?)\?.* $1
+				regexp token=[^&]* token=REDACTED
 			}
 			request>headers>X-Api-Auth replace REDACTED
 			request>headers>Authorization replace REDACTED
@@ -38,13 +40,15 @@
 	}
 }
 
-# Rule 7: access log on stdout without credentials.
+# Rule 7: access log on stdout without credentials. ADR-0003 A14 §9: /api and /mcp requests lose their whole query (the gateway
+# token may travel there); every other request keeps its query with the value of `token` replaced.
 (access_log) {
 	log {
 		output stdout
 		format filter {
-			request>uri query {
-				replace token REDACTED
+			request>uri multi_regexp {
+				regexp ^(/(?:api|mcp)(?:/[^?]*)?)\?.* $1
+				regexp token=[^&]* token=REDACTED
 			}
 			request>headers>X-Api-Auth replace REDACTED
 			request>headers>Authorization replace REDACTED
@@ -114,6 +118,29 @@
 			Cache-Control "no-cache, no-transform"
 		}
 		import tool-{$PLUGIN_REPACKAGER_MODE}.caddy
+	}
+
+	# ADR-0003 A14 §1: the opt-in Data API gateway, only with DATA_API_GATEWAY=true (the entrypoint sets DATA_API_GATEWAY_MODE). The path
+	# is relayed unchanged to the supervisor, which authenticates the gateway token itself; the Authorization header and the query
+	# pass through, Cookie and Cloudflare Access headers do not. Off, /api/* is the static site's 404 as before. No active health
+	# check and no response_header_timeout: a request queued during a cycle is answered by the gateway (ADR-0003 A6 §4).
+	@data_api {
+		path /api /api/*
+		expression `'{$DATA_API_GATEWAY_MODE}' == 'on'`
+	}
+	handle @data_api {
+		header Cache-Control "no-store, no-transform"
+		reverse_proxy headless:8090 {
+			header_up -Cookie
+			header_up -Cf-Access-Jwt-Assertion
+			header_up -Cf-Access-Authenticated-User-Email
+			header_up -Cf-Access-Client-Secret
+			header_down -Cache-Control
+			flush_interval -1
+			transport http {
+				dial_timeout 10s
+			}
+		}
 	}
 
 	handle {
