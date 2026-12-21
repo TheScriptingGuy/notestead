@@ -9,7 +9,8 @@
 // of /api and /mcp whatever the spelling of the path: Caddy's `path` matcher compares case-insensitively and on the unescaped path
 // (so `/API/…` and `/%61pi/…` reach the gateway with the gateway token), and the token can be in the query under any route. The
 // filter's regexps are applied in order with Caddy's semantics (Go RE2, replace all, `$1`), here emulated in JS: a leading `(?i)`
-// becomes the `i` flag. **Control:** the plain spellings lose their query too, and a /joplin-server URI keeps its non-token query.
+// becomes the `i` flag. Dot-segment spellings (`/./api`, `/x/../api`, `/joplin-server/%2e%2e/api`, …) are in the list too (VERIFY r2):
+// Caddy cleans them before matching. **Control:** the plain spellings lose their query too, and a /joplin-server URI keeps its non-token query.
 import { describe, expect, test } from '@jest/globals';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -95,6 +96,11 @@ describe('deploy/web Caddy files: the headless upstream (ADR-0003 A6 §4)', () =
 			`/API/search?query=${secret}`, `/Api/notes?token=${secret}`, `/aPI?q=${secret}`, `/%61pi/notes?%74oken=${secret}`,
 			`/%61PI/search?query=${secret}`, `/%41%50%49/notes?q=${secret}`, `/MCP?q=${secret}`, `/%6Dcp?q=${secret}`, `/%6dCP?q=${secret}`,
 			`//api/search?query=${secret}`, `/api/../api/notes?q=${secret}`,
+			// Dot segments (VERIFY r2): Caddy 2.11.6's path matcher cleans them, so each of these reaches the gateway (QA probe on the
+			// pinned base image, docs/test-plans/M3-S6.md §Results r2).
+			`/./api/notes?q=${secret}`, `/%2e/api/notes?q=${secret}`, `/%2E/API?q=${secret}`, `/x/../api/notes?q=${secret}`,
+			`/x/%2e%2e/api/search?query=${secret}`, `/x/%2E%2E/API?q=${secret}`, `/x/./../api?q=${secret}`, `/%2e%2e/api/notes?q=${secret}`,
+			`/joplin-server/../api/notes?token=${secret}`, `/joplin-server/%2e%2e/api/notes?q=${secret}`, `/x/../mcp?q=${secret}`, `/./MCP?q=${secret}`,
 		];
 		for (const { f, steps } of filters) {
 			const leaks = mustDrop.filter(uri => {
