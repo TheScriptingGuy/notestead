@@ -9,7 +9,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { unescape as unescapeQuery } from 'node:querystring';
-import { SyncingError } from './apiQueue.ts';
+import { ShuttingDownError, SyncingError } from './apiQueue.ts';
 import type { ApiAccess, SyncStrategy } from './syncStrategy.ts';
 
 export const gatewayPrefix = '/api';
@@ -93,7 +93,15 @@ class UpstreamError extends Error {
 
 // Runs the request against the CLI: only Content-Type and Content-Length go out, only Content-Type, Content-Disposition and
 // Content-Length come back (A14 §5). The body streams both ways.
+// A client that has gone (the response is closed or its socket is destroyed): nothing is sent to the CLI for it.
+const clientGone = (req: IncomingMessage, res: ServerResponse): boolean => res.destroyed || res.closed || Boolean(req.socket?.destroyed) || req.errored !== null;
+
 const forward = (api: ApiAccess, req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => new Promise<void>((resolve, reject) => {
+	// The client may have left while the call was queued (a cycle): a write is not executed for it, and the call must settle.
+	if (clientGone(req, res)) {
+		resolve();
+		return;
+	}
 	const base = new URL(api.baseUrl);
 	const headers: Record<string, string> = {};
 	if (req.headers['content-type']) headers['Content-Type'] = req.headers['content-type'];
@@ -115,9 +123,14 @@ const forward = (api: ApiAccess, req: IncomingMessage, res: ServerResponse, path
 	out.on('error', () => reject(new UpstreamError(relaying)));
 	// A client that goes away takes the CLI request with it.
 	res.once('close', () => {
-		if (!res.writableFinished) out.destroy();
+		if (res.writableFinished) return;
+		out.destroy();
+		resolve();
 	});
-	req.on('error', () => out.destroy());
+	req.on('error', () => {
+		out.destroy();
+		resolve();
+	});
 	req.pipe(out);
 });
 
@@ -126,7 +139,8 @@ export const createGateway = (options: GatewayOptions) => (req: IncomingMessage,
 	const target = req.url ?? '/';
 	const method = req.method ?? 'GET';
 	// One line per request, whatever the outcome (A14 §9), written when the answer is over (or the client has gone).
-	res.once('close', () => options.log(`gateway ${method} ${loggedPath(target)} ${res.statusCode} ${Date.now() - started} ms`));
+	// A client that left before the answer was complete is logged as 499 ("client closed request"), not as the default 200.
+	res.once('close', () => options.log(`gateway ${method} ${loggedPath(target)} ${res.writableFinished ? res.statusCode : 499} ${Date.now() - started} ms`));
 
 	const queryAt = target.indexOf('?');
 	const rawPath = queryAt < 0 ? target : target.slice(0, queryAt);
@@ -148,6 +162,7 @@ export const createGateway = (options: GatewayOptions) => (req: IncomingMessage,
 	const get = method === 'GET';
 	const resourceId = get && segments[0] === 'resources' && segments.length === 3 && segments[2] === 'file' && /^[0-9a-f]{32}$/.test(segments[1]) ? segments[1] : undefined;
 	const clientQuery = queryPieces(rawQuery).filter(piece => piece.name !== 'token').map(piece => piece.raw);
+	if (clientGone(req, res)) return;
 	options.withApi(
 		api => forward(api, req, res, `${rest}?${[...clientQuery, `token=${api.token}`].join('&')}`),
 		{ write: !['GET', 'HEAD', 'OPTIONS'].includes(method), search: get && segments[0] === 'search', ...(resourceId ? { resource: resourceId } : {}) },
@@ -158,8 +173,12 @@ export const createGateway = (options: GatewayOptions) => (req: IncomingMessage,
 			sendJson(res, error.status, JSON.stringify(error.body), { 'Retry-After': String(error.retryAfter) });
 		} else if (error instanceof UpstreamError) {
 			sendJson(res, 502, '{"error":"The Data API did not answer"}');
-		} else {
+		} else if (error instanceof ShuttingDownError) {
 			sendJson(res, 503, '{"error":"Notestead is shutting down"}');
+		} else {
+			// Ours, not the CLI's: a fixed body for the client, the error for the log (the supervisor's logger redacts it).
+			options.log(`Data API gateway: unexpected error on ${method} ${loggedPath(target)}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+			sendJson(res, 500, '{"error":"Internal error"}');
 		}
 	});
 };

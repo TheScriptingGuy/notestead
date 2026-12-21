@@ -34,6 +34,13 @@ export class SyncingError extends Error {
 	}
 }
 
+// What a call is refused with once the supervisor is stopping. The gateway tells it from other errors by type, not by text.
+export class ShuttingDownError extends Error {
+	public constructor() {
+		super('Notestead is shutting down');
+	}
+}
+
 export const defaultOutageMs = 20_000;
 export const retryAfterBounds = { min: 5, max: 60 };
 const maxOutageSamples = 25;
@@ -97,7 +104,7 @@ export class ApiGate {
 	}
 
 	public withApi<T>(fn: (api: Api) => Promise<T>, options: ApiCallOptions = {}): Promise<T> {
-		if (this.stopped_) return Promise.reject(new Error('Notestead is shutting down'));
+		if (this.stopped_) return Promise.reject(new ShuttingDownError());
 		const write = options.write === true;
 		if (options.search || options.resource) return this.hold(fn, options);
 		if (this.open_) return this.run(fn, write);
@@ -184,10 +191,10 @@ export class ApiGate {
 		this.open_ = false;
 		for (const entry of this.queue_) {
 			clearTimeout(entry.timer);
-			entry.reject(new Error('Notestead is shutting down'));
+			entry.reject(new ShuttingDownError());
 		}
 		this.queue_ = [];
-		for (const hold of [...this.holds_]) hold.cancel(new Error('Notestead is shutting down'));
+		for (const hold of [...this.holds_]) hold.cancel(new ShuttingDownError());
 		this.drainDone_?.();
 	}
 
