@@ -69,3 +69,15 @@ Logs in `test-results/verify/m3-s6a-r2/`.
 | `test:contract tests/contract/m1-s4` | passed |
 
 No ADR deviations, no disputes.
+
+## Round 3 (C5 dot segments, branch at `276ea79`)
+Caddy cleans the path before it matches, so `/./api`, `/%2e/api`, `/x/../api` and `/joplin-server/../api` reach the gateway while the log filter sees the raw URI. In both log filters of `deploy/web/Caddyfile` one rule was added before the `token=` rule, QA's suggestion unchanged: `(?i)^([^?]*/(?:\.|%2e){1,2}(?:(?:/|%2f)[^?]*)?)\?.*` to `$1` (any URI with a `.` or `..` segment, escaped or not, loses its query). I checked it against `gw-caddy04`; no disagreement, no dispute.
+
+Logs in `test-results/verify/m3-s6a-r3/`.
+| Command | Result |
+|---|---|
+| `corepack yarn jest tests/unit/deploy` | 8 of 8 (`gw-caddy04` included) |
+| `corepack yarn lint` | exit 0 |
+| `test:contract tests/contract/m3-s6 -t 'ac13-variants\|ac13-scan'` | `ac13-variants` passed; `ac13-scan` failed on `rawLogs.size >= 4` (0): that test reads the headless logs that the other S6a tests collect, so it cannot run alone with this filter. Not a code failure; QA may want the filter in the plan to be the full S6a one |
+| `test:contract tests/contract/m3-s6 -t 'ac11\|ac13\|headless-off'` (the full S6a filter) | exit 0, all S6a rows passed incl. `ac13-variants` and `ac13-scan` |
+| `test:contract tests/contract/m1-s4` | exit 0 |
