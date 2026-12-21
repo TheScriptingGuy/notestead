@@ -11,9 +11,11 @@ const write = (line: string): void => {
 
 const main = async (): Promise<void> => {
 	let cliBinPath: string;
+	let cliPackageDir: string;
 	try {
 		const cli = findPinnedCli(join(import.meta.dirname, '..'), 'joplin');
 		cliBinPath = cli.binPath;
+		cliPackageDir = cli.dir;
 		write(`${new Date().toISOString()} Notestead headless for Joplin (unofficial): CLI ${cli.name} ${cli.version}`);
 	} catch (error) {
 		write(`${new Date().toISOString()} ${(error as Error).message}`);
@@ -23,6 +25,8 @@ const main = async (): Promise<void> => {
 	const supervisor = await runSupervisor({
 		env: process.env,
 		cliBinPath,
+		cliPackageDir,
+		pinFile: join(import.meta.dirname, '..', '..', '..', 'upstream', 'joplin-version.json'),
 		write,
 		exit: code => {
 			process.exitCode = code;
