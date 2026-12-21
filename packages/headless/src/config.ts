@@ -18,6 +18,11 @@ export interface SupervisorConfig {
 	writeDebounceS: number;
 	cycleQueueTimeoutS: number;
 	healthStallAfterS: number;
+	// ADR-0003 A14 §2: the opt-in Data API gateway. `gatewayToken` is '' while it is off.
+	gatewayEnabled: boolean;
+	gatewayToken: string;
+	// GATEWAY_ALLOW_FILE_URLS (M3-S6b uses it); validated here whether or not the gateway is on.
+	gatewayAllowFileUrls: boolean;
 }
 
 // The timing settings: default and accepted range, in whole seconds. A value outside the range (or not a whole number)
@@ -44,6 +49,7 @@ export const parseSeconds = (env: NodeJS.ProcessEnv, name: keyof typeof settingR
 export const secretNames = {
 	syncPassword: 'joplin_password',
 	masterPassword: 'e2ee_master_password',
+	gatewayToken: 'gateway_token',
 } as const;
 
 export const defaultSecretsDir = '/run/secrets';
@@ -97,6 +103,24 @@ export const parseServerUrl = (value: string | undefined): string => {
 	return url.href.replace(/\/+$/, '');
 };
 
+// ADR-0003 A14 §2: unset or empty is off, exactly `true` or `false` otherwise; nothing else (no case folding, no trimming).
+export const parseFlag = (env: NodeJS.ProcessEnv, name: string): boolean => {
+	const raw = env[name];
+	if (raw === undefined || raw === '' || raw === 'false') return false;
+	if (raw === 'true') return true;
+	throw new ConfigError(`${name} must be true or false`);
+};
+
+// ADR-0003 A14 §3 (ADR-0008): after one trailing line break is removed, 32 to 512 characters of `A-Za-z0-9._~-`. The message names the
+// secret and the rule, never the value.
+export const gatewayTokenPattern = /^[A-Za-z0-9._~-]{32,512}$/;
+
+export const readGatewayToken = (path: string, readFile?: (path: string) => string): string => {
+	const value = readSecretFile(path, readFile);
+	if (!gatewayTokenPattern.test(value)) throw new ConfigError(`the ${secretNames.gatewayToken} secret must be 32 to 512 characters of A-Z a-z 0-9 . _ ~ - (for example the output of openssl rand -hex 32)`);
+	return value;
+};
+
 export const loadConfig = (
 	env: NodeJS.ProcessEnv,
 	secretsDir: string = defaultSecretsDir,
@@ -105,6 +129,8 @@ export const loadConfig = (
 	const serverUrl = parseServerUrl(env.JOPLIN_SERVER_URL);
 	const username = (env.JOPLIN_USERNAME ?? '').trim();
 	if (username === '') throw new ConfigError('JOPLIN_USERNAME is required');
+	const gatewayEnabled = parseFlag(env, 'DATA_API_GATEWAY');
+	const gatewayAllowFileUrls = parseFlag(env, 'GATEWAY_ALLOW_FILE_URLS');
 	return {
 		serverUrl,
 		username,
@@ -114,5 +140,8 @@ export const loadConfig = (
 		writeDebounceS: parseSeconds(env, 'WRITE_DEBOUNCE'),
 		cycleQueueTimeoutS: parseSeconds(env, 'CYCLE_QUEUE_TIMEOUT'),
 		healthStallAfterS: parseSeconds(env, 'HEALTH_STALL_AFTER'),
+		gatewayEnabled,
+		gatewayToken: gatewayEnabled ? readGatewayToken(join(secretsDir, secretNames.gatewayToken), readFile) : '',
+		gatewayAllowFileUrls,
 	};
 };
