@@ -9,7 +9,7 @@
 //   tm02 a request body still arriving after 11 s completes: forwarded whole, answered 200. The 12 parts are written one per real
 //        second (11 real pauses through tests/support/poll.ts, which Jest's fake clock does not drive), so the body takes ≥ 11 s.
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { advance, bootServing, call, expectGateway, makeGatewayHarness, marker, settle, send } from './support.ts';
+import { advance, bootServing, call, expectGateway, makeGatewayHarness, marker, send, settleReal } from './support.ts';
 import type { Ctx, GatewayBoot } from './support.ts';
 
 const g = makeGatewayHarness('m3s6-writes');
@@ -84,7 +84,8 @@ describe('M3-AC11 gateway writes arm the debounce; the endpoint\'s timeouts (ADR
 		const b = await bootServing(g);
 		const m = marker('tm02');
 		const body = Buffer.from(JSON.stringify({ title: 'tm02', body: 'x'.repeat(12 * 1024) }), 'utf8');
-		const r = await settle(send(b.ctx.sup.health, { method: 'PUT', path: `/api/notes/${id}?${m}=1`, headers: { ...bearer(b), 'Content-Type': 'application/json' }, body, trickle: { chunks: 12, intervalMs: 1_000 } }), { turns: 2_000_000 });
+		// Bounded by real time (the trickle takes ≥ 11 s; 40 s leaves room on a slow runner), not by a turn budget (M3-S6a r1, x64 CI).
+		const r = await settleReal(send(b.ctx.sup.health, { method: 'PUT', path: `/api/notes/${id}?${m}=1`, headers: { ...bearer(b), 'Content-Type': 'application/json' }, body, trickle: { chunks: 12, intervalMs: 1_000 } }), 40_000);
 		expectGateway(r);
 		expect(r.status).toBe(200);
 		const seen = b.stub.with(m);

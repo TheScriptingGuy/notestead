@@ -253,6 +253,32 @@ export const settle = async <T>(p: Promise<T>, opts: { fakeMs?: number; stepMs?:
 	return value as T;
 };
 
+// Waits for `p` for at most `realMs` of real time without moving the fake clock: for a request whose answer depends on real I/O pacing
+// (`trickle`). A turn budget is not a time bound: a fast runner spends it sooner (x64 CI, M3-S6a r1). The interval of waitFor is the
+// real-time pause (tests/support/poll.ts); its own deadline reads the faked clock, so the probe count bounds the wait.
+export const settleReal = async <T>(p: Promise<T>, realMs: number, intervalMs = 50): Promise<T> => {
+	let done = false;
+	let failed = false;
+	let value: T | undefined;
+	let error: unknown;
+	p.then(v => {
+		done = true;
+		value = v;
+	}, (e: unknown) => {
+		done = true;
+		failed = true;
+		error = e;
+	});
+	let probes = 0;
+	const budget = Math.ceil(realMs / intervalMs);
+	await waitFor(`an answer within ${realMs} ms of real time`, async () => {
+		probes++;
+		return done ? true : undefined;
+	}, { intervalMs, timeoutMs: Number.MAX_SAFE_INTEGER / 2, failFast: () => (probes >= budget ? `no answer within ${realMs} ms of real time` : undefined) });
+	if (failed) throw error;
+	return value as T;
+};
+
 // One request, answered without moving the fake clock further than `fakeMs`.
 export const call = (ctx: Ctx, req: GwRequest, fakeMs = 0): Promise<GwResponse> => settle(send(ctx.sup.health, req), { fakeMs });
 

@@ -48,6 +48,11 @@
 //              /mcp URI in web's log has a `name=value` query. Controls: web's log has the /api/search and /mcp paths; a
 //              /joplin-server request keeps its other parameter and has token=REDACTED (M1-AC10's filter unchanged); the
 //              headless log has the access line of /api/nstnosuchroute.
+//   ac13-variants (the lead's M3-S6a r1 C5) the same rule for every spelling Caddy's `path` matcher treats as /api or /mcp (case,
+//              percent-escapes) and for `//api`: after GET `/API/search?query=<m>`, `/%61pi/notes?%74oken=<m>`, `/MCP?q=<m>`, …
+//              through the real web, no line of web's log holds any marker. Control: web logged a line for every one of those
+//              paths. Needs only the server and web (no headless container: the proxied ones get Caddy's 502); the answers'
+//              statuses are written to `ac13-variants.json` in the run's logs (where each spelling went), never asserted.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { createHash, randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -643,4 +648,28 @@ describe('M3-S6 the Data API gateway through web', () => {
 		const bLog = [...rawLogs.entries()].find(([name]) => name.includes('headless-b'))?.[1] ?? '';
 		expect(bLog.split('\n').filter(l => l.includes('/nstnosuchroute')).length).toBeGreaterThanOrEqual(1);
 	}, 10 * minute);
+
+	test('ac13-variants: web logs no query of /api or /mcp in any case or percent-escaped spelling (r1 C5); control: each path is logged', async () => {
+		const variants = ['/API/search?query=', '/Api/notes?token=', '/%61pi/notes?%74oken=', '/%41%50%49/search?query=', '/MCP?q=', '/%6Dcp?q=', '//api/search?query='];
+		const sent = variants.map((v, i) => ({ path: v.slice(0, v.indexOf('?')), target: `${v}nstvariant${i}${tag()}` }));
+		const statuses: Record<string, number> = {};
+		for (const { path, target } of sent) statuses[path] = (await rawViaWeb(hs.web, target)).status;
+		if (stack) writeFileSync(join(stack.logsDir, 'ac13-variants.json'), `${JSON.stringify(statuses, null, '\t')}\n`);
+		const marks = sent.map(x => x.target.slice(x.target.lastIndexOf('=') + 1));
+		const webLog = await waitFor('web to log every variant', async () => {
+			const log = containerLogs(hs.web.name);
+			return sent.every(({ path }) => log.includes(`"uri":"${path}`)) ? log : undefined;
+		}, { timeoutMs: minute, intervalMs: 500 });
+		// Each leaking line as `<logger> <uri>` (the markers are the only query values sent).
+		const where = (l: string): string => {
+			try {
+				const e = JSON.parse(l) as { logger?: string; request?: { uri?: string } };
+				return `${e.logger ?? '?'} ${e.request?.uri ?? '?'}`;
+			} catch {
+				return redact(l).slice(0, 200);
+			}
+		};
+		expect(webLog.split('\n').filter(l => marks.some(m => l.includes(m))).map(where)).toEqual([]);
+	}, 10 * minute);
 });
+
