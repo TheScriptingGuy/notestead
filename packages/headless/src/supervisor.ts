@@ -181,7 +181,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		const due = triggers.nextDueAt();
 		return { ...current, nextSyncAt: due === null ? null : new Date(due).toISOString() };
 	};
-	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000, gateway: config.gatewayEnabled ? createGateway({ token: config.gatewayToken, withApi: (fn, o) => strategy.withApi(fn, o), log }) : undefined });
+	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000, gateway: config.gatewayEnabled ? createGateway({ token: config.gatewayToken, withApi: (fn, o) => strategy.withApi(fn, o), log, allowFileUrls: config.gatewayAllowFileUrls }) : undefined });
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
 
