@@ -24,7 +24,7 @@ const run = (value: string | undefined): { code: number | null; stderr: string; 
 		JOPLIN_SERVER_PUBLIC_URL: 'https://notes.example.test',
 	};
 	if (value !== undefined) env.DATA_API_GATEWAY = value;
-	const r = spawnSync('/bin/sh', [entrypoint], { env, encoding: 'utf8', timeout: 30_000 });
+	const r = spawnSync('/bin/sh', [entrypoint], { env, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
 	return { code: r.status, stderr: r.stderr, caddyStarted: existsSync(started) };
 };
 
