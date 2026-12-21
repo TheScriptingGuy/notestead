@@ -212,8 +212,14 @@ describe('M3-S2 cycles in the headless container', () => {
 			expect(status.filter(a => a.json?.apiUp === false).length).toBeGreaterThan(0);
 			// lastSync moved with every cycle, and the Data API serves the seeded note, decrypted.
 			expect(new Set(healthz.filter(isReady).map(a => a.json?.lastSync)).size).toBeGreaterThanOrEqual(4);
-			await waitFor('/healthz ready', async () => (answers(poller ?? '').slice(-4).some(isReady) ? true : undefined), { timeoutMs: 120_000, intervalMs: 200 });
-			const note = dataApi(h, `/notes/${seeded.notes[0].id}?fields=id,title,body`);
+			// The read runs between cycles. Here a cycle takes ~25 s of the 30 s period, and a `podman exec` takes over 1 s on the Pi, so a
+			// read made just after a "ready" sample can land in the next outage (M3-S6a VERIFY, 2026-12-21: ready 12:57:04.4, the timer at
+			// 12:57:09.5, the read refused). Only "no HTTP answer" (the outage) is retried; any HTTP answer is judged as it is.
+			const hh = h;
+			const note = await waitFor('an HTTP answer from the Data API between cycles', async () => {
+				const r = dataApi(hh, `/notes/${seeded.notes[0].id}?fields=id,title,body`);
+				return r.status !== undefined ? r : undefined;
+			}, { timeoutMs: 180_000, intervalMs: 500 });
 			expect({ status: note.status, body: note.body }).toEqual({ status: 200, body: expect.objectContaining({ title: seeded.notes[0].title, body: seeded.notes[0].body }) as unknown });
 		} finally {
 			if (watcher && h) await finishWatch('ac19', watcher, h, [user.password, master]).catch(() => undefined);
