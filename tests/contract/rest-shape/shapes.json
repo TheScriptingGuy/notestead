@@ -1,0 +1,278 @@
+{
+	"DELETE /notes/:id": {
+		"status": 200,
+		"type": "text/plain",
+		"body": "text"
+	},
+	"DELETE /tags/:id/notes/:noteId": {
+		"status": 200,
+		"type": "text/plain",
+		"body": "text"
+	},
+	"GET /<unknown route> (404)": {
+		"status": 404,
+		"type": "application/json",
+		"body": {
+			"error": "string"
+		}
+	},
+	"GET /folders": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"parent_id": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /folders/:id/notes": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /notes": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"parent_id": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /notes/:id": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"body": "string",
+			"id": "string",
+			"is_todo": "number",
+			"parent_id": "string",
+			"title": "string",
+			"todo_due": "number",
+			"type_": "number"
+		}
+	},
+	"GET /notes/:id (404)": {
+		"status": 404,
+		"type": "application/json",
+		"body": {
+			"error": "string"
+		}
+	},
+	"GET /notes/:id/resources": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"mime": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /notes/:id/tags": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /ping": {
+		"status": 200,
+		"type": "text/plain",
+		"body": "text"
+	},
+	"GET /resources": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"mime": "string",
+					"size": "number",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /resources/:id": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"id": "string",
+			"mime": "string",
+			"size": "number",
+			"title": "string",
+			"type_": "number"
+		}
+	},
+	"GET /resources/:id/file": {
+		"status": 200,
+		"type": "application/octet-stream",
+		"body": "binary"
+	},
+	"GET /tags": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"GET /tags/:id/notes": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"has_more": "boolean",
+			"items": [
+				{
+					"id": "string",
+					"title": "string"
+				}
+			]
+		}
+	},
+	"POST /folders": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"created_time": "number",
+			"deleted_time": "number",
+			"encryption_applied": "number",
+			"encryption_cipher_text": "string",
+			"icon": "string",
+			"id": "string",
+			"is_shared": "number",
+			"master_key_id": "string",
+			"parent_id": "string",
+			"share_id": "string",
+			"title": "string",
+			"type_": "number",
+			"updated_time": "number",
+			"user_created_time": "number",
+			"user_data": "string",
+			"user_updated_time": "number"
+		}
+	},
+	"POST /notes": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"body": "string",
+			"created_time": "number",
+			"deleted_time": "number",
+			"id": "string",
+			"markup_language": "number",
+			"order": "number",
+			"parent_id": "string",
+			"share_id": "string",
+			"source": "string",
+			"source_application": "string",
+			"title": "string",
+			"type_": "number",
+			"updated_time": "number",
+			"user_created_time": "number",
+			"user_updated_time": "number"
+		}
+	},
+	"POST /tags": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"created_time": "number",
+			"id": "string",
+			"title": "string",
+			"type_": "number",
+			"updated_time": "number",
+			"user_created_time": "number",
+			"user_updated_time": "number"
+		}
+	},
+	"POST /tags/:id/notes": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"created_time": "number",
+			"id": "string",
+			"note_id": "string",
+			"tag_id": "string",
+			"type_": "number",
+			"updated_time": "number",
+			"user_created_time": "number",
+			"user_updated_time": "number"
+		}
+	},
+	"PUT /notes/:id": {
+		"status": 200,
+		"type": "application/json",
+		"body": {
+			"altitude": "string",
+			"application_data": "string",
+			"author": "string",
+			"body": "string",
+			"conflict_original_id": "string",
+			"created_time": "number",
+			"deleted_time": "number",
+			"encryption_applied": "number",
+			"encryption_cipher_text": "string",
+			"extracted_resource_ids": "string",
+			"id": "string",
+			"is_conflict": "number",
+			"is_locked": "number",
+			"is_shared": "number",
+			"is_todo": "number",
+			"latitude": "string",
+			"longitude": "string",
+			"markup_language": "number",
+			"master_key_id": "string",
+			"order": "number",
+			"parent_id": "string",
+			"share_id": "string",
+			"source": "string",
+			"source_application": "string",
+			"source_url": "string",
+			"title": "string",
+			"todo_completed": "number",
+			"todo_due": "number",
+			"type_": "number",
+			"updated_time": "number",
+			"user_created_time": "number",
+			"user_data": "string",
+			"user_updated_time": "number"
+		}
+	}
+}
