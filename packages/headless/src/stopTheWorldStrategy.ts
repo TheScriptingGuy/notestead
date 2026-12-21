@@ -15,8 +15,10 @@
 // States: starting → syncing → serving ⇄ cycling → stopping, and degraded. A failed attempt is retried after 1 s, 2 s, 4 s …
 // capped at 60 s (reset once serving), or after a 429's Retry-After if that is longer (A2). A *crash* (a CLI child that
 // ends with a non-zero code or a signal nobody sent, or `server start` ending on its own) additionally counts: five within
-// two minutes make the state `degraded`, where attempts continue at one per 60 s (and a success serves again). A failure
-// that is not a crash (the sync target down, a sync that reports an error) backs off but never degrades.
+// two minutes make the state `degraded` with reason `crash-loop`, where attempts continue at one per 60 s. A failure
+// that is not a crash (the sync target down, a sync that reports an error) backs off but never degrades. Which reason applies and
+// when it ends is ADR-0003 A13 §6: the latest degrading event decides; a configuration reason ends when its deciding step passes,
+// `crash-loop` and everything else with a success (a serve-back is not one).
 import { randomBytes } from 'node:crypto';
 import { existsSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
@@ -71,6 +73,8 @@ const passwordNeededLine = /(^|\s)\/!\\ Your password is needed to decrypt some 
 // A configuration failure that degrades the state at its first occurrence (A9 §4 for the E2EE ones, A3/A4/A11 for sync-auth).
 type E2eeReason = 'e2ee-password' | 'e2ee-decrypt';
 type DegradedReason = E2eeReason | 'sync-auth';
+// What `/healthz` and `/status` give as the reason while `degraded`: those, or a crash loop (A11 §4, A13 §6).
+type StatusReason = DegradedReason | 'crash-loop';
 
 // Joplin Server (ADR-0002: through web's internal listener).
 export const joplinServerSyncTarget = 9;
@@ -169,8 +173,11 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private failures_ = 0;
 	private crashTimes_: number[] = [];
 	private serverDied_ = false;
-	// Why the state is `degraded`, for the two configuration failures of A9 §4; cleared by the next success.
-	private degradedReason_: DegradedReason | undefined;
+	// Why the state is `degraded`; set exactly while it is (the state follows this field). The most recent degrading event decides
+	// (A13 §6). Ends with a success, when the step that decided a configuration reason passes, or never for a crash loop.
+	private degradedReason_: StatusReason | undefined;
+	// The deadline of the wait before the next attempt (A13 §3), while the loop waits.
+	private retryAt_: number | null = null;
 	// A9 §2: `searchReady`, the event cursor confirmed so far, and the watch of the current `server start`.
 	private searchReady_ = false;
 	private searchPingAt_: number | undefined;
@@ -204,6 +211,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	}
 
 	public status(): SyncStatus {
+		const outages = this.gate_.outageStats();
+		const nextSyncAt = this.stopping_ ? null : this.retryAt_ !== null ? new Date(this.retryAt_).toISOString() : this.idle_ ? undefined : null;
 		return {
 			state: this.state_,
 			...(this.lastSync_ ? { lastSync: this.lastSync_ } : {}),
@@ -212,6 +221,11 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			...(this.state_ === 'degraded' && this.degradedReason_ ? { degradedReason: this.degradedReason_ } : {}),
 			...(this.outageSince_ !== null && this.lastSync_ ? { outageSince: new Date(this.outageSince_).toISOString() } : {}),
 			...(this.lastAttempt_ ? { lastAttempt: this.lastAttempt_ } : {}),
+			// Idle: absent, the scheduler's due time applies (A13 §3).
+			...(nextSyncAt === undefined ? {} : { nextSyncAt }),
+			queuedRequests: this.gate_.queuedCount(),
+			outageMsP50: outages?.p50 ?? null,
+			outageMsP95: outages?.p95 ?? null,
 		};
 	}
 
@@ -262,8 +276,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	}
 
 	private setState(state: SyncState): void {
-		// `degraded` lasts until an attempt succeeds; `stopping` is final.
-		if (this.stopping_ || (this.state_ === 'degraded' && state !== 'serving')) return;
+		// `degraded` holds while its reason does (a success or a passed deciding step ends it); `stopping` is final.
+		if (this.stopping_ || this.degradedReason_ !== undefined) return;
 		this.state_ = state;
 	}
 
@@ -276,18 +290,39 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private noteCrash(): void {
 		const now = Date.now();
 		this.crashTimes_ = [...this.crashTimes_.filter(t => now - t < crashWindowMs), now];
-		if (this.crashTimes_.length >= degradedAfterCrashes && !this.stopping_ && this.state_ !== 'degraded') {
-			this.state_ = 'degraded';
-			this.options_.log(`degraded: ${this.crashTimes_.length} crashes within ${crashWindowMs / 1000} s; retrying every ${degradedRetryMs / 1000} s`);
-		}
+		this.enterCrashLoopIfHeld();
+	}
+
+	// A3 and A13 §6: five crashes within the window make `crash-loop`, also when a configuration reason holds (the most recent
+	// degrading event decides). It ends only with a success or when a configuration failure replaces it.
+	private enterCrashLoopIfHeld(): void {
+		const now = Date.now();
+		this.crashTimes_ = this.crashTimes_.filter(t => now - t < crashWindowMs);
+		if (this.crashTimes_.length < degradedAfterCrashes || this.stopping_ || this.degradedReason_ === 'crash-loop') return;
+		this.degradedReason_ = 'crash-loop';
+		this.state_ = 'degraded';
+		this.options_.log(`degraded: ${this.crashTimes_.length} crashes within ${crashWindowMs / 1000} s; retrying every ${degradedRetryMs / 1000} s`);
+	}
+
+	// A13 §6: the step that decided a configuration reason has passed in this attempt, so the reason is stale. The state is then
+	// what remains: `crash-loop` if the window still holds five crashes, else the attempt's own state (`state`).
+	private clearReason(step: string, state: SyncState): void {
+		const reason = this.degradedReason_;
+		if (this.stopping_ || reason === undefined || reason === 'crash-loop') return;
+		this.options_.log(`degraded (${reason}) cleared: ${step} passed`);
+		this.degradedReason_ = undefined;
+		this.state_ = state;
+		this.enterCrashLoopIfHeld();
 	}
 
 	// A9 §4: a configuration failure. Not a crash (the crash window is untouched): `degraded` with its reason at the first
 	// occurrence, and from there attempts follow A3's one per 60 s.
 	private noteDegraded(reason: DegradedReason): void {
 		if (this.stopping_) return;
+		const replacing = this.degradedReason_ === 'crash-loop';
+		const wasDegraded = this.state_ === 'degraded';
 		this.degradedReason_ = reason;
-		if (this.state_ !== 'degraded') {
+		if (!wasDegraded || replacing) {
 			this.options_.log(reason === 'sync-auth' ?
 				`degraded (sync-auth): the sync server refused the login (a configuration failure); correct the joplin_password secret, or the account's password on the server, and for an account with two-factor authentication (MFA) use an application credential; restarting will not help; the check is repeated every ${degradedRetryMs / 1000} s and no sync runs until it passes` :
 				`degraded (${reason}): attempts continue every ${degradedRetryMs / 1000} s; fix the configuration and restart the container`);
@@ -369,6 +404,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			if (!outcome.failure) {
 				this.failures_ = 0;
 				this.crashTimes_ = [];
+				// A success ends any reason; a serve-back (a failed attempt) never does (A13 §6).
 				this.degradedReason_ = undefined;
 				this.setState('serving');
 				return true;
@@ -420,6 +456,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		// for minutes and still exit 0). The check runs while the old server serves, and calls made now run at once (A7 §2).
 		const before = await this.checkTarget('before');
 		if (!before.ok) return { ...failed(before.reason, before.label, before.retryAfterMs), ...(before.degraded ? { degraded: before.degraded } : {}) };
+		if (this.degradedReason_ === 'sync-auth') this.clearReason('the target check', kind === 'initial' ? 'starting' : this.server_ ? 'serving' : 'cycling');
 
 		// 2-3. Stop-the-world: nothing else may touch the profile while the CLI syncs.
 		let cycleOutageStart: number | undefined;
@@ -453,7 +490,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			const verdict = judgeSync({ before: { ok: true, detail: 'ok' }, run: synced, after });
 			if (!verdict.ok) return failed(verdict.reason, verdict.label);
 
-			const classified = await this.decryptStep(synced);
+			const classified = await this.decryptStep(synced, kind);
 			if (classified) return classified;
 
 			const server = await this.startServer();
@@ -469,18 +506,21 @@ export class StopTheWorldStrategy implements SyncStrategy {
 
 	// A9 §4-§5 after a positive sync verdict: the decrypt (when a secret is set) classified together with the sync line. Returns
 	// the failure, or null when the items are decrypted (or there is nothing to decrypt).
-	private async decryptStep(synced: CliExit): Promise<Outcome | null> {
+	private async decryptStep(synced: CliExit, kind: 'initial' | 'cycle'): Promise<Outcome | null> {
 		const sawLine = synced.output.some(line => passwordNeededLine.test(line));
 		if (this.options_.config.masterPassword === '') {
 			return sawLine ? e2eeFailure('e2ee-password', 'the account uses E2EE but there is no e2ee_master_password secret; provide it and restart the container') : null;
 		}
 		const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
-		if (!isCrash(decrypted)) return null;
+		if (!isCrash(decrypted)) {
+			if (this.degradedReason_ === 'e2ee-password' || this.degradedReason_ === 'e2ee-decrypt') this.clearReason('e2ee decrypt', kind === 'initial' ? 'syncing' : 'cycling');
+			return null;
+		}
 		// Exit code 1 is how the CLI reports every command error; any other end is a crash (A3).
 		if (decrypted.error !== undefined || decrypted.code !== 1) return crashed(`e2ee decrypt ${describeExit(decrypted)}`, crashLabel('decrypt', decrypted));
 		return sawLine
 			? e2eeFailure('e2ee-password', 'the master password in the e2ee_master_password secret does not unlock the account\'s master key; correct the secret and restart the container')
-			: e2eeFailure('e2ee-decrypt', 'e2ee decrypt found no master key it could unlock; if this account does not use E2EE, remove the e2ee_master_password secret and restart the container (other causes: see the CLI log)');
+			: e2eeFailure('e2ee-decrypt', 'e2ee decrypt did not complete and the sync showed no password warning; if this account does not use E2EE, remove the e2ee_master_password secret and restart the container, otherwise see the CLI log');
 	}
 
 	// `config --import`: the settings and a fresh token. Returns the failure (a crash), or null.
@@ -502,7 +542,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		if (this.lastSync_ === undefined || this.server_ || this.startedServerInAttempt_ || this.stopping_) return outcome;
 		this.options_.log(`serving the last good data again: ${outcome.label}`);
 		// A decrypt can only fail again in an E2EE configuration failure, and has nothing to do without a secret (A9 §4-§5).
-		const skipDecrypt = outcome.degraded !== undefined || this.degradedReason_ !== undefined || this.options_.config.masterPassword === '';
+		const configReason = this.degradedReason_ !== undefined && this.degradedReason_ !== 'crash-loop';
+		const skipDecrypt = outcome.degraded !== undefined || configReason || this.options_.config.masterPassword === '';
 		if (this.decryptPending_ && !skipDecrypt) {
 			const decrypted = await this.runCli(['e2ee', 'decrypt', '--force']);
 			if (isCrash(decrypted)) {
@@ -678,13 +719,18 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	// Waits between attempts; stop() ends the wait at once (false).
 	private async wait(ms: number): Promise<boolean> {
 		if (this.stopping_) return false;
-		await new Promise<void>(resolve => {
-			const timer = setTimeout(resolve, ms);
-			this.wakeUp_.signal.addEventListener('abort', () => {
-				clearTimeout(timer);
-				resolve();
-			}, { once: true });
-		});
+		this.retryAt_ = Date.now() + ms;
+		try {
+			await new Promise<void>(resolve => {
+				const timer = setTimeout(resolve, ms);
+				this.wakeUp_.signal.addEventListener('abort', () => {
+					clearTimeout(timer);
+					resolve();
+				}, { once: true });
+			});
+		} finally {
+			this.retryAt_ = null;
+		}
 		return !this.stopping_;
 	}
 }

@@ -100,7 +100,7 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 	test('imports the settings on stdin, syncs, decrypts, serves, then reports ready with lastSync', async () => {
 		const cli = new FakeCli();
 		const { strategy, redactor } = make(cli);
-		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false, searchReady: false });
+		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false, searchReady: false, nextSyncAt: null, queuedRequests: 0, outageMsP50: null, outageMsP95: null });
 		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(JSON.parse(cli.calls[0].input as string)).toEqual({
