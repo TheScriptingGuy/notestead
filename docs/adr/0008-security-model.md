@@ -1,7 +1,7 @@
 # ADR-0008: Security model: secrets, Data API token, file:// download guard, MCP exposure
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace), and on 2026-12-21 by ADR-0003 A14 (the gateway's routes, authentication, CORS, `file:` guard, caps and logs; O19 open). Proposed in Phase A (2026-10-03).
 
 ## Context
 Four facts from upstream drive this ADR (verified at `cli-v3.7.1` unless noted):
@@ -134,3 +134,22 @@ ADR-0003 A2 adds one more use of the sync password. Before each sync the supervi
 ## Amendments (2026-12-19, M3-S4 rulings, ADR-0003 A11)
 - **`log-clipper.txt` is never relayed or collected unredacted.** The supervisor redacts `token=` in every line it relays from its children's stdout and stderr, and it does not read, relay or collect `<profile>/log-clipper.txt`; it truncates the file at each CLI start, so the file holds at most the current token, which never leaves the container. Any future collector of that file (a support bundle, a test artifact) passes it through `redact.ts` first. M3-AC8's "lines relayed from `log-clipper.txt`" means exactly this (ADR-0003 A11 §3).
 - **The session probe reads the 403 body for its shape only.** To tell Joplin Server's credential refusal from a 403 of a proxy in front of it, the probe parses a 403 body as JSON and checks for a string `error` field (ADR-0003 A11 §2). The body is never logged, stored or put in a label; the log line keeps method, path, status and the classification (`auth:403` or `http:403`). **Verification:** the A11 §2 unit cases plant a marker in the 403 body and find it in no log line.
+
+## Amendments (2026-12-21, M3-S6 rulings, ADR-0003 A14)
+The gateway's security rules, made exact. ADR-0003 A14 has the details and the upstream evidence.
+- **Only the documented Data API is published.** The gateway forwards `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events` and `revisions`.
+  - It never forwards upstream's `mcp` (which would bypass every MCP rule above), `auth` (`auth/check` can return the internal `api.token`), `master_keys` (the account's E2EE key records) or `services`.
+  - The route is decided on exactly the path string that is forwarded, never on a normalised copy.
+- **Nothing is unauthenticated.** Every method, `OPTIONS` and `/ping` included, needs the gateway token.
+  - The token must be 32–512 URL-unreserved characters.
+  - Every credential presented must match it. Comparison is constant-time on SHA-256 digests.
+  - One 403 body for every failure, answered before the body is read.
+- **No CORS.** `Access-Control-*` answer headers are dropped. Only `Content-Type`, `Content-Disposition` and `Content-Length` are relayed. Only `Content-Type` and `Content-Length` are forwarded: never `Authorization`, `Cookie`, `Origin` or `Cf-*`.
+- **The `file:` guard is fail-safe.**
+  - It refuses any `file:` (case-insensitive) in `body`, `body_html`, `image_data_url` or `base_url` of a `POST` to the notes route, after HTML character references (named ones included), `%20`/`%28`/`%29` and ASCII tab/LF/CR are decoded or removed as upstream's URL handling does.
+  - It refuses a multipart `POST /notes`.
+  - Its error points to `PUT /notes/:id` as the way out.
+- **Caps.** 10 MiB per body, and 100 MiB for multipart uploads to other routes. Both are counted on the client's bytes and refused before forwarding.
+- **Logs.** The supervisor's access line has no query. `web` drops the whole query of `/api` and `/mcp` requests from its logs, because search terms are note content.
+- **The front-proxy rule** ("through the tunnel, Bearer only", gate-1 amendment above) becomes enforceable. Whether it is enforced as Bearer-only (A), LAN-only (B, recommended) or left as documentation (C) is the user's decision **O19** (ARCHITECTURE §14.2), built in M3-S6c (M3-AC23).
+- **Verification:** M3-AC11, M3-AC12, M3-AC13, M3-AC17 and M3-AC23, as amended in `docs/backlog/M3.md` (M3-S6a, S6b, S6c).

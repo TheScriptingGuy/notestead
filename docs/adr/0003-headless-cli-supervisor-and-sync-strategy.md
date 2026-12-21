@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). On 2026-12-21 it was amended with A14 (M3-S6 rulings: the gateway forwards only the documented Data API routes, authenticates every request before reading its body, drops CORS, caps bodies at 10 MiB and multipart uploads at 100 MiB, rejects every `file:` in the guarded fields after HTML and URL decoding, and logs no query; whether it is reachable through a front proxy is the user's decision O19; M3-S6 is split into S6a, S6b and S6c). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -74,6 +74,7 @@ Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
    - Requests during cycles are queued.
    - `POST /notes` bodies referencing `file:` are rejected by default (ADR-0008).
    - This is how the stack delivers "the same REST API the desktop app exposes" without exposing the CLI's port or token.
+   - *(A14, 2026-12-21)* "Same routes" means the documented Data API (`rest_api.md`: `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events`, `revisions`), with upstream's shapes. `mcp`, `auth`, `master_keys` and `services` are not forwarded. Every request needs the gateway token, and CORS headers are dropped.
 6. **Configuration** comes from env plus secrets:
    - `JOPLIN_SERVER_URL` (internal path via `web:8089`), the username
    - the secrets `joplin_password` and `e2ee_master_password` (*A9 §5, 2026-12-18:* the latter is optional; absent means the account doesn't use E2EE)
@@ -895,3 +896,170 @@ These answer Q-S5-1 … Q-S5-7 of `docs/test-plans/M3-S5.md` (branch `feat/M3-S5
   - **`e2ee-decrypt` cleared:** a decrypt that exits 0, then a `server start` crash with fewer than 5 crashes in the window, leaves `degraded`.
   - **NEG:** `crash-loop` followed by only non-crash failures stays `crash-loop`.
 - §7: `ac9-status-container` as committed (the default only).
+
+## Amendment (2026-12-21, M3-S6 rulings)
+These answer Q-S6-1 … Q-S6-13 of `docs/test-plans/M3-S6.md` (branch `feat/M3-S6-data-api-gateway` at `6d402a0`) and decide QA's proposed split. Upstream is read at `cli-v3.7.1` (the CLI and `@joplin/lib`) and `v3.7.21` (`readme/`). The user decided **O18 = A** on 2026-12-21: `/healthz` and `/status` stay internal, and the gateway publishes only `/api/*`. §1–§10 are architect rulings. They narrow the gateway to the interfaces the gate-1 reuse map already names (ARCHITECTURE §6 row 6), and they change no user-facing default and no CLAUDE.md rule. §11 is the user's decision (**O19**). This amendment records only the default that holds until the user decides.
+
+### A14. The Data API gateway: routes, authentication, headers, caps, the `file:` guard, logs, and the front-proxy question
+
+**Upstream facts these rulings rest on** (`cli-v3.7.1`):
+- **Route table.** `Api` routes the first path segment through `resourceNameToRoute_`: `ping`, `notes`, `folders`, `tags`, `resources`, `master_keys`, `search`, `services`, `auth`, `events`, `revisions`, `mcp` (`upstream:packages/lib/services/rest/Api.ts:114-127`). `parsePath` trims the leading slashes (`ltrimSlashes`) and splits on `/`, without percent-decoding or dot-segment normalisation (`Api.ts:164-175`). `ClipperServer` takes the path from the legacy `url.parse(request.url, true)` (`upstream:packages/lib/ClipperServer.ts:217`). That parser turns `\` into `/` before the query.
+- **Documented routes.** `readme/api/references/rest_api.md` documents `ping`, `search`, `notes`, `folders`, `resources`, `tags`, `revisions` and `events`. `auth` is documented separately as the web clipper's pairing flow (`readme/dev/spec/clipper_auth.md`). `master_keys`, `services` and `mcp` are not part of the Data API reference.
+- **`auth`.** `POST /auth` creates a pairing token. `GET /auth/check?auth_token=` returns **the Data API token itself** once a GUI has accepted the pairing. `GET /auth/check?token=` answers whether a token is valid (`upstream:packages/lib/services/rest/routes/auth.ts`). All three need no token (`Api.ts:255-262`). `ClipperServer` refuses them from `http(s)` origins (`ClipperServer.ts:25-42, 219-223`).
+- **`master_keys`** is `defaultAction` on master keys (`routes/master_keys.ts`). That means read, create, change and delete of the account's E2EE key records, which then sync to every device.
+- **`mcp`** is upstream's JSON-RPC endpoint (`routes/mcp.ts`). Our MCP server (ADR-0004) fronts it with the body sanitizer, `MCP_READ_ONLY`, the rate limits, trash-by-default and O17's encrypted-item refusal.
+- **CORS.** Every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` is answered 200 before any token check (`ClipperServer.ts:165-175, 243-245`).
+- **Multipart.** A body is multipart only when `Content-Type` starts with `multipart/form-data`, case-sensitively (`ClipperServer.ts:247`). The note `POST` handler then receives the first `props` field as its body (`:255`).
+- **Error bodies.** Every error body, including a 404, carries the error's stack trace (`ClipperServer.ts:225-238`).
+- **`file:` downloads.** `POST /notes` downloads the image URLs found in the note after `markdownUtils.unescapeLinkUrl` (`%20`, `%28`, `%29`) and takes the scheme from WHATWG `new URL()` (`upstream:packages/lib/services/rest/routes/notes.ts:260-293`, `upstream:packages/lib/urlUtils.ts:15-26`). WHATWG parsing drops leading C0 controls and spaces, and removes ASCII tab, LF and CR anywhere. So `%20file:///…` and a `file:` split by a tab are both still `file:`.
+
+**1. Q-S6-1: how `web` reaches the gateway.** The upstream is fixed at `headless:8090`, the compose service name. There is no setting for it, just as `web:8089` is fixed for `headless`. The `/api` upstream gets the same `transport http { dial_timeout 10s }` as the Joplin Server proxy (ADR-0012), no active health check, and no `response_header_timeout` of 90 s or less (A6 §4). An operator who renames the service is outside the supported compose file.
+
+**2. Q-S6-2: the accepted values.** For `DATA_API_GATEWAY` (in `web` and in `headless`) and for `GATEWAY_ALLOW_FILE_URLS` (`headless`):
+- Unset or empty means off. Exactly `true` means on. Exactly `false` means off.
+- Any other value is refused at start: exit 64, with one line naming the variable and the accepted values. It is compared exactly, with no case folding and no trimming, as `PLUGIN_REPACKAGER` is.
+- `GATEWAY_ALLOW_FILE_URLS` is validated even while the gateway is off, so a typo shows before the day it matters.
+- A `web` with the gateway on in front of a `headless` with it off answers the supervisor's `404 {"error":"not found"}`. That is a configuration mismatch, not a leak, and the deploy guide (M5-S4) sets both from one `.env` value.
+
+**3. Q-S6-3 and Q-S6-9: the token and authentication.**
+- **Format.** `/run/secrets/gateway_token` has one trailing newline stripped, as every secret does (I-S6-3). The result must match `^[A-Za-z0-9._~-]{32,512}$`, the URL-unreserved characters. Otherwise the supervisor exits 64 with one line naming `gateway_token` and the rule, never the value. This way the `?token=` form needs no percent-encoding, and a token can't be broken by `+`-as-space or `&`. The docs suggest `openssl rand -hex 32`, which gives 64 hex characters.
+- **Credentials presented.**
+  - Each `Authorization` header whose scheme is `Bearer`, matched case-insensitively (RFC 9110 §11.1), followed by one or more spaces and a non-empty token with no further whitespace.
+  - Each query parameter whose name, decoded as Node's `querystring` decodes it (upstream's own parser), is `token`, with its decoded value.
+- **The rule.** At least one credential is presented, and **every** presented credential equals the gateway token. Anything else is 403:
+  - none presented, or `Bearer` without a token, or another scheme (`Basic`) and no `?token=`;
+  - any presented value that differs, including the internal `api.token`;
+  - a Bearer and a `?token=` that disagree, or two `token` parameters that disagree.
+  - An `Authorization` header with another scheme next to a valid `?token=` is ignored, not refused. It may belong to a proxy in front.
+- **Comparison.** Compare the SHA-256 digests of the presented value and the gateway token with `crypto.timingSafeEqual`. The comparison runs in constant time whatever the lengths, and it never throws.
+- **The 403.**
+  - The status is 403 with `Content-Type: application/json` and exactly `{"error":"Invalid or missing gateway token"}` for every case, so there is no oracle.
+  - It never echoes a presented value.
+  - It is answered **before the body is read**, with `Connection: close`. An unauthenticated client can't make the supervisor buffer anything.
+- **Every method needs the token, `OPTIONS` and `GET /ping` included.** Upstream lets `/ping` through without a token. Through the gateway nothing is unauthenticated, so the gateway tells no one on the network that it exists.
+- **The forwarded request** carries exactly one `token`, the current internal one, appended after every other parameter. Those keep their order and their raw spelling. Every parameter named `token` in the client's query is removed.
+
+**4. Q-S6-5: which routes are forwarded. Only the documented Data API.**
+- **The allow-list** is `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events` and `revisions`. These are `rest_api.md` exactly, and ARCHITECTURE §6 row 6, which gains `events`.
+- **Not forwarded:**
+  - `mcp`: it would bypass every MCP protection in ADR-0004 and ADR-0008, and `/mcp` already publishes MCP properly.
+  - `auth`: its `check?auth_token=` answer is the internal token, and its `check?token=` answer is a validity oracle. The CLI has no GUI to accept a pairing, and the gateway has its own token.
+  - `master_keys`: through it, a client could delete or replace the account's E2EE keys on every device.
+  - `services`.
+  - Any route upstream adds later. A new route is exposed only by a reviewed change to this list (ADR-0005 bump review).
+- **How the route is decided.**
+  - The gateway takes the request path after the `/api` prefix, up to the first `?`. It decides on **that exact string**, which it also forwards unchanged, and it never normalises the path. Use `http.request({ path })` with the string. Never build the target with WHATWG `new URL()`, which would resolve `notes/../mcp` to `mcp` after the check.
+  - The route is upstream's rule: leading `/`s trimmed, the text up to the next `/`. It is compared exactly, case-sensitively and without percent-decoding, against the list.
+  - A path that contains `\` is never forwarded, because the legacy parser rewrites it.
+- **What a client sees for anything else.** After authentication, the gateway's own `404`, `Content-Type: application/json`, `{"error":"Not Found"}`. Nothing is forwarded.
+  - This covers `/api`, `/api/`, `/api/mcp`, `/api/MCP`, `/api/%6dcp`, `/api/auth/check`, `/api/master_keys` and `/api/\mcp`.
+  - A path whose route is allowed is forwarded as it is, dot segments included. For example `/api/notes/../mcp` reaches the notes route with id `..`, which is harmless.
+- **Effect on QA's rows.** `ac11-equal` and `rl01` change their unknown-route case to "the gateway's 404, never forwarded". The negative cases above are added as unit rows. The contract keeps one unknown-route control (`/api/nstnosuchroute`, 404, absent from `log-clipper.txt`), and M3-AC13's access-line control still has its line.
+
+**5. Q-S6-12: CORS, `OPTIONS`, and which headers cross the gateway.**
+- **Forwarded to the CLI:** only `Content-Type` (as received, when present), a recomputed `Content-Length` and the `Host` of `127.0.0.1:8091`. Never `Authorization`, `Cookie`, `Origin`, `Referer` or any `Cf-*` header.
+- **Relayed to the client:**
+  - only `Content-Type`, `Content-Disposition` and `Content-Length`, plus the gateway's own `Retry-After` on its 503;
+  - every `Access-Control-*` header is dropped;
+  - `web` adds `Cache-Control: no-store, no-transform` (ADR-0008).
+- **`OPTIONS`** is authenticated like any method. A browser preflight never carries the token, so it gets the 403, and no other origin can call the gateway from a page. An authenticated `OPTIONS` is forwarded like any request, with the CORS headers dropped from its answer.
+- **Why.** The gateway serves scripts and tools, not pages on other origins. `*` would let any page in the user's browser read decrypted notes once it holds the token. This narrows upstream's behaviour and is stated as limitation **L31**.
+- **`web`** strips `Cookie`, `Cf-Access-Jwt-Assertion`, `Cf-Access-Authenticated-User-Email` and `Cf-Access-Client-Secret` before `headless`, as it does for the Joplin Server (ADR-0002 rule 3). It passes `Authorization` through.
+
+**6. Q-S6-4: caps, the order of the checks, and timeouts.**
+- **The order** for each request:
+  1. authenticate (§3, 403);
+  2. route (§4, 404);
+  3. body under the cap (413);
+  4. for a notes `POST`, the `file:` guard (§7, 400);
+  5. for a non-multipart `POST`/`PUT`, the escape (ADR-0013);
+  6. `withApi(fn, { write?, search?, resource? })` (§8, A9 §7);
+  7. forward, then relay. A connection error gives 502 (A7 §2).
+- **The caps** are counted on the client's bytes as received, after de-chunking and before escaping. Each request is buffered completely before `withApi`, because a held request must not hold the client's upload open for up to 90 s.
+  - **10 MiB** (10 485 760 bytes) for every body that upstream does not treat as multipart, and for every request to the `notes` route. This is the MCP cap in ADR-0008. `gatewayMaxBodyBytes` exports this value.
+  - **100 MiB** (104 857 600 bytes) for multipart requests to the other routes, which in practice means `POST`/`PUT /resources`. It is exported as `gatewayMaxUploadBytes`. Through the Cloudflare Tunnel, Cloudflare's own limit (100 MB on Free and Pro, reuse map row 11) applies first.
+  - A `Content-Length` over the cap gets 413 at once. A chunked body gets 413 as soon as it passes the cap. Both answer `Content-Type: application/json` and `{"error":"Request body too large: the gateway accepts at most N bytes"}` with `Connection: close`, and are never forwarded.
+- **`web` sets no cap of its own.** The supervisor is the single place.
+- **Timeouts on `:8090`.** `headersTimeout` stays at 10 s. With the gateway on, `requestTimeout` (receiving the whole request) rises to 300 s, so a 100 MiB upload over a slow link isn't cut. No timeout of ours applies to the answer beyond `CYCLE_QUEUE_TIMEOUT` (the hold) and A7 §2 (the drain). The existing 10 s value would cut legitimate uploads, so the SE changes it. QA adds a unit row: a body that is still arriving after 11 s completes.
+
+**7. Q-S6-10: the `file:` guard rejects every `file:` in the four fields, after the decodings upstream's URL handling can apply.**
+- **Scope.** Every `POST` whose route (§4) is `notes`, whatever its id, link, query or `Content-Type`.
+- **What is checked.**
+  - The body is decoded once as UTF-8 and parsed with `JSON.parse`. This is the same text and the same parser upstream uses, so duplicate keys resolve alike, and the `file:` spelling is checked as `file:`.
+  - The top-level `body`, `body_html`, `image_data_url` and `base_url` are checked. A non-string value is checked as its JSON text.
+- **Each value is normalised in this order before the check.**
+  1. Decode HTML character references as HTML5 does: decimal and hex numeric references, with or without the `;`, and the **named** references (`&colon;`, `&Tab;`, `&NewLine;`, …). Use a maintained HTML5 decoder, for example `entities` (BSD-2-Clause).
+  2. Replace `%20`, `%28` and `%29` as `unescapeLinkUrl` does.
+  3. Remove every ASCII tab, LF and CR.
+- **The check.** The value is refused if it then contains `file:`, case-insensitively, **anywhere**.
+  - Prose such as "Profile: …" or "see file: x" is a false positive, and that is accepted. A word-boundary rule would be unsafe: `![](%20file:///…)` has a scheme character before `file:` and is still downloaded (WHATWG strips the leading space).
+  - The 400's text gives the way out, so a false positive costs one more call, not a rephrase. The answer is `Content-Type: application/json` with `{"error":"POST /notes: <field> contains \"file:\"; the gateway refuses it because POST /notes copies file: URLs into the note. Create the note without <field>, then set it with PUT /notes/:id, which never downloads files (or set GATEWAY_ALLOW_FILE_URLS=true)"}`. `<field>` is the first offending field. The note text is never echoed.
+- **A body that isn't valid JSON** is forwarded. Upstream's `JSON.parse` of the same text fails too, so nothing is downloaded, and ADR-0013 keeps its outcome.
+- **Multipart to the notes route.** A notes `POST` that upstream would read as multipart (`Content-Type` starting with `multipart/form-data`) is **refused with 400** while the guard is on. `{"error":"POST /notes through the gateway takes a JSON body"}`. The documented `POST /notes` is JSON, so the gateway needs no multipart parser, and no parser of ours can disagree with `multiparty` about which `props` field counts. With `GATEWAY_ALLOW_FILE_URLS=true` it is forwarded byte for byte. QA's multipart-`props` variants therefore all expect 400, the clean twin included, and `fg06` expects the multipart variant forwarded.
+- **Out of scope.** `PUT /notes/:id` is not guarded (ADR-0008: it never downloads), and `http(s):` downloads are left to the egress confinement (M3-S9).
+
+**8. Q-S6-8: gateway writes arm the write debounce.** Every forwarded request whose method is not `GET`, `HEAD` or `OPTIONS` runs as `withApi(fn, { write: true })`, whatever the CLI answers. A write that the CLI rejects costs at most one early cycle, which is harmless. A request the gateway itself refused (403, 404, 413, 400) never reached the CLI and arms nothing. QA adds a unit row with a negative control (a `GET` arms nothing).
+
+**9. Q-S6-6 and Q-S6-11: logs.**
+- **The supervisor's access line.** One line per gateway request, whatever its outcome, 403/404/413/400/503/502 included, through the supervisor's logger and so through the Redactor:
+  ```
+  gateway <METHOD> <path> <status> <ms> ms
+  ```
+  - `<path>` is the request path as received, `/api` prefix included, without the query. It is cut at 200 characters with `…`, and every byte outside printable ASCII is percent-encoded.
+  - No header, query value, body or token appears. Example: `gateway GET /api/notes/4f1c…/tags 200 41 ms`.
+- **`web`'s access log and error log drop the whole query** of requests to `/api`, `/api/*`, `/mcp` and `/mcp/*`. The logged `uri` keeps the path. Its query is removed or replaced by one fixed marker, for example by a `regexp` filter on `request>uri`. The query of a search (`query=`) is note content, and CLAUDE.md says to redact query strings. M1-AC10's filter for `/joplin-server/*` (only `token` redacted) is unchanged. QA adds a contract check to M3-AC13: `web`'s log line of a `GET /api/search?query=<marker>` holds neither the marker nor the token.
+
+**10. Q-S6-7: a `web` with the gateway off** answers `/api` and `/api/*` exactly as today, with the static handler's 404. `:8089` never serves `/api/*`, on or off.
+
+**11. Q-S6-13: the gateway behind a front proxy (the Cloudflare Tunnel). The user decides this (O19).**
+- **The facts.**
+  - ADR-0008 says that through the tunnel gateway clients must use `Authorization: Bearer`, because query strings reach Cloudflare's request logs. Nothing enforces that yet.
+  - Refusing a `?token=` request in `web` cannot undo the exposure: the token has already passed Cloudflare by then.
+  - What the decision changes is whether a token that leaked that way can be used **from the internet**.
+  - The gateway also returns decrypted note content. Unlike `/mcp`, it has no Cloudflare Access, rate limit or sanitizer in front of it.
+- **How `web` recognises such a request.** Its TCP peer is in `TRUSTED_PROXIES`: cloudflared in the tunnel profile, or the operator's own reverse proxy.
+- **The options.**
+  - **A. Tunnel allowed, Bearer only.** A front-proxied `/api` request that carries a `token` query parameter gets 403 from `web`, with `{"error":"Through this front, send the gateway token as Authorization: Bearer; a token sent in the URL may have been logged, so rotate it"}`. A Bearer request passes.
+  - **B. LAN only (recommended).** Every front-proxied `/api` request gets `web`'s 404, as if the gateway were off. The gateway serves only clients that reach `web`'s published port directly. Remote AI and automation use `/mcp`, which has Access, the sanitizer and rate limits. A leaked gateway token is useless from the internet. The cost is that a user whose LAN path itself goes through a TLS reverse proxy (`TRUSTED_PROXIES` set to it) can't use the gateway through it. They would need option A, which can be added later as a setting without breaking anything.
+  - **C. No rule.** ADR-0008's sentence stays documentation only.
+- **Default until the user decides.** The gateway is off by default, and the user's deployment does not turn it on before O19 is decided. M3-S6c builds the chosen option, and its criterion **M3-AC23** is worded for B and reworded if the user picks A or C. S6a and S6b don't depend on O19.
+
+**12. QA's split is accepted, with a third small story for O19.**
+- **M3-S6a**, routing, authentication, cycles and logs (M): M3-AC11 and M3-AC13, with §1–§6 (without the body handling) and §8–§10.
+- **M3-S6b**, write hygiene (M, depends on S6a): M3-AC12 and M3-AC17, with §6's caps and §7.
+- **M3-S6c**, the gateway behind a front proxy (S, depends on S6a and O19): M3-AC23.
+- **Shared contract file.** The contract file stays one file. S6a's VERIFY runs `-t 'ac11|ac13|headless-off'`, S6b's runs `-t 'ac12|ac17'`, and S6c's runs its own `-t 'ac23'`.
+- **Test edits.** The tests committed at `6d402a0` change only where §2, §4, §7 and §9 rule differently from what they assume. QA makes those edits on the S6a branch before the SE starts, and the S6b tests come along unchanged until S6b's RED.
+
+**Alternatives considered.**
+- **Reuse upstream as-is: forward every route, `?token=` only, CORS `*`, no caps.** This is "the same routes and shapes" taken literally. It would publish the internal token through `auth/check`, the E2EE keys through `master_keys` and an unprotected MCP through `mcp`, to any page in the browser. Rejected. The documented routes do keep exactly upstream's shapes.
+- **A deny-list (`mcp`, `auth`, `master_keys`, `services`) instead of an allow-list.** A route that upstream adds in a later version would be published silently on a bump. Rejected. The allow-list fails closed, and the bump review opens it on purpose.
+- **Check the route on a normalised path.** The check and upstream's routing could disagree (`notes/../mcp`). Rejected. The check runs on exactly the string that is forwarded.
+- **`file:` only in URL positions, or with a word boundary.** This needs a Markdown and HTML parse that matches upstream's, and the boundary version is bypassed by `%20file:`. Rejected for the substring rule, with the `PUT` way out in the error.
+- **Parse multipart `props` to guard multipart notes.** It needs a second multipart parser that must agree with `multiparty` on duplicate fields, encodings and limits, for an undocumented use. Rejected for refusal.
+- **Pass the CORS headers through.** Rejected (§5). A browser-based client on another origin can't use the gateway, and that is stated in L31.
+- **Leave `/ping` unauthenticated, as upstream does.** It tells the network that the service exists, and drop-in clients send their token anyway. Rejected.
+- **A cap in `web` too.** It would be a second value to keep in step. The supervisor already refuses before forwarding. Rejected.
+
+**Consequences.**
+- The gateway is a strict subset of upstream's Data API: the eight documented routes with upstream's shapes, every method, and nothing unauthenticated.
+- No multipart parser is needed in the gateway. One HTML entity decoder is added to `packages/headless`, and it must be AGPL-compatible.
+- The supervisor endpoint's `requestTimeout` depends on whether the gateway is on.
+- `web`'s log filter gains one rule for `/api` and `/mcp`.
+- New limitation **L31**. New open question **O19**. A new criterion **M3-AC23**. M3-S6 becomes S6a, S6b and S6c.
+
+**Upgrade impact.**
+- The allow-list ties the gateway to `rest_api.md`. At each bump, the reviewer compares `resourceNameToRoute_` (`Api.ts`) and `rest_api.md` with the list. A new documented route is added on purpose. A new undocumented one stays out.
+- If upstream changes its path parsing (WHATWG instead of the legacy `url.parse`) or its multipart rule, §4 and §7 need re-reading. The `rest-shape` contract and the unit rows of §4 are the tripwires.
+- U4 (a Bearer header and a bind host in the CLI) and U5 (no `file:` downloads for API callers) still remove the token swap and the guard when they land.
+
+**Verification** (the IDs are QA's to choose):
+- §2: `cf*` rows for `True`, `1`, `yes`, an empty value and a value with a trailing space. `web`'s entrypoint gets the same rows.
+- §3: `au*` with mixed credentials (a Bearer and a `?token=` that disagree; two `token` parameters; a `Basic` header next to a valid `?token=`, which passes); `%74oken=` as a duplicate; a 31- and a 513-character secret, and one with `+`, refused at start; a 403 answered before the body is read.
+- §4: unit rows for `/api`, `/api/`, `mcp`, `MCP`, `%6dcp`, `auth`, `auth/check`, `master_keys`, `services`, `\mcp`, and `notes/../mcp` (forwarded as is). The stub receives nothing except for the last. `ac11-equal`/`rl01` updated for unknown routes.
+- §5: `rl01` asserts that `Access-Control-*` headers are dropped. A preflight `OPTIONS` without a token gets 403. A unit row checks that the forwarded request carries no `Authorization`, `Cookie` or `Origin`.
+- §6: `cap01` at 10 MiB and 10 MiB + 1 for JSON, and at 100 MiB and 100 MiB + 1 for multipart `/resources`. A body still arriving after 11 s completes.
+- §7: `fg*` add `%20file:`, a tab inside `file`, `&colon;`, a non-string `body`, a duplicate `body` key, and prose ("Profile: x" → 400, whose text names `PUT`). The multipart rows are as described in §7.
+- §8: a `PUT` through the gateway arms the debounce, and a `GET` does not.
+- §9: `lg01` checks the line format. The `web` log check is added to `ac13-scan`.
+- §11: M3-AC23 in M3-S6c.
