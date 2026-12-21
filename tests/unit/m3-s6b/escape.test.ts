@@ -16,7 +16,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { createHash } from 'node:crypto';
 import { largeBody } from '../../e2e/support/noteBodies.ts';
-import { loadGatewayModule } from './support.ts';
+import { loadGatewayModule } from '../m3-s6/support.ts';
 
 const isAscii = (b: Buffer): boolean => b.every(x => x < 0x80);
 const hex4 = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;

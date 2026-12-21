@@ -1,36 +1,47 @@
-// M3-AC13 unit (docs/test-plans/M3-S6.md; ADR-0008: the gateway token is never logged; CLAUDE.md: redact query strings in all
-// logs). Every line the supervisor writes is captured (its `write` sink).
+// M3-AC13 unit (docs/test-plans/M3-S6.md; ADR-0003 A14 §9; ADR-0008: the gateway token is never logged; CLAUDE.md: redact query
+// strings in all logs). Every line the supervisor writes is captured (its `write` sink: `<ISO time> <line>`).
 //   lg01 after gateway requests with the gateway token (Bearer and `?token=`), a wrong token (both forms), the internal api.token
-//        (both forms) and none, no log line contains any of those values, a `token=` with a value, or the value of another
-//        query parameter (the query string is not logged, I-S6-5). **Control (non-vacuous):** each request has its own access
-//        line with the method, its path and its status code (I-S6-5).
+//        (both forms), none, and a refused route, no log line contains any of those values, a `token=` with a value, or the value
+//        of another query parameter. **Control (non-vacuous):** each request has exactly one access line, in the format
+//        `gateway <METHOD> <path> <status> <ms> ms`, the path with its `/api` prefix and without the query, whatever the outcome
+//        (200, 403, 404).
+//   lg02 a path over 200 characters is cut at 200 characters with `…` in the line. (A14 §9 also percent-encodes bytes outside
+//        printable ASCII. Node's HTTP parser answers 400 itself to a request target holding such a byte (DEL, é, any byte ≥ 0x80),
+//        before any handler runs, so that rule cannot be reached through the endpoint; it is a code-review item.)
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { bootServing, call, expectGateway, makeGatewayHarness, marker, sameLengthWrong } from './support.ts';
 
 const g = makeGatewayHarness('m3s6-log');
 
-describe('M3-AC13 gateway access logs carry no token', () => {
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The access line after the supervisor's timestamp.
+const accessLine = (method: string, path: string, status: number): RegExp => new RegExp(`^\\S+ gateway ${method} ${escapeRe(path)} ${status} \\d+ ms$`);
+
+describe('M3-AC13 gateway access lines carry no token (ADR-0003 A14 §9)', () => {
 	afterEach(async () => {
 		await g.cleanup();
 	});
 
-	test('lg01 no token value or query value in any line; one access line per request with method, path and status', async () => {
+	test('lg01 no token value or query value in any line; exactly one line per request, `gateway <METHOD> <path> <status> <ms> ms`', async () => {
 		const b = await bootServing(g);
 		const m = marker('lg01');
 		const secretQuery = marker('lgq');
 		const wrong = sameLengthWrong(b.token);
 		const internal = b.internal();
-		const requests: { id: string; path: string; headers?: Record<string, string>; status: number }[] = [
-			{ id: 'a', path: `/api/notes/${m}a?fields=id&q=${secretQuery}`, headers: { Authorization: `Bearer ${b.token}` }, status: 200 },
-			{ id: 'b', path: `/api/notes/${m}b?token=${b.token}&q=${secretQuery}`, status: 200 },
-			{ id: 'c', path: `/api/notes/${m}c?token=${wrong}`, status: 403 },
-			{ id: 'd', path: `/api/notes/${m}d`, headers: { Authorization: `Bearer ${wrong}` }, status: 403 },
-			{ id: 'e', path: `/api/notes/${m}e?token=${internal}`, status: 403 },
-			{ id: 'f', path: `/api/notes/${m}f`, headers: { Authorization: `Bearer ${internal}` }, status: 403 },
-			{ id: 'g', path: `/api/notes/${m}g?q=${secretQuery}`, status: 403 },
+		const requests: { id: string; method?: string; route?: string; query?: string; headers?: Record<string, string>; status: number }[] = [
+			{ id: 'a', query: `fields=id&q=${secretQuery}`, headers: { Authorization: `Bearer ${b.token}` }, status: 200 },
+			{ id: 'b', query: `token=${b.token}&q=${secretQuery}`, status: 200 },
+			{ id: 'c', query: `token=${wrong}`, status: 403 },
+			{ id: 'd', headers: { Authorization: `Bearer ${wrong}` }, status: 403 },
+			{ id: 'e', query: `token=${internal}`, status: 403 },
+			{ id: 'f', headers: { Authorization: `Bearer ${internal}` }, status: 403 },
+			{ id: 'g', query: `q=${secretQuery}`, status: 403 },
+			{ id: 'h', route: 'mcp', query: `q=${secretQuery}`, headers: { Authorization: `Bearer ${b.token}` }, status: 404 },
+			{ id: 'i', method: 'DELETE', headers: { Authorization: `Bearer ${b.token}` }, status: 200 },
 		];
+		const pathOf = (r: { id: string; route?: string }): string => `/api/${r.route ?? 'notes'}/${m}${r.id}`;
 		for (const r of requests) {
-			const res = await call(b.ctx, { path: r.path, headers: r.headers });
+			const res = await call(b.ctx, { method: r.method ?? 'GET', path: `${pathOf(r)}${r.query ? `?${r.query}` : ''}`, headers: r.headers });
 			expectGateway(res);
 			expect({ id: r.id, status: res.status }).toEqual({ id: r.id, status: r.status });
 		}
@@ -40,10 +51,22 @@ describe('M3-AC13 gateway access logs carry no token', () => {
 		}
 		expect(b.ctx.lines.filter(l => /token=(?!\[redacted\]|REDACTED)[^\s&"'<>]+/i.test(l))).toEqual([]);
 		for (const r of requests) {
-			const lines = b.ctx.lines.filter(l => l.includes(`/notes/${m}${r.id}`));
-			expect({ id: r.id, lines: lines.length }).toEqual({ id: r.id, lines: 1 });
-			expect(lines[0]).toContain('GET');
-			expect(lines[0]).toMatch(new RegExp(`\\b${r.status}\\b`));
+			const lines = b.ctx.lines.filter(l => l.includes(`${m}${r.id}`));
+			expect({ id: r.id, lines }).toEqual({ id: r.id, lines: [expect.stringMatching(accessLine(r.method ?? 'GET', pathOf(r), r.status))] });
 		}
+	});
+
+	test('lg02 the logged path is cut at 200 characters with …', async () => {
+		const b = await bootServing(g);
+		const m = marker('lg02');
+		const long = `/api/notes/${m}l${'z'.repeat(300)}`;
+		const r2 = await call(b.ctx, { path: long, headers: { Authorization: `Bearer ${b.token}` } });
+		expectGateway(r2);
+		const longLines = b.ctx.lines.filter(l => l.includes(`${m}l`));
+		expect(longLines).toHaveLength(1);
+		const logged = /^\S+ gateway GET (\S+) \d{3} \d+ ms$/.exec(longLines[0])?.[1] ?? '';
+		expect(logged.endsWith('…')).toBe(true);
+		expect(long.startsWith(logged.slice(0, -1))).toBe(true);
+		expect([200, 201]).toContain([...logged].length);
 	});
 });

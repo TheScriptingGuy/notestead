@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectWebToBack, execIn, hosts, startHeadless, stopContainer, stopHeadless } from '../support/headless.ts';
@@ -89,14 +90,14 @@ export const viaWeb = async (web: Web, path: string, init: { method?: string; he
 };
 
 // The request target exactly as given (no client-side URL normalisation: fetch would resolve `..` and `%2e%2e` before sending).
-export const rawViaWeb = (web: Web, path: string, headers: Record<string, string> = {}): Promise<{ status: number; text: string }> => new Promise((resolve, reject) => {
-	const req = httpRequest({ host: '127.0.0.1', port: web.port, path, headers, agent: false }, res => {
+export const rawViaWeb = (web: Web, path: string, headers: Record<string, string> = {}, method = 'GET'): Promise<{ status: number; text: string; headers: IncomingHttpHeaders }> => new Promise((resolve, reject) => {
+	const req = httpRequest({ host: '127.0.0.1', port: web.port, method, path, headers, agent: false }, res => {
 		const chunks: Buffer[] = [];
 		res.on('data', (c: Buffer) => chunks.push(c));
-		res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+		res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8'), headers: res.headers }));
 		res.on('error', reject);
 	});
-	req.setTimeout(60_000, () => req.destroy(new Error(`timeout: GET ${path}`)));
+	req.setTimeout(60_000, () => req.destroy(new Error(`timeout: ${method} ${path}`)));
 	req.on('error', reject);
 	req.end();
 });

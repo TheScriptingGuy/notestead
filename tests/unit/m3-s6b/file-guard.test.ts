@@ -13,8 +13,8 @@
 //   fg05 a multipart `POST /api/notes` whose `props` holds a `file:` reference is rejected (400); nothing reaches the CLI.
 //   fg06 **NEG** GATEWAY_ALLOW_FILE_URLS=true: every fg01 body is forwarded (the guard is what blocks them).
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { bootServing, call, expectGateway, json, makeGatewayHarness, marker } from './support.ts';
-import type { GatewayBoot, GwResponse } from './support.ts';
+import { bootServing, call, expectGateway, json, makeGatewayHarness, marker } from '../m3-s6/support.ts';
+import type { GatewayBoot, GwResponse } from '../m3-s6/support.ts';
 
 const g = makeGatewayHarness('m3s6-guard');
 

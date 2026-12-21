@@ -5,10 +5,18 @@
 //   B  "main": a plain account, gateway on, guard on, no cycles (SYNC_INTERVAL 3600).
 //      ac11-equal     every GET route we use, with the gateway token as Bearer: status, Content-Type and body bytes equal a direct
 //                     call; both have the rest-shape snapshot's shape (tests/contract/rest-shape/shapes.json). `?token=` the same.
+//                     (The unknown route's direct answer is still recorded for the snapshot; through the gateway it is ac11-routes.)
+//      ac11-routes    NEG (ADR-0003 A14 §4) after authentication, routes outside the allow-list (an unknown route, mcp GET and a
+//                     JSON-RPC POST, MCP, %6dcp, auth/check?auth_token=…, master_keys, services) get the gateway's own 404
+//                     `{"error":"Not Found"}` through web and never reach the CLI (log-clipper.txt; control: an allowed route's
+//                     marker is there).
 //      ac11-writes    the write routes through the gateway and directly: same status, the snapshot's shape.
 //      ac11-neg       NEG the internal api.token (query, Bearer), a wrong token and none: 403 through web; the internal token's 403
 //                     body equals the wrong token's; none of them reached the CLI (its log-clipper.txt, control: a request with
 //                     the gateway token in the same file). Cache-Control no-store, no-transform on /api answers (ADR-0008).
+//                     A14 §3/§5: every 403 is `{"error":"Invalid or missing gateway token"}` (JSON); GET /api/ping and a browser
+//                     preflight OPTIONS without the token get it too; a Bearer and a `?token=` that disagree get it; a `Basic` header
+//                     next to a valid `?token=` passes; no answer carries an Access-Control-* header.
 //      ac11-o18       O18 = A: no path through web (/api/../status, encoded dot segments, /api/status, …) answers with the
 //                     supervisor's /status or /healthz body, with or without the token. Control: the probe recognises the body
 //                     at headless:8090 from the back network.
@@ -35,8 +43,11 @@
 //      ac12-neg       NEG with the guard off, POST /api/notes with the fixture file's file: URL attaches it: the resource's bytes
 //                     equal the fixture's (the guard is what blocks it in B).
 //   ac13-scan  no raw log of web or of any headless container holds the gateway token, a wrong token or an internal api.token, or
-//              an unredacted `token=` value. Controls: web's access log has /api lines with token=REDACTED; the headless log has
-//              one access line for a known path.
+//              an unredacted `token=` value. A14 §9: web's logs drop the whole query of /api and /mcp requests: after
+//              `GET /api/search?query=<marker>&token=…` and `GET /mcp?q=<marker>&token=…` no line holds either marker, and no /api or
+//              /mcp URI in web's log has a `name=value` query. Controls: web's log has the /api/search and /mcp paths; a
+//              /joplin-server request keeps its other parameter and has token=REDACTED (M1-AC10's filter unchanged); the
+//              headless log has the access line of /api/nstnosuchroute.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { createHash, randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -74,6 +85,16 @@ const isSupervisorBody = (text: string): boolean => {
 // The gateway is not published yet: say so once instead of failing on a bare status.
 const expectGateway = (r: WebAnswer, what: string): void => {
 	if (r.status === 404 && !r.headers.get('content-type')?.includes('json')) {
+		throw new Error(`Missing feature (M3-AC11, ADR-0003 Decision 5): web answered ${what} with ${r.status} (${r.text.slice(0, 80) || 'empty body'}); /api/* is not published with DATA_API_GATEWAY=true`);
+	}
+};
+
+// ADR-0003 A14 §3 and §4: the gateway's one 403 body, and its own 404 for a route it does not forward.
+const forbiddenBody = '{"error":"Invalid or missing gateway token"}';
+const notFoundBody = '{"error":"Not Found"}';
+
+const expectGatewayRaw = (r: { status: number; text: string; headers: Record<string, unknown> }, what: string): void => {
+	if (r.status === 404 && !String(r.headers['content-type'] ?? '').includes('json')) {
 		throw new Error(`Missing feature (M3-AC11, ADR-0003 Decision 5): web answered ${what} with ${r.status} (${r.text.slice(0, 80) || 'empty body'}); /api/* is not published with DATA_API_GATEWAY=true`);
 	}
 };
@@ -203,6 +224,9 @@ describe('M3-S6 the Data API gateway through web', () => {
 			const d = direct(live(), routes.map(([, path]) => ({ path })));
 			for (const [i, [route]] of routes.entries()) recordShape(route, answerShape(d.responses[i].status, d.responses[i].contentType, directBody(d.responses[i])));
 			for (const [i, [route, path]] of routes.entries()) {
+				// ADR-0003 A14 §4: an unknown route is the gateway's own 404, never forwarded (ac11-routes); only its direct answer is
+				// recorded here, for the shared snapshot.
+				if (route === 'GET /<unknown route> (404)') continue;
 				const g = await viaWeb(hs.web, `/api${path}`, { headers: bearer(gw) });
 				expectGateway(g, `GET /api${path}`);
 				expectSameAsDirect(route, g, d.responses[i]);
@@ -278,14 +302,56 @@ describe('M3-S6 the Data API gateway through web', () => {
 			};
 			expectGateway(answers.ok, 'GET /api/notes');
 			expect(Object.fromEntries(Object.entries(answers).map(([k, r]) => [k, r.status]))).toEqual({ internalQ: 403, internalB: 403, wrongQ: 403, wrongB: 403, none: 403, ok: 200 });
+			for (const [k, r] of Object.entries(answers)) {
+				if (r.status === 403) expect({ k, type: r.headers.get('content-type') ?? '', body: r.text }).toEqual({ k, type: expect.stringMatching(/^application\/json\b/), body: forbiddenBody });
+				expect({ k, cors: [...r.headers.keys()].filter(h => h.startsWith('access-control-')) }).toEqual({ k, cors: [] });
+			}
+			// A14 §3: /ping and a browser preflight need the token too; every credential must match; Basic next to a valid ?token= passes.
+			const more = { mixed: tag(), basic: tag(), preflight: tag() };
+			const ping = await rawViaWeb(hs.web, `/api/ping?nstq${tag()}=1`);
+			const preflight = await rawViaWeb(hs.web, `/api/notes?nstq${more.preflight}=1`, { Origin: 'https://evil.example.test', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' }, 'OPTIONS');
+			const mixed = await viaWeb(hs.web, `/api/notes?fields=id&nstq${more.mixed}=1&token=${wrong}`, { headers: bearer(gw) });
+			const basic = await viaWeb(hs.web, `/api/notes?fields=id&nstq${more.basic}=1&token=${gw.value}`, { headers: { Authorization: 'Basic dXNlcjpwYXNz' } });
+			expect({ ping: [ping.status, ping.text], preflight: [preflight.status, preflight.text], mixed: [mixed.status, mixed.text], basic: basic.status })
+				.toEqual({ ping: [403, forbiddenBody], preflight: [403, forbiddenBody], mixed: [403, forbiddenBody], basic: 200 });
+			expect(Object.keys(preflight.headers).filter(h => h.startsWith('access-control-'))).toEqual([]);
 			expect(answers.internalQ.text).toBe(answers.wrongQ.text);
 			expect(answers.internalB.text).toBe(answers.wrongB.text);
 			for (const r of Object.values(answers)) {
 				expect(r.text.includes(internal) || r.text.includes(wrong) || r.text.includes(gw.value)).toBe(false);
 				expect(r.headers.get('cache-control')).toBe('no-store, no-transform');
 			}
+			const clip = direct(hb, [], { markers: [...Object.values(marks), ...Object.values(more)].map(m => `nstq${m}`), waitFor: [`nstq${marks.ok}`, `nstq${more.basic}`] }).clipper ?? {};
+			expect(clip).toEqual({
+				[`nstq${marks.internalQ}`]: false, [`nstq${marks.internalB}`]: false, [`nstq${marks.wrongQ}`]: false, [`nstq${marks.wrongB}`]: false, [`nstq${marks.none}`]: false, [`nstq${marks.ok}`]: true,
+				[`nstq${more.mixed}`]: false, [`nstq${more.preflight}`]: false, [`nstq${more.basic}`]: true,
+			});
+		}, 10 * minute);
+
+		test('ac11-routes: NEG routes outside the allow-list get the gateway\'s own 404 through web and never reach the CLI; control: an allowed route does', async () => {
+			const hb = live();
+			const internal = readApiToken(hb);
+			internalTokens.push(internal);
+			const marks = { unknown: tag(), mcp: tag(), mcpPost: tag(), mcpUpper: tag(), mcpEncoded: tag(), auth: tag(), keys: tag(), services: tag(), ok: tag() };
+			const refused: [keyof typeof marks, string, string, string | undefined][] = [
+				['unknown', 'GET', `/api/nstnosuchroute?nstq${marks.unknown}=1`, undefined],
+				['mcp', 'GET', `/api/mcp?nstq${marks.mcp}=1`, undefined],
+				['mcpPost', 'POST', `/api/mcp?nstq${marks.mcpPost}=1`, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'],
+				['mcpUpper', 'GET', `/api/MCP?nstq${marks.mcpUpper}=1`, undefined],
+				['mcpEncoded', 'GET', `/api/%6dcp?nstq${marks.mcpEncoded}=1`, undefined],
+				['auth', 'GET', `/api/auth/check?auth_token=${internal}&nstq${marks.auth}=1`, undefined],
+				['keys', 'GET', `/api/master_keys?nstq${marks.keys}=1`, undefined],
+				['services', 'GET', `/api/services?nstq${marks.services}=1`, undefined],
+			];
+			for (const [k, method, path, body] of refused) {
+				const r = await rawViaWeb(hs.web, path, { ...bearer(gw), ...(body ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) } : {}) }, method);
+				expectGatewayRaw(r, `${method} ${path}`);
+				expect({ k, status: r.status, type: String(r.headers['content-type'] ?? ''), body: r.text }).toEqual({ k, status: 404, type: expect.stringMatching(/^application\/json\b/), body: notFoundBody });
+			}
+			const ok = await viaWeb(hs.web, `/api/notes?fields=id&nstq${marks.ok}=1`, { headers: bearer(gw) });
+			expect(ok.status).toBe(200);
 			const clip = direct(hb, [], { markers: Object.values(marks).map(m => `nstq${m}`), waitFor: [`nstq${marks.ok}`] }).clipper ?? {};
-			expect(clip).toEqual({ [`nstq${marks.internalQ}`]: false, [`nstq${marks.internalB}`]: false, [`nstq${marks.wrongQ}`]: false, [`nstq${marks.wrongB}`]: false, [`nstq${marks.none}`]: false, [`nstq${marks.ok}`]: true });
+			expect(clip).toEqual(Object.fromEntries(Object.entries(marks).map(([k, m]) => [`nstq${m}`, k === 'ok'])));
 		}, 10 * minute);
 
 		test('ac11-o18: no path through web answers with the supervisor\'s /status or /healthz body; control at headless:8090', async () => {
@@ -542,11 +608,22 @@ describe('M3-S6 the Data API gateway through web', () => {
 		}, 10 * minute);
 	});
 
-	test('ac13-scan: no log of web or of any headless container holds a token value; controls: web logs /api with token=REDACTED, the gateway logs its access line', async () => {
-		const webLog = containerLogs(hs.web.name);
+	test('ac13-scan: no log of web or of any headless container holds a token value, and web drops /api and /mcp queries; controls', async () => {
+		// A14 §9: web's logs drop the whole query of /api and /mcp. These requests need no headless container (web logs them whatever
+		// the upstream answers); the /joplin-server one is the control that M1-AC10's filter (only `token` redacted) is unchanged.
+		const marks = { search: `nstsearch${tag()}`, mcp: `nstmcp${tag()}`, keep: `nstkeep${tag()}` };
+		const scanWrong = randomBytes(32).toString('hex');
+		wrongTokens.push(scanWrong);
+		await viaWeb(hs.web, `/api/search?query=${marks.search}&token=${gw.value}`);
+		await viaWeb(hs.web, `/mcp?q=${marks.mcp}&token=${gw.value}`);
+		await viaWeb(hs.web, `/joplin-server/api/ping?nstkeep=${marks.keep}&token=${scanWrong}`);
+		const webLog = await waitFor('web to log the scan\'s requests', async () => {
+			const log = containerLogs(hs.web.name);
+			return log.includes('/joplin-server/api/ping') && log.includes(marks.keep) ? log : undefined;
+		}, { timeoutMs: minute, intervalMs: 500 });
 		const logs = new Map<string, string>([[hs.web.name, webLog], ...rawLogs]);
 		expect(rawLogs.size).toBeGreaterThanOrEqual(4);
-		const needles: Record<string, string> = { gateway: gw.value };
+		const needles: Record<string, string> = { gateway: gw.value, searchQuery: marks.search, mcpQuery: marks.mcp };
 		for (const [i, v] of internalTokens.entries()) needles[`internal${i}`] = v;
 		for (const [i, v] of wrongTokens.entries()) needles[`wrong${i}`] = v;
 		expect(internalTokens.length).toBeGreaterThanOrEqual(3);
@@ -556,8 +633,13 @@ describe('M3-S6 the Data API gateway through web', () => {
 			for (const line of text.split('\n')) if (/token=(?!REDACTED|\[redacted\])[^\s&"'<>\\]+/i.test(line)) hits.push(`unredacted token= in ${name}: ${redact(line).slice(0, 160)}`);
 		}
 		expect(hits).toEqual([]);
+		// No /api or /mcp URI in web's log keeps a `name=value` query.
+		expect(webLog.split('\n').filter(l => /\/(?:api|mcp)(?:\/[^\s"?]*)?\?[^\s"]*=/.test(l) && !l.includes('/joplin-server/')).map(l => redact(l).slice(0, 200))).toEqual([]);
 		// Controls: the scan sees the requests it should.
-		expect(webLog.split('\n').some(l => l.includes('/api/notes') && l.includes('token=REDACTED'))).toBe(true);
+		const webLines = webLog.split('\n');
+		expect(webLines.some(l => l.includes('/api/search'))).toBe(true);
+		expect(webLines.some(l => /"\/mcp\b/.test(l) || l.includes(' /mcp'))).toBe(true);
+		expect(webLines.some(l => l.includes('/joplin-server/api/ping') && l.includes(`nstkeep=${marks.keep}`) && l.includes('token=REDACTED'))).toBe(true);
 		const bLog = [...rawLogs.entries()].find(([name]) => name.includes('headless-b'))?.[1] ?? '';
 		expect(bLog.split('\n').filter(l => l.includes('/nstnosuchroute')).length).toBeGreaterThanOrEqual(1);
 	}, 10 * minute);

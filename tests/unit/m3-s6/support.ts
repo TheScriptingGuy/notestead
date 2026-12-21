@@ -6,6 +6,8 @@
 //     `server start`), and otherwise as the test's responder says;
 //   - a client for the gateway on the supervisor's own HTTP endpoint (`/api/*` on the health port, :8090 in the image,
 //     ADR-0003 Decision 5 and A6 §4), which drives the fake clock while it waits for the answer.
+// ADR-0003 A14 (2026-12-21) rules what the gateway accepts, forwards and logs; the expectations below follow it (forbiddenBody,
+// notFoundBody, the header allow-lists).
 // The seams this harness relies on (§Seams of the plan):
 //   env DATA_API_GATEWAY=true turns the gateway on; the secret file `gateway_token` (ADR-0003 Decision 6) holds its token;
 //   env CYCLE_QUEUE_TIMEOUT as in M3-S2; env GATEWAY_ALLOW_FILE_URLS=true turns the `file:` guard off (M3-AC12);
@@ -22,6 +24,7 @@ import { join } from 'node:path';
 import { advance, makeHarness } from '../m3-s2/support/harness.ts';
 import type { BootOptions, Ctx, Harness } from '../m3-s2/support/harness.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { waitFor } from '../../support/poll.ts';
 
 export { advance };
 export type { Ctx };
@@ -140,10 +143,17 @@ export interface GwRequest {
 	method?: string;
 	// The path on the supervisor's endpoint, `/api/...` with any query.
 	path: string;
-	headers?: Record<string, string>;
+	// A header given as an array is sent as several header lines.
+	headers?: Record<string, string | string[]>;
 	body?: Buffer | string;
 	// Send the body with Transfer-Encoding: chunked (no Content-Length).
 	chunked?: boolean;
+	// A14 §3 "answered before the body is read": send the headers (with the full Content-Length) and only this many bytes of the
+	// body, then wait; the request is destroyed once the answer is complete.
+	partial?: number;
+	// A14 §6 the slow body: the body in `chunks` parts, one every `intervalMs` of real time (the server's request timeout runs on
+	// real time). The returned promise resolves after the last part is written; `send`'s answer comes after that.
+	trickle?: { chunks: number; intervalMs: number };
 }
 
 export interface GwResponse {
@@ -169,7 +179,7 @@ const yieldToIo = (): Promise<void> => new Promise(resolve => setImmediate(resol
 export const send = (server: Server, req: GwRequest): Promise<GwResponse> => new Promise((resolve, reject) => {
 	const { port } = server.address() as AddressInfo;
 	const body = req.body === undefined ? undefined : Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body, 'utf8');
-	const headers: Record<string, string | number> = { ...(req.headers ?? {}) };
+	const headers: Record<string, string | string[] | number> = { ...(req.headers ?? {}) };
 	if (body && !req.chunked && headers['Content-Length'] === undefined) headers['Content-Length'] = body.length;
 	let answered = false;
 	const out = httpRequest({ host: '127.0.0.1', port, method: req.method ?? 'GET', path: req.path, headers, agent: false }, res => {
@@ -186,6 +196,24 @@ export const send = (server: Server, req: GwRequest): Promise<GwResponse> => new
 	out.on('error', error => {
 		if (!answered) reject(error);
 	});
+	if (body && req.partial !== undefined) {
+		out.write(body.subarray(0, req.partial));
+		out.on('response', res => res.on('end', () => out.destroy()));
+		return;
+	}
+	if (body && req.trickle) {
+		const { chunks, intervalMs } = req.trickle;
+		const step = Math.ceil(body.length / chunks);
+		let i = 0;
+		// waitFor's interval is the one real-time pause the tests may use (tests/support/poll.ts); its deadline reads the faked
+		// clock, which does not move here, so only the parts written end the loop.
+		void waitFor('the trickled body to be written', async () => {
+			out.write(body.subarray(i * step, (i + 1) * step));
+			i++;
+			return i >= chunks ? true : undefined;
+		}, { intervalMs, timeoutMs: Number.MAX_SAFE_INTEGER }).then(() => out.end(), (error: unknown) => reject(error));
+		return;
+	}
 	if (body && req.chunked) {
 		// Several chunks, so the gateway can't rely on one `data` event.
 		const step = Math.max(1, Math.ceil(body.length / 7));
@@ -307,6 +335,27 @@ export const bootServing = async (g: GatewayHarness, opts: GatewayBootOptions = 
 };
 
 // ---- Assertions ----
+
+// ADR-0003 A14 §3: one 403 body for every refused credential (no oracle), JSON.
+export const forbiddenBody = '{"error":"Invalid or missing gateway token"}';
+// ADR-0003 A14 §4: the gateway's own 404 for a route that is not forwarded.
+export const notFoundBody = '{"error":"Not Found"}';
+
+export const expect403 = (r: GwResponse, label: string): void => {
+	expect({ label, status: r.status, type: String(r.headers['content-type'] ?? ''), body: r.text }).toEqual({ label, status: 403, type: expect.stringMatching(/^application\/json\b/), body: forbiddenBody });
+};
+
+export const expectGateway404 = (r: GwResponse, label: string): void => {
+	expect({ label, status: r.status, type: String(r.headers['content-type'] ?? ''), body: r.text }).toEqual({ label, status: 404, type: expect.stringMatching(/^application\/json\b/), body: notFoundBody });
+};
+
+// ADR-0003 A14 §5: the headers the CLI may receive, and those a client may receive (plus what Node's HTTP layer adds itself).
+export const forwardedHeaderAllowList = ['host', 'content-type', 'content-length', 'connection'];
+export const relayedHeaderAllowList = ['content-type', 'content-disposition', 'content-length', 'retry-after', 'connection', 'date', 'keep-alive', 'transfer-encoding'];
+export const unexpectedHeaders = (headers: IncomingHttpHeaders, allowed: string[]): string[] => Object.keys(headers).map(k => k.toLowerCase()).filter(k => !allowed.includes(k));
+
+// The query string as the stub received it (raw spelling, order kept), without the leading `?`.
+export const rawQuery = (r: StubRequest): string => (r.url.includes('?') ? r.url.slice(r.url.indexOf('?') + 1) : '');
 
 // The forwarded request carries exactly one `token` query parameter, the internal one, and nothing of the gateway token.
 export const expectForwardedWithInternalToken = (r: StubRequest, internal: string, gatewayToken: string): void => {
