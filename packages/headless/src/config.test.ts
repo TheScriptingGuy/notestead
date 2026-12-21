@@ -41,7 +41,26 @@ describe('config', () => {
 			writeDebounceS: 30,
 			cycleQueueTimeoutS: 60,
 			healthStallAfterS: 900,
+			gatewayEnabled: false,
+			gatewayToken: '',
+			gatewayAllowFileUrls: false,
 		});
+	});
+
+	test('the gateway: exact flag values; with it on, the gateway_token secret must match the token format', () => {
+		writeSecrets();
+		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u' };
+		writeFileSync(join(dir, 'gateway_token'), `${'a1._~-'.repeat(6)}\n`);
+		expect(loadConfig({ ...env, DATA_API_GATEWAY: 'true' }, dir)).toMatchObject({ gatewayEnabled: true, gatewayToken: 'a1._~-'.repeat(6) });
+		for (const value of [undefined, '', 'false']) expect(loadConfig({ ...env, DATA_API_GATEWAY: value }, dir)).toMatchObject({ gatewayEnabled: false, gatewayToken: '' });
+		for (const value of ['True', '1', 'true ']) expect(() => loadConfig({ ...env, DATA_API_GATEWAY: value }, dir)).toThrow('DATA_API_GATEWAY must be true or false');
+		writeFileSync(join(dir, 'gateway_token'), 'short-secret-value\n');
+		expect(() => loadConfig({ ...env, DATA_API_GATEWAY: 'true' }, dir)).toThrow(/gateway_token.*32/);
+		try {
+			loadConfig({ ...env, DATA_API_GATEWAY: 'true' }, dir);
+		} catch (error) {
+			expect((error as Error).message).not.toContain('short-secret-value');
+		}
 	});
 
 	test.each([
