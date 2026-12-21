@@ -29,6 +29,7 @@
 		format filter {
 			request>uri multi_regexp {
 				regexp (?i)^(/+(?:%2f)*(?:a|%41|%61)(?:p|%50|%70)(?:i|%49|%69)[^?]*|/+(?:%2f)*(?:m|%4d|%6d)(?:c|%43|%63)(?:p|%50|%70)[^?]*)\?.* $1
+				regexp (?i)^([^?]*/(?:\.|%2e){1,2}(?:(?:/|%2f)[^?]*)?)\?.* $1
 				regexp token=[^&]* token=REDACTED
 			}
 			request>headers>X-Api-Auth replace REDACTED
@@ -41,14 +42,16 @@
 }
 
 # Rule 7: access log on stdout without credentials. ADR-0003 A14 §9: /api and /mcp requests lose their whole query, in any case and
-# percent-escaped spelling (Caddy's path matcher is case-insensitive and unescapes; the gateway token may travel there) (the gateway
-# token may travel there); every other request keeps its query with the value of `token` replaced.
+# percent-escaped spelling (Caddy's path matcher is case-insensitive and unescapes; the gateway token may travel there).
+# Caddy cleans the path before it matches, so a URI with a dot segment (`/x/../api`, `/%2e/api`) loses its
+# query too; every other request keeps its query with the value of `token` replaced.
 (access_log) {
 	log {
 		output stdout
 		format filter {
 			request>uri multi_regexp {
 				regexp (?i)^(/+(?:%2f)*(?:a|%41|%61)(?:p|%50|%70)(?:i|%49|%69)[^?]*|/+(?:%2f)*(?:m|%4d|%6d)(?:c|%43|%63)(?:p|%50|%70)[^?]*)\?.* $1
+				regexp (?i)^([^?]*/(?:\.|%2e){1,2}(?:(?:/|%2f)[^?]*)?)\?.* $1
 				regexp token=[^&]* token=REDACTED
 			}
 			request>headers>X-Api-Auth replace REDACTED
