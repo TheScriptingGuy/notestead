@@ -164,6 +164,20 @@ export class ApiGate {
 		this.outages_ = [...this.outages_, ms].slice(-maxOutageSamples);
 	}
 
+	// ADR-0003 A13 §4: the calls that have arrived and whose `fn` has not started: the closed-gate queue and every search or
+	// resource hold. Running, refused and cancelled calls are not in either.
+	public queuedCount(): number {
+		return this.queue_.length + this.holds_.size;
+	}
+
+	// ADR-0003 A13 §5: p50 (the median, rounded) and p95 (nearest rank, always an observed value) of the last 25 measured outages;
+	// null before the first one.
+	public outageStats(): { p50: number; p95: number } | null {
+		if (this.outages_.length === 0) return null;
+		const sorted = [...this.outages_].sort((a, b) => a - b);
+		return { p50: Math.round(median(sorted)), p95: sorted[Math.ceil(0.95 * sorted.length) - 1] };
+	}
+
 	// Shutdown: refuse everything queued and release a drain.
 	public stop(): void {
 		this.stopped_ = true;

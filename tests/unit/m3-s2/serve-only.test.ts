@@ -6,7 +6,10 @@
 //   h13   the outage keeps its original `since` across the failed attempt (/status.outageSince equals it) while the
 //         serve-only attempt runs; then 200 ready with lastSync unchanged, apiUp true, outageSince absent.
 //   h14   a serve-only server that crashes every time: degraded after the 5th crash in 120 s, then ≤ 1 attempt per 60 s,
-//         each with one `server start` and never a `sync`; once the server is healthy, serving again (target still down).
+//         each with one `server start` and never a `sync`. Amended 2026-12-21 (M3-S5 dispute D1, ADR-0003 A13 §6): once the
+//         server is healthy with the target still down, the serve-back brings the Data API back (apiUp true) but is not a
+//         success, so the state stays degraded crash-loop; when the target is up again, the next attempt succeeds → ready.
+//         (Before A13 this step expected `serving` from the serve-back alone.)
 //   sb05b NEG: in the initial attempt a failing check starts no server; /healthz stays 503 starting.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { advance, healthy, makeHarness, slackMs } from './support/harness.ts';
@@ -75,7 +78,7 @@ describe('A8 §1 serve-only recovery (fake timers, scripted CLI)', () => {
 		expect({ apiUp: st.body.apiUp, hasOutageSince: 'outageSince' in st.body }).toEqual({ apiUp: true, hasOutageSince: false });
 	});
 
-	test('h14 a serve-only server that crashes every time: degraded after the 5th crash in 120 s, then ≤ 1 attempt per 60 s with one server start and no sync; serving once the server is healthy (target still down)', async () => {
+	test('h14 a serve-only server that crashes every time: degraded after the 5th crash in 120 s, then ≤ 1 attempt per 60 s with one server start and no sync; a healthy serve-back keeps crash-loop (A13 §6); ready once an attempt succeeds', async () => {
 		let targetUp = true;
 		let serverHealthy = false;
 		const ctx = await h.boot({
@@ -104,10 +107,20 @@ describe('A8 §1 serve-only recovery (fake timers, scripted CLI)', () => {
 		expect(ctx.cli.events.slice(mark).filter(e => e.kind === 'start' && e.name === 'sync')).toEqual([]);
 		expect(ctx.state()).toBe('degraded');
 		expect(degradedAt).toBeGreaterThan(0);
-		// The server is healthy again, the target still down: the next attempt serves.
+		// The server is healthy again, the target still down: the next attempt serves back (the Data API answers), but a
+		// serve-back is not a success (A8 §1), so crash-loop holds (A13 §6, M3-S5 dispute D1; rp08 is the M3-S5 twin).
 		serverHealthy = true;
+		const servedAt = Date.now();
+		for (let i = 0; i < 1_300 && !(ctx.cli.serving() && ctx.cli.starts('server start').some(e => e.t > servedAt)); i++) await advance(50);
+		await advance(1_000);
+		const servedBack = await ctx.healthz();
+		expect({ serving: ctx.cli.serving(), apiUp: (await ctx.status()).body.apiUp, state: ctx.state(), status: servedBack.status, body: servedBack.body, syncs: ctx.cli.starts('sync').length })
+			.toEqual({ serving: true, apiUp: true, state: 'degraded', status: 503, body: { state: 'degraded', reason: 'crash-loop' }, syncs: 2 });
+		// The target is up again: the next attempt (≤ 60 s) syncs and succeeds, which ends the crash loop.
+		targetUp = true;
 		await ctx.untilState('serving', 60_000 + slackMs);
-		expect({ serving: ctx.cli.serving(), syncs: ctx.cli.starts('sync').length, status: (await ctx.healthz()).status }).toEqual({ serving: true, syncs: 2, status: 200 });
+		const ready = await ctx.healthz();
+		expect({ serving: ctx.cli.serving(), syncs: ctx.cli.starts('sync').length, status: ready.status, state: ready.body.state, reason: ready.body.reason }).toEqual({ serving: true, syncs: 3, status: 200, state: 'ready', reason: undefined });
 	});
 
 	test('sb05b NEG: in the initial attempt a failing target check starts no server; /healthz stays 503 starting', async () => {

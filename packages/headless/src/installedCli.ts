@@ -10,6 +10,8 @@ export interface InstalledCli {
 	version: string;
 	// Absolute path of the CLI's executable script (the package's "bin").
 	binPath: string;
+	// Absolute path of the installed package's directory.
+	dir: string;
 }
 
 interface CliManifest {
@@ -61,5 +63,6 @@ export const findInstalledCli = (packageDir: string, packageName: string): Insta
 		name: typeof manifest.name === 'string' ? manifest.name : packageName,
 		version: manifest.version,
 		binPath: resolve(dirname(manifestPath), bin),
+		dir: dirname(manifestPath),
 	};
 };

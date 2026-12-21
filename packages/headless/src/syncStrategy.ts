@@ -23,13 +23,22 @@ export interface SyncStatus {
 	// ADR-0003 A9 §2: upstream's search index has caught up with the data this `server start` serves. False whenever `apiUp`
 	// is false and from every start until the 11 s floor and the probe have passed (or 120 s, fail-open).
 	searchReady: boolean;
-	// Why the state is `degraded`, when it is one of our configuration failures (A9 §4).
-	degradedReason?: 'e2ee-password' | 'e2ee-decrypt' | 'sync-auth';
+	// Why the state is `degraded`: a configuration failure (A9 §4, A11) or a crash loop (A11 §4, A13 §6). Set exactly while degraded.
+	degradedReason?: 'crash-loop' | 'e2ee-password' | 'e2ee-decrypt' | 'sync-auth';
 	// True exactly while `server start` answers /ping (false before the first success and from step 3 of a cycle to step 7).
 	apiUp: boolean;
 	// When the Data API went down, only while it is down after the first success (A6: the /healthz `since`).
 	outageSince?: string;
 	lastAttempt?: AttemptRecord;
+	// ADR-0003 A13 §3: when the next attempt of any kind starts, while the strategy itself knows it (the deadline of the wait before
+	// a retry): an ISO-8601 time; null while an attempt runs (serve-back included) and when stopping; absent while the strategy is
+	// idle, where the scheduler's due time applies.
+	nextSyncAt?: string | null;
+	// A13 §4: `withApi` calls that have arrived and whose `fn` has not started.
+	queuedRequests: number;
+	// A13 §5: p50 and p95 of the last 25 measured outages (integer ms), null before the first.
+	outageMsP50: number | null;
+	outageMsP95: number | null;
 }
 
 // What `withApi` hands to the call: the Data API on 127.0.0.1 inside the container and the current token (ADR-0008).

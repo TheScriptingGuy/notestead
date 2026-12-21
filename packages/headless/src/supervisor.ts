@@ -10,11 +10,13 @@ import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
 import { ephemeralPortWarning } from './portCheck.ts';
+import { findInstalledCli } from './installedCli.ts';
 import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { CliLike } from './stopTheWorldStrategy.ts';
-import type { SyncStrategy } from './syncStrategy.ts';
+import type { SyncStatus, SyncStrategy } from './syncStrategy.ts';
 import { Triggers } from './triggers.ts';
+import { checkSyncVersion } from './versionGuard.ts';
 
 export const defaults = {
 	profileDir: '/data/profile',
@@ -26,8 +28,21 @@ export const defaults = {
 	sysctlDir: '/proc/sys/net/ipv4',
 };
 
-// sysexits(3), as the web entrypoint uses: 64 = bad configuration, 73 = cannot create the profile.
-export const exitCodes = { config: 64, cantCreate: 73 };
+// sysexits(3), as the web entrypoint uses: 64 = bad configuration, 73 = cannot create the profile. 3 = the syncVersion guard
+// refused (ADR-0003 A13 §1): the pin and the CLI ship inside the image, so the fix is a different image, not a setting.
+export const exitCodes = { config: 64, cantCreate: 73, syncVersion: 3 };
+
+// Where the guard looks by default, relative to this file; only known when it runs as CommonJS (Jest). The image's entry point
+// passes both explicitly (bin/supervisor.ts), so under native ESM an option left out means "unknown" and the guard refuses.
+const defaultPinFile = (): string | undefined => (typeof __dirname === 'string' ? join(__dirname, '..', '..', '..', 'upstream', 'joplin-version.json') : undefined);
+const defaultCliPackageDir = (): string | undefined => {
+	if (typeof __dirname !== 'string') return undefined;
+	try {
+		return findInstalledCli(join(__dirname, '..'), 'joplin').dir;
+	} catch {
+		return undefined;
+	}
+};
 
 // ADR-0006: the container runs a reaping init as PID 1 (`podman run --init`, compose `init: true`). Without one the
 // supervisor is PID 1 and CLI children it stopped are never reaped (zombies that hang the sync cycle, spike S3/S4).
@@ -45,6 +60,10 @@ export interface SupervisorOptions {
 	dataApiPort?: number;
 	// Where the ephemeral-port sysctls are read from (default /proc/sys/net/ipv4); a seam for tests.
 	sysctlDir?: string;
+	// ADR-0003 A13 §1: `upstream/joplin-version.json` (its `syncVersion`) and the installed `joplin` package directory the guard
+	// compares. Defaults: the repository's pin and the CLI installed for packages/headless (the image entry point passes both).
+	pinFile?: string;
+	cliPackageDir?: string;
 	// This process's pid (default process.pid); 1 means no init runs in the container.
 	pid?: number;
 	// Seams for tests: a stand-in for the CLI runner, and the Data API readiness probe.
@@ -88,6 +107,14 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	}
 	redactor.addSecret(config.syncPassword);
 	redactor.addSecret(config.masterPassword);
+
+	// The syncVersion guard: after the configuration checks, before the profile, the health endpoint and any CLI child.
+	const guard = checkSyncVersion({ pinFile: options.pinFile ?? defaultPinFile(), cliPackageDir: options.cliPackageDir ?? defaultCliPackageDir() });
+	if (!guard.ok) {
+		log(guard.line);
+		options.exit(exitCodes.syncVersion);
+		return null;
+	}
 
 	const profileDir = options.profileDir ?? defaults.profileDir;
 	try {
@@ -145,7 +172,14 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 
 	const host = options.healthHost ?? defaults.healthHost;
 	const port = options.healthPort ?? defaults.healthPort;
-	health = await startHealthServer({ host, port, status: () => strategy.status(), stallAfterMs: config.healthStallAfterS * 1000 });
+	// `nextSyncAt` while the strategy is idle is the scheduler's due time (A13 §3).
+	const status = (): SyncStatus => {
+		const current = strategy.status();
+		if (current.nextSyncAt !== undefined) return current;
+		const due = triggers.nextDueAt();
+		return { ...current, nextSyncAt: due === null ? null : new Date(due).toISOString() };
+	};
+	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000 });
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
 

@@ -23,6 +23,12 @@
 //     `<ISO time>: Request: <method> <url>` to <profile>/log-clipper.txt, as upstream's ClipperServer does (ADR-0008 fact 3).
 //   "sync": "auth-error": exit 0 with the report's Completed line and upstream's text for a wrong password,
 //     `Last error: Error: Invalid email or password` (ADR-0003 A4), which must never be what classifies `sync-auth`.
+// M3-S5 additions (docs/test-plans/M3-S5.md, M3-AC9 planted markers), also from control.json:
+//   "say": "<text>": every command prints <text> on stdout and on stderr as soon as it starts (text a CLI child can show the
+//     supervisor: crash stderr, the sync report, decrypt output);
+//   "import": "crash": `config --import` reads its stdin and exits 1 without saving it (a crash under ADR-0003 A3);
+//   "syncLastError": "<text>": `sync` prints the report's Completed line with `Last error: Error: <text>` (a negative verdict);
+//   "syncLines": [...]: `sync` prints these lines on stdout before its report (for example the password line of A9 §4).
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -52,6 +58,11 @@ if (name !== 'server start') {
 }
 const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+if (typeof control.say === 'string') {
+	process.stdout.write(`${control.say}\n`);
+	process.stderr.write(`${control.say}\n`);
+}
+
 const readStdin = () => new Promise(resolve => {
 	const chunks = [];
 	process.stdin.on('data', chunk => chunks.push(chunk));
@@ -59,17 +70,21 @@ const readStdin = () => new Promise(resolve => {
 });
 
 if (name === 'config' && command.includes('--import')) {
-	writeFileSync(join(profile, 'imported.json'), await readStdin());
+	const settings = await readStdin();
+	if (control.import === 'crash') process.exit(1);
+	writeFileSync(join(profile, 'imported.json'), settings);
 } else if (name === 'sync') {
 	if (control.syncMs) await later(control.syncMs);
 	process.stdout.write('Synchronisation target: Joplin Server (9)\nStarting synchronisation...\n');
+	for (const line of control.syncLines ?? []) process.stdout.write(`${line}\n`);
 	if (control.echoTokens && existsSync(join(profile, 'imported.json'))) {
 		const token = JSON.parse(readFileSync(join(profile, 'imported.json'), 'utf8'))['api.token'];
 		process.stdout.write(`Request: GET /api/items?token=${token}\n`);
 		process.stderr.write(`Request: GET /api/items?token=${token}\n`);
 	}
 	if (control.sync === 'crash') process.exit(1);
-	if (control.sync === 'auth-error') process.stdout.write('Completed: 16/12/2026 08:00 (0s) Last error: Error: Invalid email or password\n');
+	if (typeof control.syncLastError === 'string') process.stdout.write(`Completed: 16/12/2026 08:00 (0s) Last error: Error: ${control.syncLastError}\n`);
+	else if (control.sync === 'auth-error') process.stdout.write('Completed: 16/12/2026 08:00 (0s) Last error: Error: Invalid email or password\n');
 	else if (control.sync !== 'no-completed') process.stdout.write('Completed: 16/12/2026 08:00 (0s)\n');
 } else if (name === 'e2ee decrypt') {
 	if (control.decrypt === 'crash') {

@@ -57,6 +57,13 @@ export class Triggers {
 		});
 	}
 
+	// When the scheduler will next start a cycle (ms since the epoch): the earliest due time, never earlier than the spacing
+	// allows; null when nothing is due or armed (ADR-0003 A13 §3).
+	public nextDueAt(): number | null {
+		if (this.stopped_) return null;
+		return this.dueAt(Date.now());
+	}
+
 	public stop(): void {
 		this.stopped_ = true;
 		if (this.timer_) clearTimeout(this.timer_);
@@ -71,11 +78,17 @@ export class Triggers {
 		this.timer_ = null;
 		if (this.stopped_) return;
 		const now = Date.now();
+		const at = this.dueAt(now);
+		if (at === null) return;
+		this.timer_ = setTimeout(() => this.tick(), Math.max(0, at - now));
+	}
+
+	private dueAt(now: number): number | null {
 		const due = [this.pending_ ? now : null, this.intervalDue_, this.writeDue_].filter((t): t is number => t !== null);
-		if (due.length === 0) return;
+		if (due.length === 0) return null;
 		let at = Math.min(...due);
 		if (this.lastStart_ !== null) at = Math.max(at, this.lastStart_ + (this.options_.spacingMs ?? cycleSpacingMs));
-		this.timer_ = setTimeout(() => this.tick(), Math.max(0, at - now));
+		return at;
 	}
 
 	private tick(): void {

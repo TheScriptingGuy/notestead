@@ -4,9 +4,10 @@
 //   200 {"state":"ready","lastSync":"<ISO-8601 UTC>"} while it serves,
 //   200 {"state":"syncing","lastSync","since"} while it is down inside a cycle, a crash recovery or a serve-back,
 //   503 {"state":"stalled","lastSync","since"} when that lasts longer than HEALTH_STALL_AFTER,
-//   503 {"state":"degraded"} (with "reason": "e2ee-password" | "e2ee-decrypt" | "sync-auth" for those configuration failures, A9 §4, A11) / {"state":"stopping"}.
-// `/status` (backend network only, A7 §5) is the instant fact: {apiUp, searchReady, outageSince?, lastSync?: {startedAt, finishedAt,
-// result, error?}}; `lastSync` there is the last attempt, and `error` is our own label. M3-S5 extends it.
+//   503 {"state":"degraded","reason":"crash-loop" | "e2ee-password" | "e2ee-decrypt" | "sync-auth"} / {"state":"stopping"} (A9 §4, A11, A13 §6).
+// `/status` (backend network only, A7 §5, A13) is the full fact: {state (the /healthz word), reason? (exactly while degraded), apiUp,
+// cliVersion, syncVersion, searchReady, outageSince?, lastSync (the last attempt: {startedAt, finishedAt, result, error?}, `error` our
+// own label), lastSuccessAt, nextSyncAt, queuedRequests, outageMsP50, outageMsP95}. Values that don't exist yet are null (A13 §2).
 // Nothing of the CLI's Data API is relayed (the gateway is opt-in and M3); every other path is 404.
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -25,12 +26,31 @@ export const healthBody = (status: SyncStatus, nowMs: number = Date.now(), stall
 	return { code: stalled ? 503 : 200, body: { state: stalled ? 'stalled' : 'syncing', lastSync: status.lastSync, since } };
 };
 
-export const statusBody = (status: SyncStatus): Record<string, unknown> => ({
-	apiUp: status.apiUp,
-	searchReady: status.searchReady,
-	...(status.outageSince ? { outageSince: status.outageSince } : {}),
-	...(status.lastAttempt ? { lastSync: status.lastAttempt } : {}),
-});
+export interface StatusInfo {
+	// The installed `joplin` package's version and the sync version both it and the pin agree on (the guard has passed).
+	cliVersion: string;
+	syncVersion: number;
+}
+
+// `/status.state` is `/healthz`'s word, from the same snapshot (A13 §0); `reason` only while degraded (M3-AC22).
+export const statusBody = (status: SyncStatus, info: StatusInfo, nowMs: number = Date.now(), stallAfterMs: number = defaultStallAfterMs): Record<string, unknown> => {
+	const { body } = healthBody(status, nowMs, stallAfterMs);
+	return {
+		state: body.state,
+		...(body.reason ? { reason: body.reason } : {}),
+		apiUp: status.apiUp,
+		cliVersion: info.cliVersion,
+		syncVersion: info.syncVersion,
+		searchReady: status.searchReady,
+		...(status.outageSince ? { outageSince: status.outageSince } : {}),
+		lastSync: status.lastAttempt ?? null,
+		lastSuccessAt: status.lastSync ?? null,
+		nextSyncAt: status.nextSyncAt ?? null,
+		queuedRequests: status.queuedRequests,
+		outageMsP50: status.outageMsP50,
+		outageMsP95: status.outageMsP95,
+	};
+};
 
 const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: boolean, extraHeaders: Record<string, string> = {}): void => {
 	const text = JSON.stringify(body);
@@ -44,7 +64,7 @@ const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: bo
 	res.end(headOnly ? undefined : text);
 };
 
-export const handleRequest = (status: () => SyncStatus, stallAfterMs: number = defaultStallAfterMs) => (req: IncomingMessage, res: ServerResponse): void => {
+export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallAfterMs: number = defaultStallAfterMs) => (req: IncomingMessage, res: ServerResponse): void => {
 	const path = (req.url ?? '/').split('?')[0];
 	const headOnly = req.method === 'HEAD';
 	if (path !== '/healthz' && path !== '/status') {
@@ -56,15 +76,15 @@ export const handleRequest = (status: () => SyncStatus, stallAfterMs: number = d
 		return;
 	}
 	if (path === '/status') {
-		sendJson(res, 200, statusBody(status()), headOnly);
+		sendJson(res, 200, statusBody(status(), info, Date.now(), stallAfterMs), headOnly);
 		return;
 	}
 	const { code, body } = healthBody(status(), Date.now(), stallAfterMs);
 	sendJson(res, code, body, headOnly);
 };
 
-export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; stallAfterMs?: number }): Promise<Server> => {
-	const server = createServer(handleRequest(options.status, options.stallAfterMs));
+export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; info: StatusInfo; stallAfterMs?: number }): Promise<Server> => {
+	const server = createServer(handleRequest(options.status, options.info, options.stallAfterMs));
 	// Short timeouts: the endpoint answers at once, and nothing should hold sockets open.
 	server.requestTimeout = 10_000;
 	server.headersTimeout = 10_000;

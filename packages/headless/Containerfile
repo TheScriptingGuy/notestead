@@ -39,6 +39,8 @@ RUN cp yarn.lock /tmp/yarn.lock.committed \
 
 FROM ${NODE_IMAGE}
 COPY --from=install /app /app
+# The pin, for the syncVersion guard (ADR-0003 A13 §1; the supervisor refuses to start, exit 3, when the CLI's value differs).
+COPY upstream/joplin-version.json /app/upstream/joplin-version.json
 # The profile volume: owned by the runtime user, so a fresh named volume mounted here inherits that owner.
 RUN mkdir -p /data && chown 1000:1000 /data && chmod 0700 /data
 ENV NODE_ENV=production

@@ -166,4 +166,39 @@ describe('the Data API gate', () => {
 			expect((await held).message).toBe('Notestead is shutting down');
 		});
 	});
+
+	// ADR-0003 A13 §5: the percentiles over the last 25 outages, p95 by nearest rank.
+	test('outageStats: null before the first outage; p50 rounded median; p95 the nearest rank; only the last 25 count', () => {
+		const g = gate();
+		expect(g.outageStats()).toBeNull();
+		g.recordOutage(10_000);
+		g.recordOutage(20_001);
+		expect(g.outageStats()).toEqual({ p50: 15_001, p95: 20_001 });
+		const h = gate();
+		for (let i = 1; i <= 26; i++) h.recordOutage(i * 1_000);
+		// 2…26 s remain: the median 14 s, the 24th of 25 (index ceil(23.75) - 1) 25 s.
+		expect(h.outageStats()).toEqual({ p50: 14_000, p95: 25_000 });
+	});
+
+	test('queuedCount counts calls waiting for a closed gate, not running ones; a refused call leaves the count', async () => {
+		jest.useFakeTimers();
+		try {
+			const g = gate(1_000);
+			const first = g.withApi(async () => 1).catch(() => 'refused');
+			expect(g.queuedCount()).toBe(1);
+			await jest.advanceTimersByTimeAsync(1_001);
+			expect(await first).toBe('refused');
+			expect(g.queuedCount()).toBe(0);
+			g.open('t');
+			let release: () => void = () => undefined;
+			const running = g.withApi(() => new Promise<void>(resolve => {
+				release = resolve;
+			}));
+			expect(g.queuedCount()).toBe(0);
+			release();
+			await running;
+		} finally {
+			jest.useRealTimers();
+		}
+	});
 });

@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -719,3 +719,179 @@ These answer Q-F4-1 and Q-F4-2 of `docs/test-plans/M3-F4.md` (branch `fix/M3-F4-
 **Upstream-first.** Nothing to propose: upstream's setting already does what we need. A note for the docs at most: the CLI's default 41184 is inside Linux's ephemeral range, and a headless `server start` that restarts often should set `api.port` below 32768.
 
 **Verification.** F4-AC1–AC4 as worded in §7: `f4-k01-*`, `f4-c01`, `f4-c02`, `f4-c03`, `ac19-healthz-cycles` and `ac20-serve-back` with `ports: [dataApiPort]`, plus QA's new unit and contract cases for F4-AC4. The IDs are QA's to choose.
+
+## Amendment (2026-12-20, M3-S5 rulings)
+These answer Q-S5-1 … Q-S5-7 of `docs/test-plans/M3-S5.md` (branch `feat/M3-S5-health-status` at `d958ad5`) and the lead's M3-S4 nit 2 (`docs/reviews/M3-S4-r1.md`), and they confirm QA's I-S5-1. Upstream is read at `cli-v3.7.1`, and the installed `joplin@3.7.1` / `@joplin/lib@3.7.1` package was checked on the Pi. §0–§6 are architect rulings: they are internal, or they give the meaning of fields the backlog already names, so they don't need the user. §7 is the user's decision (**O18**, ARCHITECTURE §14.2). This amendment only records the default that holds until the user decides.
+
+### A13. The `syncVersion` guard, what the `/status` fields mean, and which `degraded` reason applies
+
+**0. I-S5-1 is confirmed: `/status.state` uses `/healthz`'s words.** The values are `starting`, `ready`, `syncing`, `stalled`, `degraded` and `stopping`. The field is computed from the same `status()` snapshot with the same stall rule (`healthBody`), so at the same moment it equals the `/healthz` body's `state`. `SyncState` (`serving`, `cycling`, …) stays internal, and no consumer ever sees it. This gives one vocabulary for the two endpoints of one server, and A10 §4's verification ("in `ready`, `/status` has no `reason` key") already reads it this way.
+
+**1. Q-S5-1: how the CLI's `syncVersion` is read, and failing closed.**
+
+*Facts (verified on 2026-12-20). The test plan's premise needs one correction:*
+- **`joplin version` does print the value.** The line is `Sync Version: 3` (`upstream:packages/lib/versionInfo.ts:100`, `Setting.value('syncVersion')`). It is the same value `MigrationHandler.checkCanSync` compares with the target's `info.json` (`upstream:packages/lib/services/synchronizer/MigrationHandler.ts:70-80`), and the line has been there since at least 2020.
+  - The line is translated: a profile created under `LANG=fr_FR.UTF-8` prints `Version de Synchro : 3`.
+  - The command needs a profile. It creates one: database, migrations, profile version 53.
+  - It took 3.8–4.6 s on the Pi.
+- **The constant** is `Setting.constants_.syncVersion` (`upstream:packages/lib/models/Setting.ts:306`). In the published package it is `node_modules/@joplin/lib/models/Setting.js:1277`, `    syncVersion: 3,`. That is the only line in the whole published `@joplin/lib` that matches `^\s*syncVersion:\s*\d+,?\s*$`. `@joplin/lib`'s `package.json` has no `exports` map, so the file can be resolved.
+- **Nothing else exposes the value.**
+  - `joplin config syncVersion` fails with `Unknown key`: the command calls `Setting.settingMetadata` (`upstream:packages/app-cli/app/command-config.ts:77`, `Setting.ts:580`), which knows only settings, not constants.
+  - No REST route exposes it.
+  - The plugin API's `joplin.versionInfo()` returns it, but only inside a plugin.
+
+*Decision.*
+- **The runtime reader is `readCliSyncVersion(cliPackageDir)`** (QA's seam 3).
+  - It resolves `@joplin/lib/package.json` **from the `joplin` package directory** with `createRequire(<cliPackageDir>/package.json)`. That is the copy the CLI itself loads, not whichever one happens to be hoisted next to the supervisor. It works under ts-jest (CommonJS) and in the image.
+  - It reads `<lib dir>/models/Setting.js` **as text** and returns the integer from the single line that matches `^\s*syncVersion:\s*(\d+),?\s*$` (multiline).
+  - It throws if there are no matches, more than one, or the file can't be read.
+  - It never `require`s upstream code, so the supervisor loads none of the lib's module graph and runs none of its side effects. It starts no child process.
+- **Why not `joplin version` at start.** It is the published interface, but:
+  - it adds a CLI start (about 4 s on the Pi) to every container start;
+  - it needs a throwaway profile on a writable path (the root filesystem is read-only, M3-AC7);
+  - its output is translated text.
+
+  Running it on the real profile is ruled out: a newer CLI would migrate the profile before ADR-0005 §4's pre-upgrade snapshot.
+- **Why not `require` `Setting.js`.** That loads the lib's module graph into the supervisor (memory on the Pi, an uninitialised `shim`, side effects) to read one integer.
+- **The drift oracle (contract).** The internal file read sits behind `readCliSyncVersion` and is checked against the published interface. In the built image, the test runs `joplin --profile <throwaway dir on a writable path> version` with `LC_ALL=C.UTF-8 LANG=C.UTF-8` (the default locale, English). The `Sync Version: N` line must be present, N must equal `readCliSyncVersion` for the installed package, and N must equal the pin. The check runs in every contract run, so it also runs on every bump PR (M6-AC2 reuses it). It catches the one way the text read could fail open: a stale `syncVersion: 3,` literal left in `Setting.js` after the real constant has moved.
+- **Every case the guard can't confirm exits 3** (QA's proposal, accepted):
+  - the CLI's value differs from the pin's;
+  - the CLI's value can't be read (the lib isn't found, the file is missing, zero or several matches);
+  - the pin can't be read (the file is missing, the JSON is invalid, or `syncVersion` is not a positive integer).
+
+  The supervisor logs exactly one line. It names `syncVersion` and then either gives both values and the pin file's path, or says which of these could not be read and from which path (never file content).
+
+  It is 3, not 64, for this reason: 64 means "a setting the operator gave is wrong", while the pin and the CLI ship inside the image, so the fix is a different image. One code for "the version guard refused" also keeps monitoring simple.
+
+  The order is: the configuration checks (exit 64) first, then the guard, then the health endpoint and the first CLI child (I-S5-3 holds). `exitCodes.syncVersion = 3`, and README §Exit codes lists it.
+- **Out of scope here:**
+  - The web ref's `syncVersion` is checked at build time (M6-AC2).
+  - The target's `info.json` version: upstream's `checkCanSync` refuses a target with a higher or lower version (`outdatedClient` / `outdatedSyncTarget`), and the supervisor never passes `--upgrade` (ADR-0005 §3). Such a sync fails as an ordinary failed attempt.
+- **Upstream-first, U36:** `joplin version --json` printing `{version, profileVersion, syncVersion}` (the object the plugin API's `versionInfo()` already returns). It would remove both the text read and the oracle.
+
+**2. Q-S5-2: values that don't exist yet are `null`, and the percentiles are integers.**
+- The keys M3-AC9 writes without `?` are **always present**. Before a value exists, it is `null`:
+  - `lastSync` until the first attempt has ended;
+  - `lastSuccessAt` until the first success;
+  - `nextSyncAt` while no attempt is due (§3);
+  - `outageMsP50` and `outageMsP95` until the first measured cycle.
+
+  A missing value is never `0` (that would read as "no outage"), never `""` and never absent.
+- `reason`, `outageSince` and `lastSync.error` are `?` fields. They stay **absent** when they don't apply (A7 §5, A10 §4).
+- The types:
+  - `outageMsP50`/`outageMsP95`: integer milliseconds (`Math.round`).
+  - `queuedRequests`: an integer ≥ 0.
+  - `cliVersion`: the installed `joplin` manifest's version string (I-S5-4 confirmed).
+  - `syncVersion`: the integer from §1. It is always present, because the supervisor only runs if the guard passed.
+
+**3. Q-S5-3: `nextSyncAt` is when the next attempt of any kind is due to start.**
+- **What it means:** the time of the next sync attempt, whatever starts it:
+  - a scheduler cycle: the timer, the write debounce or a pending manual request, pushed to the 30 s spacing (`Triggers`, A2);
+  - a retry: A3's backoff, `max(backoff, Retry-After)` (A2), or 60 s in `degraded`.
+- **Its value in each situation:**
+
+  | Situation | `nextSyncAt` |
+  |---|---|
+  | Idle and serving | the scheduler's earliest due time after the spacing (QA's `Triggers.nextDueAt()`) |
+  | Waiting to retry (between initial attempts, after a failure, in `degraded`) | the retry's due time |
+  | An attempt is running (from its start to the end of its serve-back, if any) | `null` |
+  | `stopping` | `null` |
+
+  This replaces the Q-S5-2 premise that there is "no `nextSyncAt` before the first success": between initial attempts the retry time is known.
+- **Why "any kind":** the consumer's question (MCP `sync_status` in M4, or a user asking when a phone edit will arrive) is "when does the headless service next talk to the server?". During a backoff, the scheduler's own time would be wrong, because a request made then joins the retry (`triggers.ts`, `request` while `busy()`). A8 §3 (retries are not scheduler cycles and don't move the timer) is unchanged: it fixes the timer's origin, not this field.
+- **Implementation hint:** the strategy keeps the deadline of the wait it is in, and `/status` uses it while the strategy is waiting to retry. While idle, it uses the scheduler's due time.
+
+**4. Q-S5-4: `queuedRequests` counts the calls waiting to start.**
+- **Counted:** every `withApi` call that has arrived and whose `fn` has not started. That is the closed-gate queue plus every `{ search }` / `{ resource }` hold, including a hold whose readiness check is still running.
+- **Not counted:**
+  - calls that are running, including calls still in flight during a drain (A7 §2: they run, and an overrun is already logged);
+  - calls refused at `CYCLE_QUEUE_TIMEOUT` (they leave the count when refused);
+  - calls cancelled at shutdown.
+- **Reason:** it answers "how many callers are waiting for us", which is what a gateway or MCP caller's latency depends on.
+- **Note for QA:** a hold that is satisfied at once (`rh03`'s NEG) may sit in the set for one microtask. A test reads the count after `fn` has started, or after the refusal.
+
+**5. Q-S5-5: the last 25 measured cycles; p50 is the existing median, p95 is nearest-rank.**
+- **The window** is the gate's existing ring of the last 25 measured outages. Only successful cycles count (A7 §2, A8 §1), and the initial attempt does not (nothing was served before it). The ring is kept in memory and is empty after each start, so the fields are `null` again (§2).
+- **The same samples feed `Retry-After`** (A6 §4), so `/status` and a 503 agree.
+- **p50** is the gate's existing median (the mean of the two middle values when the count is even), rounded.
+- **p95** is nearest-rank: `sorted[ceil(0.95 × n) − 1]`. It is always an observed value, so no interpolation choice is involved. Below 20 samples it is the maximum, and with 25 samples it is the 24th.
+- **Examples:** `st05`'s three samples give p50 20 000 and p95 30 000.
+
+**6. Q-S5-6 and the lead's M3-S4 nit: one reason at a time; a reason ends with a success or when the step that decided it passes.**
+- **Which reason applies.** The most recent degrading event decides. A degrading event is either:
+  - a configuration failure (`sync-auth`, `e2ee-password`, `e2ee-decrypt`), noted at the end of the attempt as built; or
+  - a crash that leaves ≥ 5 crashes in the 120 s window (A3). This now also counts while the state is already `degraded`, and it sets `crash-loop`.
+
+  Within one attempt, the serve-back's crashes come before the attempt's configuration failure is noted (`attempt` → `serveOnly` → `recover`). An attempt that fails on configuration therefore ends with that configuration reason, which is the cause the operator has to fix.
+
+  | Case | Reason |
+  |---|---|
+  | In `e2ee-decrypt`, then attempts whose only failures are crashes reaching 5 in 120 s | `crash-loop` |
+  | In `crash-loop`, then a `sync-auth` refusal | `sync-auth` |
+  | In `sync-auth`, then the target is down: a non-degrading failure that never reaches the session probe (unreachable, 429, `http:*`) | `sync-auth` is **kept** |
+- **When a reason ends.** A reason is not stale just because a later attempt failed differently. It is stale when evidence disproves it:
+  - **A success** clears any reason and leaves `degraded` (as built).
+  - **A configuration reason is cleared when a later attempt passes the step that decided it:**
+    - `sync-auth` when the session probe passes (the server accepted the login);
+    - `e2ee-password` and `e2ee-decrypt` when an `e2ee decrypt --force` exits 0.
+
+    If that attempt still fails afterwards, the state is what the failure alone gives: `degraded` with `crash-loop` if the window holds ≥ 5 crashes. Otherwise it is **not** `degraded`: A6's projection of an ordinary failure applies (after the first success the serve-back, then 200 `ready`), with A3's backoff. The supervisor logs one line, `degraded (<reason>) cleared: <the step> passed`, with no values.
+  - **`crash-loop`** ends only with a success, or when a configuration reason replaces it. The crash window is A3's, and only a success clears it.
+- **Why:**
+  - Keeping a reason across a failure that never reached its deciding step is correct: nothing has shown that the configuration is right, and A6 already says that a target that is down is not unhealthy.
+  - Keeping it after its own step has passed is not correct. For example, `sync-auth`'s log and the 503 would keep telling the user to correct a password the server has just accepted.
+  - This narrows A3's "`degraded` lasts until an attempt succeeds" for configuration reasons only (A9 §4 had reused A3's rule for them). Crash loops are unchanged.
+- The lead's nit 2 is resolved this way. The unreachable case it names is intended behaviour, and the disproved case is the change.
+
+**7. Q-S5-7: publishing the endpoints through `web` is not in M3-S5, and it is the user's decision (O18).**
+- M3-S5 builds and tests only the default: neither endpoint is published (`ac9-status-container`). M3-AC9's "unless the user explicitly opts in" stays a promise. No opt-in exists until the user chooses one, and any opt-in comes back as its own criterion and test.
+- The options and the recommendation are in ARCHITECTURE §14.2 O18. In short:
+  - **A:** no opt-in in v1 (recommended);
+  - **B:** opt-in, `/healthz` only, without a token, for an external uptime monitor;
+  - **C:** opt-in, `/healthz` and `/status` behind the gateway token.
+
+  `/status` is never published without a token: it names the exact upstream CLI version and the sync timing.
+
+**Alternatives considered.**
+- *§1, reuse upstream as-is (`joplin version`) at runtime:* rejected for the cost and the profile hazard above. It is kept as the contract oracle instead.
+- *§1, `require` the constant:* rejected (see above).
+- *§1, no runtime guard, checked only at build time (`check:pin`, M6-AC2):* rejected. A rebuilt image or a local install with a different `@joplin/lib` inside the floating `~3.7` range (ADR-0005 Context) would never be checked again before it talks to the user's server.
+- *§2, absent keys instead of `null`:* rejected. A client can't tell "not yet" from "not supported", and M3-AC9 writes these keys without `?`.
+- *§3, the scheduler's time only:* rejected, because it is wrong during every backoff.
+- *§5, an interpolated p95:* rejected. It gives a value that was never observed, and with fewer than 20 samples it depends on the interpolation formula.
+- *§6, the first reason wins until a success:* rejected. It hides a new `sync-auth` behind an old `crash-loop`.
+- *§6, also clearing a reason on any non-degrading failure:* rejected. `degraded` would then have no reason, which breaks M3-AC22's invariant, or it would end without evidence.
+
+**Consequences.**
+- One new exit code (3).
+- `/status` has a fixed shape with `null` for values that don't exist yet.
+- `degraded` for a configuration reason can now end without a success, which needs small changes in `stopTheWorldStrategy.ts` (`setState`, the probe pass, a decrypt that exits 0).
+- The size of M3-S5 stays S.
+
+**Upgrade impact.** §1 adds one consumed upstream **internal**: the text of `@joplin/lib/models/Setting.js`, its `syncVersion:` line. It also adds one published interface, used **only as a test oracle**: the `Sync Version:` line of `joplin version`.
+- If upstream moves the constant or changes the line, the reader throws, and the supervisor exits 3 at every start. That fails closed and is visible, and the bump PR catches it in `vg01` and the oracle contract case before any release.
+- A stale literal is caught by the oracle.
+- Reuse map row 8 (ARCHITECTURE §6) names both.
+- §2–§7 consume nothing new.
+
+**Verification** (the IDs are QA's to choose):
+- §0: `st02`, `rs06` and `st-reason03`, as committed.
+- §1:
+  - `vg01` as committed.
+  - **Reader NEGs (unit):** a fixture package whose `Setting.js` says `syncVersion: 4,` gives 4. A fixture with no matching line, and one with two, throws. A `joplin` package that has no resolvable `@joplin/lib` throws.
+  - **Refusal (integration):** `pv01`–`pv03` as committed, plus an unreadable pin (missing, invalid JSON, `syncVersion: "3"`) and an unreadable CLI value. Each one exits 3 with one line saying what could not be read, starts no CLI child and opens no health port.
+  - **Oracle (contract):** in the image, `joplin version` on a throwaway profile under `LANG=C.UTF-8` prints `Sync Version: N`, and N equals `readCliSyncVersion()`, which equals the pin.
+- §2: a unit case before the first attempt ends, and one between a failed initial attempt and its retry. Every M3-AC9 key is present; `lastSync`, `lastSuccessAt`, `outageMsP50` and `outageMsP95` are `null`; `outageSince` and `reason` are absent; the percentiles are integers once measured.
+- §3:
+  - `st07` as committed.
+  - **Unit:** during an attempt, `null`. During the backoff after a failed cycle, the retry's due time (± slack). In `degraded`, the last attempt's end plus 60 s. Between initial attempts, the retry time. In `stopping`, `null`.
+- §4: `st04` as committed, plus a `{ search: true }` hold and a `{ resource }` hold that each count 1 while held and 0 once `fn` has started, and a call in flight during a drain that counts 0.
+- §5: `st05` and `st06` as committed, with p95 now exact: 30 000 ± 250 for three samples. A unit case with 26 samples shows that the first is dropped and that p95 is the 24th sorted value.
+- §6 (unit, with integration at QA's discretion):
+  - `crash-loop` → `sync-auth`;
+  - `e2ee-decrypt` → `crash-loop` through crash-only attempts;
+  - **the lead's nit:** `sync-auth` followed by an unreachable target keeps `sync-auth` and 503;
+  - **the disproved case:** `sync-auth`, then a probe that passes and a negative verdict. The result is no `reason` key, not `degraded`, `/healthz` 200 `ready` after the serve-back, `lastSync.error` a `verdict:` label, and one "cleared" log line.
+  - **`e2ee-decrypt` cleared:** a decrypt that exits 0, then a `server start` crash with fewer than 5 crashes in the window, leaves `degraded`.
+  - **NEG:** `crash-loop` followed by only non-crash failures stays `crash-loop`.
+- §7: `ac9-status-container` as committed (the default only).

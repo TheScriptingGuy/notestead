@@ -6,7 +6,7 @@ initial `sync` and `e2ee decrypt`, then serves the CLI's REST Data API on `127.0
 
 Scope so far: the initial cycle (M1-S5), the supervised lifecycle with backoff and `degraded` (M3-S1), and the cycles
 with their triggers, request queueing, a token per cycle, serve-back, `/healthz` during cycles and a minimal `/status`
-(M3-S2). The REST gateway, MCP and the full `/status` come later in M3 and M4.
+(M3-S2), and the full `/status`, the `syncVersion` guard and the `crash-loop` reason (M3-S5). The REST gateway and MCP come later in M3 and M4.
 
 ## Image
 - `packages/headless/Containerfile`, built with the repository root as the context:
@@ -56,15 +56,31 @@ the volume on an encrypted disk.
   decryption succeeded; then `200 {"state":"ready","lastSync":"<ISO-8601 UTC>"}` while the Data API serves and
   `200 {"state":"syncing","lastSync","since"}` while it is down inside a cycle, a crash recovery or a serve-back (so a
   healthcheck never fails because of a cycle); `503 {"state":"stalled",…}` when that lasts longer than `HEALTH_STALL_AFTER`
-  (logged once, the CLI child is not killed); `503 {"state":"degraded"}` after five crashes within two minutes, and
-  `503 {"state":"degraded","reason":"e2ee-password"}` / `"e2ee-decrypt"` at the first occurrence of an E2EE configuration
-  failure (below);
-  `503 {"state":"stopping"}`. Tests and clients that need the Data API wait for `state: "ready"`, never for 200 alone.
-- `GET /status` (same port, backend network only): `{"apiUp":bool,"searchReady":bool,"outageSince":ISO?,"lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?}}`.
-  `lastSync` is the last attempt; `error` is our own label (`target:auth:403`, `verdict:no-completed`, `crash:sync:exit-1`, …),
-  never CLI or server text. `searchReady` is false whenever `apiUp` is false and from every `server start` until upstream's
-  search index has caught up: 11 s after `/ping` and a probe (`GET /events`, then `GET /search?query=id:<newest new note>`),
-  or 120 s at the latest (one warning line).
+  (logged once, the CLI child is not killed); `503 {"state":"degraded","reason":"crash-loop"}` after five crashes within two
+  minutes, and `503 {"state":"degraded","reason":"e2ee-password"}` / `"e2ee-decrypt"` / `"sync-auth"` at the first occurrence of
+  a configuration failure (below); `503 {"state":"stopping"}`. Tests and clients that need the Data API wait for `state: "ready"`, never for 200 alone.
+- `GET /status` (same port, backend network only, no auth; `web` doesn't publish it, and neither is published unless an opt-in
+  says so, and none exists yet) is the full fact (ADR-0003 A7 §5, A13). Keys without `?` are always present and are `null` until
+  a value exists (never `0` or `""`): `{"state","reason"?,"apiUp","cliVersion","syncVersion","searchReady","outageSince"?,"lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?}|null,"lastSuccessAt":ISO|null,"nextSyncAt":ISO|null,"queuedRequests","outageMsP50","outageMsP95"}`.
+  - `state` is `/healthz`'s word at the same moment; `reason` is present exactly while `state` is `degraded` (one of
+    `crash-loop`, `e2ee-password`, `e2ee-decrypt`, `sync-auth`) and equals `/healthz`'s; `outageSince` only while the Data API
+    is down after the first success.
+  - `lastSync` is the last attempt, `lastSuccessAt` the last success (the `/healthz` `lastSync`); `error` is our own label
+    (`target:auth:403`, `verdict:no-completed`, `crash:sync:exit-1`, …), never CLI or server text.
+  - `cliVersion` is the installed `joplin` package's version and `syncVersion` its sync version, which equals the pin's.
+  - `nextSyncAt` is when the next attempt of any kind starts: the scheduler's due time (never earlier than 30 s after the last
+    start) while idle, the retry's time while waiting to retry (backoff, `degraded`), and `null` while an attempt runs and when stopping.
+  - `queuedRequests` counts the `withApi` calls that have arrived and whose function has not started (queued behind a cycle, or
+    held for `searchReady` or an attachment), not running, refused or cancelled calls.
+  - `outageMsP50` and `outageMsP95` are integer milliseconds over the last 25 measured outages (successful cycles only; the initial attempt
+    is not measured), p95 by nearest rank; `null` until the first one.
+  - `searchReady` is false whenever `apiUp` is false and from every `server start` until upstream's search index has caught up:
+    11 s after `/ping` and a probe (`GET /events`, then `GET /search?query=id:<newest new note>`), or 120 s at the latest (one warning line).
+  - `degraded` is a signal and does not stop the Data API after the first success: the supervisor keeps serving the last good data while it
+    retries, and a consumer reads `state` and `reason` to tell the user what to fix.
+  - An item that reads `encryption_applied: 1` is not readable content: it is still encrypted, so a consumer must not show or search its text.
+  - A configuration reason (`sync-auth`, `e2ee-*`) ends when the step that decided it passes (one log line `degraded (<reason>) cleared: <step> passed`),
+    `crash-loop` only with a success or when a configuration failure replaces it.
 - The CLI's Data API listens on `127.0.0.1:8091` only, so nothing outside the container's network namespace reaches it.
   In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token. `{ search: true }` holds the call until `searchReady`
   and `{ resource: id }` holds it while that attachment's blob is still being downloaded and decrypted (polled every 1 s);
@@ -85,8 +101,8 @@ server. A failed check skips the cycle without an outage. After the first succes
 server was stopped is served back: decrypt (if `sync` ran) and `server start` with a fresh token before the backoff wait,
 so the Data API is down only inside an attempt. Failed attempts retry after 1 s, 2 s, 4 s … 60 s, or after a 429's
 `Retry-After` if that is longer. A CLI child that ends with a non-zero code or an unsent signal, or a `server start` that
-ends on its own, is a crash; five crashes within two minutes make the state `degraded` (one attempt per 60 s; a good one
-serves again). A sync target that is down backs off but never degrades.
+ends on its own, is a crash; five crashes within two minutes make the state `degraded` with reason `crash-loop` (one attempt per 60 s;
+only a success ends it, or a configuration failure replaces it). A sync target that is down backs off but never degrades.
 Cycles start from a timer (`SYNC_INTERVAL`), a debounce after writes made with `withApi(…, { write: true })`, and
 `supervisor.triggers.request('manual')` (`sync_now`); they coalesce and start at least 30 s apart.
 
@@ -100,8 +116,11 @@ secret no decrypt runs, and the sync line alone gives `e2ee-password`. Secrets a
 the container. A serve-back in this state starts no decrypt.
 
 ## Exit codes
-`64` invalid configuration (the message names the variable or file, never a value), `70` the installed CLI doesn't
-match the pinned version, `73` the profile directory can't be created.
+`3` the syncVersion guard refused: the installed CLI's `syncVersion` differs from the one in `upstream/joplin-version.json`
+(`/app/upstream/joplin-version.json` in the image), or either can't be read; one log line names `syncVersion` and the values or the path
+that could not be read, never file content, and it runs after the exit-64 checks and before the profile, the health endpoint and any CLI
+command (the fix is an image built for that CLI). `64` invalid configuration (the message names the variable or file, never a value), `70`
+the installed CLI doesn't match the pinned version, `73` the profile directory can't be created.
 `SIGTERM` stops the CLI children (SIGKILL after 3 s) and exits 0, well inside podman's 10 s stop timeout.
 
 ## Development
