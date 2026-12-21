@@ -66,7 +66,7 @@ For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works
 
 ## Data API gateway (opt-in, `DATA_API_GATEWAY=true`)
 `web` relays `/api` and `/api/*` unchanged to the `headless` container's supervisor (`headless:8090`), which authenticates and forwards the
-request to the CLI's REST Data API ([ADR-0003](../../docs/adr/0003-headless-api.md) A14). Both containers need `DATA_API_GATEWAY=true`;
+request to the CLI's REST Data API ([ADR-0003](../../docs/adr/0003-headless-cli-supervisor-and-sync-strategy.md) A14). Both containers need `DATA_API_GATEWAY=true`;
 `headless` also needs the `gateway_token` secret (`openssl rand -hex 32`; 32 to 512 characters of `A-Z a-z 0-9 . _ ~ -`).
 - **Authentication:** send `Authorization: Bearer <gateway token>` (preferred) or `?token=<gateway token>`. `web` strips Cookie and `Cf-Access-*`
   and passes Authorization. The CLI's own token never leaves the `headless` container. `web`'s access and error logs drop the whole query of
