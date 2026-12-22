@@ -1,7 +1,7 @@
 # ADR-0008: Security model: secrets, Data API token, file:// download guard, MCP exposure
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace), and on 2026-12-21 by ADR-0003 A14 (the gateway's routes, authentication, CORS, `file:` guard, caps and logs; O19 open), and the same day by ADR-0003 A15 (O19 = B: the gateway is LAN only; `http(s):` downloads left to egress confinement; upload memory bounds), and on 2026-12-22 by ADR-0003 A16 (the `file:` guard becomes a superset rule after the M3-S6b r1 bypasses). Proposed in Phase A (2026-10-03).
 
 ## Context
 Four facts from upstream drive this ADR (verified at `cli-v3.7.1` unless noted):
@@ -37,7 +37,7 @@ A fifth fact since gate 1: 5. **The HTTPS front is Cloudflare Tunnel** (ADR-0006
   - It rejects (does not silently rewrite) `file:`, `data:`, `http:`, `javascript:`, protocol-relative `//` targets and HTML `<img src=…>`/`<a href=…>` with those schemes. The error names the offending target so the LLM can correct itself.
 - **Attachments** (`attach_file` tool) take **content** (base64, size-capped) and a filename, and never a path. They are uploaded with `POST /resources` multipart.
 - **Network backstop.** The headless container has no route to anything except the `web` container's internal proxy listener (ADR-0006). Even a missed case can't fetch attacker URLs or post data anywhere but the user's own Joplin Server.
-- **Data API gateway (opt-in, ADR-0003):** by default it rejects `POST /notes` bodies that reference `file:` URLs. `GATEWAY_ALLOW_FILE_URLS=true` turns the check off for trusted local scripts.
+- **Data API gateway (opt-in, ADR-0003):** by default it rejects `POST /notes` bodies that reference `file:` URLs. `GATEWAY_ALLOW_FILE_URLS=true` turns the check off for trusted local scripts. It does not block `http(s):` image URLs: the network backstop above stops those downloads, and the residual (internal addresses that `headless` can reach) is limitation L32 (ADR-0003 A15 §3). The gateway is therefore supported only where `headless`'s egress is confined (ADR-0006).
 
 ### MCP exposure
 - Off the host by default: published only on the `web` container's `/mcp` route when `MCP_PUBLIC=true`.
@@ -52,7 +52,7 @@ A fifth fact since gate 1: 5. **The HTTPS front is Cloudflare Tunnel** (ADR-0006
   - the web bundle, the Joplin Server **login password** the web app sends to `/joplin-server/api/sessions`, and the `X-API-AUTH` session id;
   - sync payloads only as E2EE ciphertext (note content, titles and resources stay encrypted), plus item ids, sizes and timing;
   - the MCP bearer token and **decrypted note content** in MCP requests and responses (MCP returns plaintext);
-  - gateway traffic, if the user enables the gateway. Through the tunnel, gateway clients must use `Authorization: Bearer`; the `?token=` form is for LAN clients only, because query strings reach Cloudflare's request logs.
+  - gateway traffic only if a client sends it through the tunnel anyway. *(O19 = B, 2026-12-21, ADR-0003 A15 §1.)* The gateway is LAN only: a request whose TCP peer is in `TRUSTED_PROXIES` (cloudflared in the tunnel profile) gets `web`'s 404, as with the gateway off. A token sent that way has still reached Cloudflare's logs, so the docs say to rotate it.
 
   Users who don't accept this for MCP can keep `MCP_PUBLIC=false` and reach `/mcp` only from the same host (`http://127.0.0.1:8080/mcp`), or use the existing-reverse-proxy alternative.
 - **Client IP:** only `CF-Connecting-IP` from cloudflared's fixed address is trusted (ADR-0002 rule 4). Cloudflare rejects a client-supplied `CF-Connecting-IP` (error 1000) and strips a client-supplied `X-Real-IP` (S6).
@@ -134,3 +134,32 @@ ADR-0003 A2 adds one more use of the sync password. Before each sync the supervi
 ## Amendments (2026-12-19, M3-S4 rulings, ADR-0003 A11)
 - **`log-clipper.txt` is never relayed or collected unredacted.** The supervisor redacts `token=` in every line it relays from its children's stdout and stderr, and it does not read, relay or collect `<profile>/log-clipper.txt`; it truncates the file at each CLI start, so the file holds at most the current token, which never leaves the container. Any future collector of that file (a support bundle, a test artifact) passes it through `redact.ts` first. M3-AC8's "lines relayed from `log-clipper.txt`" means exactly this (ADR-0003 A11 §3).
 - **The session probe reads the 403 body for its shape only.** To tell Joplin Server's credential refusal from a 403 of a proxy in front of it, the probe parses a 403 body as JSON and checks for a string `error` field (ADR-0003 A11 §2). The body is never logged, stored or put in a label; the log line keeps method, path, status and the classification (`auth:403` or `http:403`). **Verification:** the A11 §2 unit cases plant a marker in the 403 body and find it in no log line.
+
+## Amendments (2026-12-21, M3-S6 rulings, ADR-0003 A14)
+The gateway's security rules, made exact. ADR-0003 A14 has the details and the upstream evidence.
+- **Only the documented Data API is published.** The gateway forwards `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events` and `revisions`.
+  - It never forwards upstream's `mcp` (which would bypass every MCP rule above), `auth` (`auth/check` can return the internal `api.token`), `master_keys` (the account's E2EE key records) or `services`.
+  - The route is decided on exactly the path string that is forwarded, never on a normalised copy.
+- **Nothing is unauthenticated.** Every method, `OPTIONS` and `/ping` included, needs the gateway token.
+  - The token must be 32–512 URL-unreserved characters.
+  - Every credential presented must match it. Comparison is constant-time on SHA-256 digests.
+  - One 403 body for every failure, answered before the body is read.
+- **No CORS.** `Access-Control-*` answer headers are dropped. Only `Content-Type`, `Content-Disposition` and `Content-Length` are relayed. Only `Content-Type` and `Content-Length` are forwarded: never `Authorization`, `Cookie`, `Origin` or `Cf-*`.
+- **The `file:` guard is fail-safe.**
+  - It refuses any `file:` (case-insensitive) in `body`, `body_html`, `image_data_url` or `base_url` of a `POST` to the notes route. *(Revised 2026-12-22, ADR-0003 A16.)* Before the check, it removes every character and decodes every encoding that some upstream stage on the way to the download may remove or decode: backslashes, whitespace, control and format characters, HTML character references and percent-encoding. It repeats this until nothing changes, so it is a superset of upstream's parsing, never an emulation of it.
+  - It refuses a multipart `POST /notes`.
+  - Its error points to `PUT /notes/:id` as the way out.
+- **Caps.** 10 MiB per body, and 100 MiB for multipart uploads to other routes. Both are counted on the client's bytes and refused before forwarding.
+- **Logs.** The supervisor's access line has no query. `web` drops the whole query of `/api` and `/mcp` requests from its logs, because search terms are note content.
+- **The front-proxy rule** ("through the tunnel, Bearer only", gate-1 amendment above) becomes enforceable. Whether it is enforced as Bearer-only (A), LAN-only (B, recommended) or left as documentation (C) is the user's decision **O19** (ARCHITECTURE §14.2), built in M3-S6c (M3-AC23).
+- **Verification:** M3-AC11, M3-AC12, M3-AC13, M3-AC17 and M3-AC23, as amended in `docs/backlog/M3.md` (M3-S6a, S6b, S6c).
+
+## Amendments (2026-12-21, M3-S6 follow-ups, ADR-0003 A15)
+- **O19 = B (user, 2026-12-21).** The gateway is LAN only. `web` decides by the request's immediate TCP peer (`remote_ip`) against `TRUSTED_PROXIES`, never by a header, and answers front-proxied `/api` and `/api/*` requests with its gateway-off 404, before forwarding. This replaces the gate-1 rule "through the tunnel, Bearer only" and the A14 options. Remote automation uses `/mcp`.
+- **`http(s):` in gateway `POST /notes` bodies: accepted as authenticated LAN-user behaviour.**
+  - The control is the egress confinement of ADR-0006: `headless` reaches only `web` and its own loopback.
+  - The residual is stated as L32. A gateway-token holder can have `/healthz`, `/status` or anonymous Joplin Server `GET`s fetched into an attachment, which gives nothing beyond what the token already gives.
+  - M3-AC10 gains the gateway path.
+  - The gateway is not supported without confined egress.
+- **Upload temp files.** The CLI's multipart uploads go to `/data/cli-tmp` (mode `0700`, on the volume that already holds plaintext attachments), not to the memory-backed `/tmp`. They are removed before every CLI start. Upstream never deletes them (measured, A15).
+- **Verification:** M3-AC10 (gateway bullet), M3-AC23, M3-AC24, M3-AC25.

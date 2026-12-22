@@ -63,6 +63,8 @@ export interface WebEnv {
 	CLIENT_IP_HEADER?: string;
 	// M2-S12a (ADR-0011): on / off / empty / anything else; undefined leaves the variable unset
 	PLUGIN_REPACKAGER?: string;
+	// M3-S6 (ADR-0003 Decision 5): "true" publishes the Data API gateway at /api/*; undefined leaves the variable unset
+	DATA_API_GATEWAY?: string;
 }
 
 export interface Web {

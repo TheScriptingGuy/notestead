@@ -8,9 +8,10 @@
 // `/status` (backend network only, A7 §5, A13) is the full fact: {state (the /healthz word), reason? (exactly while degraded), apiUp,
 // cliVersion, syncVersion, searchReady, outageSince?, lastSync (the last attempt: {startedAt, finishedAt, result, error?}, `error` our
 // own label), lastSuccessAt, nextSyncAt, queuedRequests, outageMsP50, outageMsP95}. Values that don't exist yet are null (A13 §2).
-// Nothing of the CLI's Data API is relayed (the gateway is opt-in and M3); every other path is 404.
+// The CLI's Data API is relayed only by the opt-in gateway (gateway.ts, ADR-0003 A14), under /api and /api/*; every other path is 404.
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { isGatewayPath } from './gateway.ts';
 import type { SyncStatus } from './syncStrategy.ts';
 
 export const defaultStallAfterMs = 900_000;
@@ -64,7 +65,13 @@ const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: bo
 	res.end(headOnly ? undefined : text);
 };
 
-export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallAfterMs: number = defaultStallAfterMs) => (req: IncomingMessage, res: ServerResponse): void => {
+export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void;
+
+export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallAfterMs: number = defaultStallAfterMs, gateway?: RequestHandler) => (req: IncomingMessage, res: ServerResponse): void => {
+	if (gateway && isGatewayPath(req.url ?? '/')) {
+		gateway(req, res);
+		return;
+	}
 	const path = (req.url ?? '/').split('?')[0];
 	const headOnly = req.method === 'HEAD';
 	if (path !== '/healthz' && path !== '/status') {
@@ -83,10 +90,11 @@ export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallA
 	sendJson(res, code, body, headOnly);
 };
 
-export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; info: StatusInfo; stallAfterMs?: number }): Promise<Server> => {
-	const server = createServer(handleRequest(options.status, options.info, options.stallAfterMs));
-	// Short timeouts: the endpoint answers at once, and nothing should hold sockets open.
-	server.requestTimeout = 10_000;
+export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; info: StatusInfo; stallAfterMs?: number; gateway?: RequestHandler }): Promise<Server> => {
+	const server = createServer(handleRequest(options.status, options.info, options.stallAfterMs, options.gateway));
+	// Short timeouts: the endpoint answers at once, and nothing should hold sockets open. With the gateway a client may upload a
+	// body for a while (A14 §6): the whole request may take 5 minutes, but the headers must still arrive within 10 s.
+	server.requestTimeout = options.gateway ? 300_000 : 10_000;
 	server.headersTimeout = 10_000;
 	server.keepAliveTimeout = 5_000;
 	return new Promise((resolve, reject) => {

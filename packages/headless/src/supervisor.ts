@@ -7,6 +7,7 @@ import { CliRunner } from './cliRunner.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import type { SupervisorConfig } from './config.ts';
 import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
+import { createGateway } from './gateway.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
 import { ephemeralPortWarning } from './portCheck.ts';
@@ -107,6 +108,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	}
 	redactor.addSecret(config.syncPassword);
 	redactor.addSecret(config.masterPassword);
+	redactor.addSecret(config.gatewayToken);
 
 	// The syncVersion guard: after the configuration checks, before the profile, the health endpoint and any CLI child.
 	const guard = checkSyncVersion({ pinFile: options.pinFile ?? defaultPinFile(), cliPackageDir: options.cliPackageDir ?? defaultCliPackageDir() });
@@ -179,7 +181,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		const due = triggers.nextDueAt();
 		return { ...current, nextSyncAt: due === null ? null : new Date(due).toISOString() };
 	};
-	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000 });
+	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000, gateway: config.gatewayEnabled ? createGateway({ token: config.gatewayToken, withApi: (fn, o) => strategy.withApi(fn, o), log, allowFileUrls: config.gatewayAllowFileUrls }) : undefined });
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
 

@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). On 2026-12-21 it was amended with A14 (M3-S6 rulings: the gateway forwards only the documented Data API routes, authenticates every request before reading its body, drops CORS, caps bodies at 10 MiB and multipart uploads at 100 MiB, rejects every `file:` in the guarded fields after HTML and URL decoding, and logs no query; whether it is reachable through a front proxy is the user's decision O19; M3-S6 is split into S6a, S6b and S6c), and later that day with A15 (the user's O19 = B: the gateway is LAN only, judged by the TCP peer against `TRUSTED_PROXIES`; `http(s):` downloads in `POST /notes` are left to egress confinement, limitation L32; a 160 MiB in-flight body budget and the CLI's `TMPDIR` on the data volume, new story M3-S6d; I-S6-16 confirmed). On 2026-12-22 it was amended with A16 (the M3-S6b r1 B1 ruling: the `file:` guard's normalisation becomes a superset rule, stated as a principle, implemented as a repeated round of removal, HTML decoding and percent-decoding with a 16-round bound; a non-string value is checked as its JSON and its `String()` text; the pin-bump review procedure when the `fg10` oracle fails). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -74,6 +74,7 @@ Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
    - Requests during cycles are queued.
    - `POST /notes` bodies referencing `file:` are rejected by default (ADR-0008).
    - This is how the stack delivers "the same REST API the desktop app exposes" without exposing the CLI's port or token.
+   - *(A14, 2026-12-21)* "Same routes" means the documented Data API (`rest_api.md`: `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events`, `revisions`), with upstream's shapes. `mcp`, `auth`, `master_keys` and `services` are not forwarded. Every request needs the gateway token, and CORS headers are dropped.
 6. **Configuration** comes from env plus secrets:
    - `JOPLIN_SERVER_URL` (internal path via `web:8089`), the username
    - the secrets `joplin_password` and `e2ee_master_password` (*A9 §5, 2026-12-18:* the latter is optional; absent means the account doesn't use E2EE)
@@ -895,3 +896,439 @@ These answer Q-S5-1 … Q-S5-7 of `docs/test-plans/M3-S5.md` (branch `feat/M3-S5
   - **`e2ee-decrypt` cleared:** a decrypt that exits 0, then a `server start` crash with fewer than 5 crashes in the window, leaves `degraded`.
   - **NEG:** `crash-loop` followed by only non-crash failures stays `crash-loop`.
 - §7: `ac9-status-container` as committed (the default only).
+
+## Amendment (2026-12-21, M3-S6 rulings)
+These answer Q-S6-1 … Q-S6-13 of `docs/test-plans/M3-S6.md` (branch `feat/M3-S6-data-api-gateway` at `6d402a0`) and decide QA's proposed split. Upstream is read at `cli-v3.7.1` (the CLI and `@joplin/lib`) and `v3.7.21` (`readme/`). The user decided **O18 = A** on 2026-12-21: `/healthz` and `/status` stay internal, and the gateway publishes only `/api/*`. §1–§10 are architect rulings. They narrow the gateway to the interfaces the gate-1 reuse map already names (ARCHITECTURE §6 row 6), and they change no user-facing default and no CLAUDE.md rule. §11 is the user's decision (**O19**). This amendment records only the default that holds until the user decides.
+
+### A14. The Data API gateway: routes, authentication, headers, caps, the `file:` guard, logs, and the front-proxy question
+
+**Upstream facts these rulings rest on** (`cli-v3.7.1`):
+- **Route table.** `Api` routes the first path segment through `resourceNameToRoute_`: `ping`, `notes`, `folders`, `tags`, `resources`, `master_keys`, `search`, `services`, `auth`, `events`, `revisions`, `mcp` (`upstream:packages/lib/services/rest/Api.ts:114-127`). `parsePath` trims the leading slashes (`ltrimSlashes`) and splits on `/`, without percent-decoding or dot-segment normalisation (`Api.ts:164-175`). `ClipperServer` takes the path from the legacy `url.parse(request.url, true)` (`upstream:packages/lib/ClipperServer.ts:217`). That parser turns `\` into `/` before the query.
+- **Documented routes.** `readme/api/references/rest_api.md` documents `ping`, `search`, `notes`, `folders`, `resources`, `tags`, `revisions` and `events`. `auth` is documented separately as the web clipper's pairing flow (`readme/dev/spec/clipper_auth.md`). `master_keys`, `services` and `mcp` are not part of the Data API reference.
+- **`auth`.** `POST /auth` creates a pairing token. `GET /auth/check?auth_token=` returns **the Data API token itself** once a GUI has accepted the pairing. `GET /auth/check?token=` answers whether a token is valid (`upstream:packages/lib/services/rest/routes/auth.ts`). All three need no token (`Api.ts:255-262`). `ClipperServer` refuses them from `http(s)` origins (`ClipperServer.ts:25-42, 219-223`).
+- **`master_keys`** is `defaultAction` on master keys (`routes/master_keys.ts`). That means read, create, change and delete of the account's E2EE key records, which then sync to every device.
+- **`mcp`** is upstream's JSON-RPC endpoint (`routes/mcp.ts`). Our MCP server (ADR-0004) fronts it with the body sanitizer, `MCP_READ_ONLY`, the rate limits, trash-by-default and O17's encrypted-item refusal.
+- **CORS.** Every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` is answered 200 before any token check (`ClipperServer.ts:165-175, 243-245`).
+- **Multipart.** A body is multipart only when `Content-Type` starts with `multipart/form-data`, case-sensitively (`ClipperServer.ts:247`). The note `POST` handler then receives the first `props` field as its body (`:255`).
+- **Error bodies.** Every error body, including a 404, carries the error's stack trace (`ClipperServer.ts:225-238`).
+- **`file:` downloads.** `POST /notes` downloads the image URLs found in the note after `markdownUtils.unescapeLinkUrl` (`%20`, `%28`, `%29`) and takes the scheme from WHATWG `new URL()` (`upstream:packages/lib/services/rest/routes/notes.ts:260-293`, `upstream:packages/lib/urlUtils.ts:15-26`). WHATWG parsing drops leading C0 controls and spaces, and removes ASCII tab, LF and CR anywhere. So `%20file:///…` and a `file:` split by a tab are both still `file:`.
+
+**1. Q-S6-1: how `web` reaches the gateway.** The upstream is fixed at `headless:8090`, the compose service name. There is no setting for it, just as `web:8089` is fixed for `headless`. The `/api` upstream gets the same `transport http { dial_timeout 10s }` as the Joplin Server proxy (ADR-0012), no active health check, and no `response_header_timeout` of 90 s or less (A6 §4). An operator who renames the service is outside the supported compose file.
+
+**2. Q-S6-2: the accepted values.** For `DATA_API_GATEWAY` (in `web` and in `headless`) and for `GATEWAY_ALLOW_FILE_URLS` (`headless`):
+- Unset or empty means off. Exactly `true` means on. Exactly `false` means off.
+- Any other value is refused at start: exit 64, with one line naming the variable and the accepted values. It is compared exactly, with no case folding and no trimming, as `PLUGIN_REPACKAGER` is.
+- `GATEWAY_ALLOW_FILE_URLS` is validated even while the gateway is off, so a typo shows before the day it matters.
+- A `web` with the gateway on in front of a `headless` with it off answers the supervisor's `404 {"error":"not found"}`. That is a configuration mismatch, not a leak, and the deploy guide (M5-S4) sets both from one `.env` value.
+
+**3. Q-S6-3 and Q-S6-9: the token and authentication.**
+- **Format.** `/run/secrets/gateway_token` has one trailing newline stripped, as every secret does (I-S6-3). The result must match `^[A-Za-z0-9._~-]{32,512}$`, the URL-unreserved characters. Otherwise the supervisor exits 64 with one line naming `gateway_token` and the rule, never the value. This way the `?token=` form needs no percent-encoding, and a token can't be broken by `+`-as-space or `&`. The docs suggest `openssl rand -hex 32`, which gives 64 hex characters.
+- **Credentials presented.**
+  - Each `Authorization` header whose scheme is `Bearer`, matched case-insensitively (RFC 9110 §11.1), followed by one or more spaces and a non-empty token with no further whitespace.
+  - Each query parameter whose name, decoded as Node's `querystring` decodes it (upstream's own parser), is `token`, with its decoded value.
+- **The rule.** At least one credential is presented, and **every** presented credential equals the gateway token. Anything else is 403:
+  - none presented, or `Bearer` without a token, or another scheme (`Basic`) and no `?token=`;
+  - any presented value that differs, including the internal `api.token`;
+  - a Bearer and a `?token=` that disagree, or two `token` parameters that disagree.
+  - An `Authorization` header with another scheme next to a valid `?token=` is ignored, not refused. It may belong to a proxy in front.
+- **Comparison.** Compare the SHA-256 digests of the presented value and the gateway token with `crypto.timingSafeEqual`. The comparison runs in constant time whatever the lengths, and it never throws.
+- **The 403.**
+  - The status is 403 with `Content-Type: application/json` and exactly `{"error":"Invalid or missing gateway token"}` for every case, so there is no oracle.
+  - It never echoes a presented value.
+  - It is answered **before the body is read**, with `Connection: close`. An unauthenticated client can't make the supervisor buffer anything.
+- **Every method needs the token, `OPTIONS` and `GET /ping` included.** Upstream lets `/ping` through without a token. Through the gateway nothing is unauthenticated, so the gateway tells no one on the network that it exists.
+- **The forwarded request** carries exactly one `token`, the current internal one, appended after every other parameter. Those keep their order and their raw spelling. Every parameter named `token` in the client's query is removed.
+
+**4. Q-S6-5: which routes are forwarded. Only the documented Data API.**
+- **The allow-list** is `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events` and `revisions`. These are `rest_api.md` exactly, and ARCHITECTURE §6 row 6, which gains `events`.
+- **Not forwarded:**
+  - `mcp`: it would bypass every MCP protection in ADR-0004 and ADR-0008, and `/mcp` already publishes MCP properly.
+  - `auth`: its `check?auth_token=` answer is the internal token, and its `check?token=` answer is a validity oracle. The CLI has no GUI to accept a pairing, and the gateway has its own token.
+  - `master_keys`: through it, a client could delete or replace the account's E2EE keys on every device.
+  - `services`.
+  - Any route upstream adds later. A new route is exposed only by a reviewed change to this list (ADR-0005 bump review).
+- **How the route is decided.**
+  - The gateway takes the request path after the `/api` prefix, up to the first `?`. It decides on **that exact string**, which it also forwards unchanged, and it never normalises the path. Use `http.request({ path })` with the string. Never build the target with WHATWG `new URL()`, which would resolve `notes/../mcp` to `mcp` after the check.
+  - The route is upstream's rule: leading `/`s trimmed, the text up to the next `/`. It is compared exactly, case-sensitively and without percent-decoding, against the list.
+  - A path that contains `\` is never forwarded, because the legacy parser rewrites it.
+- **What a client sees for anything else.** After authentication, the gateway's own `404`, `Content-Type: application/json`, `{"error":"Not Found"}`. Nothing is forwarded.
+  - This covers `/api`, `/api/`, `/api/mcp`, `/api/MCP`, `/api/%6dcp`, `/api/auth/check`, `/api/master_keys` and `/api/\mcp`.
+  - A path whose route is allowed is forwarded as it is, dot segments included. For example `/api/notes/../mcp` reaches the notes route with id `..`, which is harmless.
+- **Effect on QA's rows.** `ac11-equal` and `rl01` change their unknown-route case to "the gateway's 404, never forwarded". The negative cases above are added as unit rows. The contract keeps one unknown-route control (`/api/nstnosuchroute`, 404, absent from `log-clipper.txt`), and M3-AC13's access-line control still has its line.
+
+**5. Q-S6-12: CORS, `OPTIONS`, and which headers cross the gateway.**
+- **Forwarded to the CLI:** only `Content-Type` (as received, when present), a recomputed `Content-Length` and the `Host` of `127.0.0.1:8091`. Never `Authorization`, `Cookie`, `Origin`, `Referer` or any `Cf-*` header.
+- **Relayed to the client:**
+  - only `Content-Type`, `Content-Disposition` and `Content-Length`, plus the gateway's own `Retry-After` on its 503;
+  - every `Access-Control-*` header is dropped;
+  - `web` adds `Cache-Control: no-store, no-transform` (ADR-0008).
+- **`OPTIONS`** is authenticated like any method. A browser preflight never carries the token, so it gets the 403, and no other origin can call the gateway from a page. An authenticated `OPTIONS` is forwarded like any request, with the CORS headers dropped from its answer.
+- **Why.** The gateway serves scripts and tools, not pages on other origins. `*` would let any page in the user's browser read decrypted notes once it holds the token. This narrows upstream's behaviour and is stated as limitation **L31**.
+- **`web`** strips `Cookie`, `Cf-Access-Jwt-Assertion`, `Cf-Access-Authenticated-User-Email` and `Cf-Access-Client-Secret` before `headless`, as it does for the Joplin Server (ADR-0002 rule 3). It passes `Authorization` through.
+
+**6. Q-S6-4: caps, the order of the checks, and timeouts.**
+- **The order** for each request:
+  1. authenticate (§3, 403);
+  2. route (§4, 404);
+  3. body under the cap (413);
+  4. for a notes `POST`, the `file:` guard (§7, 400);
+  5. for a non-multipart `POST`/`PUT`, the escape (ADR-0013);
+  6. `withApi(fn, { write?, search?, resource? })` (§8, A9 §7);
+  7. forward, then relay. A connection error gives 502 (A7 §2).
+- **The caps** are counted on the client's bytes as received, after de-chunking and before escaping. Each request is buffered completely before `withApi`, because a held request must not hold the client's upload open for up to 90 s.
+  - **10 MiB** (10 485 760 bytes) for every body that upstream does not treat as multipart, and for every request to the `notes` route. This is the MCP cap in ADR-0008. `gatewayMaxBodyBytes` exports this value.
+  - **100 MiB** (104 857 600 bytes) for multipart requests to the other routes, which in practice means `POST`/`PUT /resources`. It is exported as `gatewayMaxUploadBytes`. Through the Cloudflare Tunnel, Cloudflare's own limit (100 MB on Free and Pro, reuse map row 11) applies first.
+  - A `Content-Length` over the cap gets 413 at once. A chunked body gets 413 as soon as it passes the cap. Both answer `Content-Type: application/json` and `{"error":"Request body too large: the gateway accepts at most N bytes"}` with `Connection: close`, and are never forwarded.
+- **`web` sets no cap of its own.** The supervisor is the single place.
+- **Timeouts on `:8090`.** `headersTimeout` stays at 10 s. With the gateway on, `requestTimeout` (receiving the whole request) rises to 300 s, so a 100 MiB upload over a slow link isn't cut. No timeout of ours applies to the answer beyond `CYCLE_QUEUE_TIMEOUT` (the hold) and A7 §2 (the drain). The existing 10 s value would cut legitimate uploads, so the SE changes it. QA adds a unit row: a body that is still arriving after 11 s completes.
+
+**7. Q-S6-10: the `file:` guard rejects every `file:` in the four fields, after the decodings upstream's URL handling can apply.**
+> *Revised 2026-12-22 by A16.* The three normalisation steps below are **superseded** by A16 §1 (the principle) and §2 (a repeated round of removing backslashes, whitespace, controls and format characters, decoding HTML references, and percent-decoding), with A16 §3 for which texts are checked. They are kept here as the record of the M3-S6b build. Everything else in §7 stands.
+- **Scope.** Every `POST` whose route (§4) is `notes`, whatever its id, link, query or `Content-Type`.
+- **What is checked.**
+  - The body is decoded once as UTF-8 and parsed with `JSON.parse`. This is the same text and the same parser upstream uses, so duplicate keys resolve alike, and the `file:` spelling is checked as `file:`.
+  - The top-level `body`, `body_html`, `image_data_url` and `base_url` are checked. A non-string value is checked as its JSON text.
+- **Each value is normalised in this order before the check.**
+  1. Decode HTML character references as HTML5 does: decimal and hex numeric references, with or without the `;`, and the **named** references (`&colon;`, `&Tab;`, `&NewLine;`, …). Use a maintained HTML5 decoder, for example `entities` (BSD-2-Clause).
+  2. Replace `%20`, `%28` and `%29` as `unescapeLinkUrl` does.
+  3. Remove every ASCII tab, LF and CR.
+- **The check.** The value is refused if it then contains `file:`, case-insensitively, **anywhere**.
+  - Prose such as "Profile: …" or "see file: x" is a false positive, and that is accepted. A word-boundary rule would be unsafe: `![](%20file:///…)` has a scheme character before `file:` and is still downloaded (WHATWG strips the leading space).
+  - The 400's text gives the way out, so a false positive costs one more call, not a rephrase. The answer is `Content-Type: application/json` with `{"error":"POST /notes: <field> contains \"file:\"; the gateway refuses it because POST /notes copies file: URLs into the note. Create the note without <field>, then set it with PUT /notes/:id, which never downloads files (or set GATEWAY_ALLOW_FILE_URLS=true)"}`. `<field>` is the first offending field. The note text is never echoed.
+- **A body that isn't valid JSON** is forwarded. Upstream's `JSON.parse` of the same text fails too, so nothing is downloaded, and ADR-0013 keeps its outcome.
+- **Multipart to the notes route.** A notes `POST` that upstream would read as multipart (`Content-Type` starting with `multipart/form-data`) is **refused with 400** while the guard is on. `{"error":"POST /notes through the gateway takes a JSON body"}`. The documented `POST /notes` is JSON, so the gateway needs no multipart parser, and no parser of ours can disagree with `multiparty` about which `props` field counts. With `GATEWAY_ALLOW_FILE_URLS=true` it is forwarded byte for byte. QA's multipart-`props` variants therefore all expect 400, the clean twin included, and `fg06` expects the multipart variant forwarded.
+- **Out of scope.** `PUT /notes/:id` is not guarded (ADR-0008: it never downloads), and `http(s):` downloads are left to the egress confinement (M3-S9).
+
+**8. Q-S6-8: gateway writes arm the write debounce.** Every forwarded request whose method is not `GET`, `HEAD` or `OPTIONS` runs as `withApi(fn, { write: true })`, whatever the CLI answers. A write that the CLI rejects costs at most one early cycle, which is harmless. A request the gateway itself refused (403, 404, 413, 400) never reached the CLI and arms nothing. QA adds a unit row with a negative control (a `GET` arms nothing).
+
+**9. Q-S6-6 and Q-S6-11: logs.**
+- **The supervisor's access line.** One line per gateway request, whatever its outcome, 403/404/413/400/503/502 included, through the supervisor's logger and so through the Redactor:
+  ```
+  gateway <METHOD> <path> <status> <ms> ms
+  ```
+  - `<path>` is the request path as received, `/api` prefix included, without the query. It is cut at 200 characters with `…`, and every byte outside printable ASCII is percent-encoded.
+  - No header, query value, body or token appears. Example: `gateway GET /api/notes/4f1c…/tags 200 41 ms`.
+- **`web`'s access log and error log drop the whole query** of requests to `/api`, `/api/*`, `/mcp` and `/mcp/*`. The logged `uri` keeps the path. Its query is removed or replaced by one fixed marker, for example by a `regexp` filter on `request>uri`. The query of a search (`query=`) is note content, and CLAUDE.md says to redact query strings. M1-AC10's filter for `/joplin-server/*` (only `token` redacted) is unchanged. QA adds a contract check to M3-AC13: `web`'s log line of a `GET /api/search?query=<marker>` holds neither the marker nor the token.
+
+**10. Q-S6-7: a `web` with the gateway off** answers `/api` and `/api/*` exactly as today, with the static handler's 404. `:8089` never serves `/api/*`, on or off.
+
+**11. Q-S6-13: the gateway behind a front proxy (the Cloudflare Tunnel). The user decides this (O19).**
+- **The facts.**
+  - ADR-0008 says that through the tunnel gateway clients must use `Authorization: Bearer`, because query strings reach Cloudflare's request logs. Nothing enforces that yet.
+  - Refusing a `?token=` request in `web` cannot undo the exposure: the token has already passed Cloudflare by then.
+  - What the decision changes is whether a token that leaked that way can be used **from the internet**.
+  - The gateway also returns decrypted note content. Unlike `/mcp`, it has no Cloudflare Access, rate limit or sanitizer in front of it.
+- **How `web` recognises such a request.** Its TCP peer is in `TRUSTED_PROXIES`: cloudflared in the tunnel profile, or the operator's own reverse proxy.
+- **The options.**
+  - **A. Tunnel allowed, Bearer only.** A front-proxied `/api` request that carries a `token` query parameter gets 403 from `web`, with `{"error":"Through this front, send the gateway token as Authorization: Bearer; a token sent in the URL may have been logged, so rotate it"}`. A Bearer request passes.
+  - **B. LAN only (recommended).** Every front-proxied `/api` request gets `web`'s 404, as if the gateway were off. The gateway serves only clients that reach `web`'s published port directly. Remote AI and automation use `/mcp`, which has Access, the sanitizer and rate limits. A leaked gateway token is useless from the internet. The cost is that a user whose LAN path itself goes through a TLS reverse proxy (`TRUSTED_PROXIES` set to it) can't use the gateway through it. They would need option A, which can be added later as a setting without breaking anything.
+  - **C. No rule.** ADR-0008's sentence stays documentation only.
+- **Default until the user decides.** The gateway is off by default, and the user's deployment does not turn it on before O19 is decided. M3-S6c builds the chosen option, and its criterion **M3-AC23** is worded for B and reworded if the user picks A or C. S6a and S6b don't depend on O19.
+
+**12. QA's split is accepted, with a third small story for O19.**
+- **M3-S6a**, routing, authentication, cycles and logs (M): M3-AC11 and M3-AC13, with §1–§6 (without the body handling) and §8–§10.
+- **M3-S6b**, write hygiene (M, depends on S6a): M3-AC12 and M3-AC17, with §6's caps and §7.
+- **M3-S6c**, the gateway behind a front proxy (S, depends on S6a and O19): M3-AC23.
+- **Shared contract file.** The contract file stays one file. S6a's VERIFY runs `-t 'ac11|ac13|headless-off'`, S6b's runs `-t 'ac12|ac17'`, and S6c's runs its own `-t 'ac23'`.
+- **Test edits.** The tests committed at `6d402a0` change only where §2, §4, §7 and §9 rule differently from what they assume. QA makes those edits on the S6a branch before the SE starts, and the S6b tests come along unchanged until S6b's RED.
+
+**Alternatives considered.**
+- **Reuse upstream as-is: forward every route, `?token=` only, CORS `*`, no caps.** This is "the same routes and shapes" taken literally. It would publish the internal token through `auth/check`, the E2EE keys through `master_keys` and an unprotected MCP through `mcp`, to any page in the browser. Rejected. The documented routes do keep exactly upstream's shapes.
+- **A deny-list (`mcp`, `auth`, `master_keys`, `services`) instead of an allow-list.** A route that upstream adds in a later version would be published silently on a bump. Rejected. The allow-list fails closed, and the bump review opens it on purpose.
+- **Check the route on a normalised path.** The check and upstream's routing could disagree (`notes/../mcp`). Rejected. The check runs on exactly the string that is forwarded.
+- **`file:` only in URL positions, or with a word boundary.** This needs a Markdown and HTML parse that matches upstream's, and the boundary version is bypassed by `%20file:`. Rejected for the substring rule, with the `PUT` way out in the error.
+- **Parse multipart `props` to guard multipart notes.** It needs a second multipart parser that must agree with `multiparty` on duplicate fields, encodings and limits, for an undocumented use. Rejected for refusal.
+- **Pass the CORS headers through.** Rejected (§5). A browser-based client on another origin can't use the gateway, and that is stated in L31.
+- **Leave `/ping` unauthenticated, as upstream does.** It tells the network that the service exists, and drop-in clients send their token anyway. Rejected.
+- **A cap in `web` too.** It would be a second value to keep in step. The supervisor already refuses before forwarding. Rejected.
+
+**Consequences.**
+- The gateway is a strict subset of upstream's Data API: the eight documented routes with upstream's shapes, every method, and nothing unauthenticated.
+- No multipart parser is needed in the gateway. One HTML entity decoder is added to `packages/headless`, and it must be AGPL-compatible.
+- The supervisor endpoint's `requestTimeout` depends on whether the gateway is on.
+- `web`'s log filter gains one rule for `/api` and `/mcp`.
+- New limitation **L31**. New open question **O19**. A new criterion **M3-AC23**. M3-S6 becomes S6a, S6b and S6c.
+
+**Upgrade impact.**
+- The allow-list ties the gateway to `rest_api.md`. At each bump, the reviewer compares `resourceNameToRoute_` (`Api.ts`) and `rest_api.md` with the list. A new documented route is added on purpose. A new undocumented one stays out.
+- If upstream changes its path parsing (WHATWG instead of the legacy `url.parse`) or its multipart rule, §4 and §7 need re-reading. The `rest-shape` contract and the unit rows of §4 are the tripwires.
+- U4 (a Bearer header and a bind host in the CLI) and U5 (no `file:` downloads for API callers) still remove the token swap and the guard when they land.
+
+**Verification** (the IDs are QA's to choose):
+- §2: `cf*` rows for `True`, `1`, `yes`, an empty value and a value with a trailing space. `web`'s entrypoint gets the same rows.
+- §3: `au*` with mixed credentials (a Bearer and a `?token=` that disagree; two `token` parameters; a `Basic` header next to a valid `?token=`, which passes); `%74oken=` as a duplicate; a 31- and a 513-character secret, and one with `+`, refused at start; a 403 answered before the body is read.
+- §4: unit rows for `/api`, `/api/`, `mcp`, `MCP`, `%6dcp`, `auth`, `auth/check`, `master_keys`, `services`, `\mcp`, and `notes/../mcp` (forwarded as is). The stub receives nothing except for the last. `ac11-equal`/`rl01` updated for unknown routes.
+- §5: `rl01` asserts that `Access-Control-*` headers are dropped. A preflight `OPTIONS` without a token gets 403. A unit row checks that the forwarded request carries no `Authorization`, `Cookie` or `Origin`.
+- §6: `cap01` at 10 MiB and 10 MiB + 1 for JSON, and at 100 MiB and 100 MiB + 1 for multipart `/resources`. A body still arriving after 11 s completes.
+- §7: `fg*` add `%20file:`, a tab inside `file`, `&colon;`, a non-string `body`, a duplicate `body` key, and prose ("Profile: x" → 400, whose text names `PUT`). The multipart rows are as described in §7.
+- §8: a `PUT` through the gateway arms the debounce, and a `GET` does not.
+- §9: `lg01` checks the line format. The `web` log check is added to `ac13-scan`.
+- §11: M3-AC23 in M3-S6c.
+
+## Amendment (2026-12-21, M3-S6 follow-ups)
+This records the user's decision **O19 = B** (2026-12-21) and rules on the SE's two follow-ups in `docs/worklog/M3-S6b.md` and on QA's interpretation I-S6-16 (`docs/test-plans/M3-S6.md`). Upstream is read at `cli-v3.7.1`. §1 is the user's decision. §2–§5 are architect rulings: they change no default and no CLAUDE.md rule, and the only new client-visible behaviour is the opt-in gateway's busy answer in §4, which belongs to the same class as A14's caps.
+
+### A15. The gateway is LAN only, `http(s):` downloads are left to egress confinement, uploads are bounded in memory, and unreadable values are refused
+
+**Upstream facts these rulings rest on** (`cli-v3.7.1`):
+- **`http(s):` downloads.** `POST /notes` passes `['http:', 'https:', 'file:', 'data:']` to `extractNoteFromHTML` (`upstream:packages/lib/services/rest/routes/notes.ts:518-524`). `downloadMediaFile` fetches `http(s)` URLs with `shim.fetchBlob` (`notes.ts:282`), which uses `follow-redirects` with up to 21 redirects (`upstream:packages/lib/shim-init-node.ts:567-576`). A download that fails is logged (`Cannot download image at …`) and returns `''`. The link then stays in the note unchanged, and the note is still created (`notes.ts:290-293, 305`).
+- **Only image targets are downloaded,** not every URL in the text. Telling them apart needs upstream's Markdown and HTML extraction (A14, Alternatives).
+- **Multipart temp files are never removed.** `ClipperServer` parses multipart bodies with `new multiparty.Form()` and no `uploadDir` (`upstream:packages/lib/ClipperServer.ts:248`), so each uploaded file lands in `os.tmpdir()`. `POST /resources` copies it into the profile (`shim.createResourceFromPath`, `fs.copy`, `shim-init-node.ts:388`) and never deletes it. multiparty 4.2.3 deletes its files only on a parse error (`cleanupOpenFiles`).
+  - **Measured on the Pi (2026-12-21), CLI 3.7.1, a throwaway profile under `~/joplin-web-app-work/spikes/A15-tmp`.** `TMPDIR=<dir> joplin --profile <p> server start --quiet`, then a `POST /resources` multipart upload of 3 000 000 random bytes, answered 200. Afterwards `<dir>` held `VHREqfvrcCYoOiYZNoO5yT1G.bin`, 3 000 000 bytes, still there 2 s after the answer.
+  - In `headless`, `/tmp` is a tmpfs (ADR-0006), and tmpfs pages count against the container's 768 MiB memory limit. **Every attachment uploaded through the Data API stays in memory until the container restarts.** That applies to the gateway and to MCP's `attach_file` (ADR-0008), whatever the gateway does with its own buffer.
+- **Where the memory goes for one gateway request.**
+  - The supervisor holds the client's body, and for a re-escaped body also the escaped copy. Escaping writes each non-ASCII character as six ASCII bytes, so the copy is at most 3 × the received bytes (a 2-byte `é` becomes `é`).
+  - The CLI then reads a non-multipart body into one string (`ClipperServer.ts:259-265`) and parses it.
+  - S3 measured the `headless` container at 84–109 MB and the CLI at 134–165 MB RSS on a small profile.
+
+**1. O19 = B (user, 2026-12-21): the gateway is LAN only.** This replaces A14 §11's "default until the user decides".
+- **What "arrived through a front proxy" means.** `web` treats a request as front-proxied when its **immediate TCP peer** is in `TRUSTED_PROXIES`. That is the same parsed list the client-IP rule uses (ADR-0002 rule 4), so there is one setting and no second list.
+  - The check uses the connection's peer address: Caddy's `remote_ip` matcher, not `client_ip`.
+  - It never uses a header. A `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` or the configured `CLIENT_IP_HEADER` neither marks a request as front-proxied nor clears it.
+  - In the `tunnel` compose profile, `TRUSTED_PROXIES` is cloudflared's fixed address, so every request through the tunnel is front-proxied. With the existing-reverse-proxy alternative, the operator already lists that proxy in `TRUSTED_PROXIES` for the client IP, and then the gateway can't be reached through it either.
+- **What `web` does with such a request.** For every request that `web` would route to `headless:8090` (the same matcher as the gateway route, `/api` and `/api/*`), with any method, token or query:
+  - `web` answers exactly as it does with the gateway off: the static handler's 404, with the same status, `Content-Type` and body. There is no oracle telling the two apart.
+  - Nothing is forwarded: the supervisor logs no `gateway` line for it.
+  - The check runs in `web`, before forwarding. It is the outermost rule of the gateway route.
+- **Everything else is unchanged.** A request from a peer that is not in `TRUSTED_PROXIES` goes through A14 as before. `/mcp`, `/joplin-server/*` and the static app are not affected.
+- **With `TRUSTED_PROXIES` empty,** no request is front-proxied and `web` starts. A front proxy that isn't listed can't be told apart from a LAN client. The deploy guide (M5-S4) says so next to the client-IP rule, which has the same requirement.
+- **Consequences.**
+  - ADR-0008's "through the tunnel, Bearer only" becomes "not through the tunnel at all".
+  - `?token=` and `Authorization: Bearer` stay equally valid for LAN clients.
+  - A token sent through the tunnel anyway has still reached Cloudflare's request logs before the 404. The docs tell the user to rotate it.
+  - A14 §6's note that Cloudflare's 100 MB limit applies first no longer applies to the gateway. The 100 MiB cap stays as an upload size.
+  - Option A stays possible later, as a setting that adds no breaking change.
+- **Verification:** M3-AC23 as reworded (M3-S6c).
+
+**2. The lost `file:` escape in M3-AC17.** The M3-AC17 bullet once again reads `file:///…`, the JSON escape spelling (the backlog edit of 2026-12-21 had turned it back into a plain `file:`). It matches `fg03`, `ac12-guard` and the M3-S6 test plan. This is a text fix with no change in meaning.
+
+**3. The SE follow-up on `http(s):` in `POST /notes`: accepted as authenticated LAN-user behaviour, with egress confinement as the control. It is not blocked in the gateway.**
+- **Why not block `http(s):` as A14 §7 blocks `file:`.**
+  - A14 §7's substring rule is affordable for `file:` because `file:` rarely appears in note text. A substring rule for `http:`/`https:` would refuse every new note that contains a link.
+  - The precise alternative, refusing only image targets, needs a Markdown and HTML parse that agrees with upstream's, which A14 already rejected.
+  - Both would break ordinary `POST /notes` use (a note with a remote image) to close a path that is already closed at the network level.
+- **Why not "public addresses only".**
+  - The gateway can't see where the CLI will connect: the CLI resolves the name itself, at a different time (DNS rebinding), and it follows up to 21 redirects, so a public URL can redirect to `http://127.0.0.1:8090/`.
+  - Under ADR-0006 no public address is reachable from `headless` anyway. A check in the gateway would add code and false confidence and remove nothing.
+- **What actually stops the SSRF: egress confinement (ADR-0006).** `headless` sits only on the `internal: true` `backend` network.
+  - Its only reachable peers are `web`, whose `:8089` proxies only `/joplin-server/api/*` to the configured Joplin Server and whose `:8080` serves the app, `/mcp` and the gateway, and its own loopback.
+  - It has no route to the LAN, the host's other services, a cloud metadata address or the internet. A download from any of those fails, and upstream keeps the note with the link unchanged.
+- **The residual risk, accepted.** A gateway-token holder can make the CLI fetch these, and read the answer back as an attachment:
+  - the supervisor's internal `http://127.0.0.1:8090/healthz` and `/status`. These are sync state and versions, with no secret (O18 kept them unpublished, but this holder can already read every decrypted note);
+  - the Data API on `127.0.0.1:8091`, which answers only `ping` without the internal token, and that token is never exposed (ADR-0008);
+  - the gateway itself, through `web:8080` or `127.0.0.1:8090`, with the token the holder already has;
+  - anonymous `GET`s on the Joplin Server API through `:8089`, which the holder can already reach through `web`'s `/joplin-server/api/*`.
+
+  None of these gives more than the gateway token already gives. With O19 = B, that holder is on the LAN. This is stated as limitation **L32**.
+- **The condition.** The gateway is supported only where `headless`'s egress is confined. ADR-0006's catalog rule already requires "the gateway off" in packages without the internal network, and this ruling makes that condition explicit for the gateway's `http(s)` path.
+- **Criterion.** M3-AC10 (M3-S9, egress confinement) gains a gateway bullet. It is the production path for the same check, so the test needs no bypass:
+  > With `DATA_API_GATEWAY=true`, an authenticated `POST /api/notes` through `web`, whose `body` holds `![](http://<test HTTP server>/a.png)` and `<img src="https://<test HTTP server>/b.png">`, answers 200. The test HTTP server, reachable from the test runner, logs no request. The created note has no resource, and its `body` still holds both URLs. **Control:** the CLI's log has a `Cannot download image at` line for each URL, so the downloads were attempted and only confinement stopped them.
+
+  M3-S9 therefore also depends on M3-S6a for that bullet.
+- **Upstream-first.** U5 is widened to "API callers' `POST /notes` downloads no media by default (`file:`, and `http(s):` unless the request or a setting opts in)". Once U5 lands, L32 and the `file:` guard both go.
+
+**4. The SE follow-up on memory: a budget for request bodies in flight, and the CLI's temp files on the data volume.** A lower cap alone would not help: parallel requests multiply any cap, and the temp-file leak is cumulative. Spooling the gateway's buffer to disk would add a cleanup path for a buffer that a budget bounds more simply. So:
+- **(a) The CLI's `TMPDIR` is `/data/cli-tmp`, emptied whenever no CLI process runs.**
+  - The supervisor creates `/data/cli-tmp` with mode `0700` and sets `TMPDIR=/data/cli-tmp` in the environment of every CLI child it starts. `TMPDIR` is already in the child allow-list. Its own `/tmp` is unchanged.
+  - Before it starts any CLI process while none is running, it removes every entry in that directory: at its own start, and in each cycle after the server has stopped, which with stop-the-world means every cycle.
+  - Multipart uploads then land on disk, not in the memory-backed tmpfs, and they are gone by the end of the next cycle at the latest. Between two cycles they use disk up to the size of what was uploaded.
+  - Security: the files hold plaintext attachments, as the profile's `resources/` directory on the same `0700` volume already does (ADR-0008, "Decrypted notes").
+  - This also covers MCP's `attach_file` and SQLite's temp files, which follow `TMPDIR`.
+- **(b) The gateway keeps request bodies in flight under a budget.**
+  - `gatewayInFlightBudgetBytes` = 160 MiB (167 772 160) is exported like the caps.
+  - **The reservation of a request** is fixed after authentication, the route and the cap check, before its body is read. It is:
+    - 0 for a request without a body (no `Content-Length` or `Content-Length: 0`, and not chunked). Such a request is never refused for the budget.
+    - 4 × the size for a body that will be re-escaped (a non-multipart `POST` or `PUT`, ADR-0013). That covers the received bytes plus an escaped copy of up to 3 ×.
+    - 1 × the size for any other body, which is forwarded byte for byte.
+    - The size is the `Content-Length`, or the applicable cap (A14 §6) when the body is chunked.
+  - **When the budget is short.** If the reservations in flight plus this one exceed the budget, the gateway answers at once, without reading the body:
+    - `503`, `Retry-After: 5`, `Connection: close`, `Content-Type: application/json` and `{"error":"The gateway is busy with other large requests; retry in 5 s"}`;
+    - the request is never forwarded and arms nothing (A14 §8);
+    - it gets its access line (A14 §9).
+  - **Release.** A reservation is released once, when the exchange ends: the answer to the client is finished, or the client has gone and any forward to the CLI has ended. A refusal after the reservation is made (a chunked 413, the guard's 400s, a cycle's 503, a 502) also releases it. 403, 404 and a `Content-Length` 413 come before any reservation.
+  - **Sizing.**
+    - A lone request at either cap always fits (100 MiB × 1, and 10 MiB × 4 = 40 MiB), so no single valid request is ever refused for the budget.
+    - One maximum upload and one maximum JSON note fit together (140 MiB).
+    - The worst case is about 160 MiB held by the gateway, plus the CLI's string copy of escaped bodies (at most 120 MiB), plus S3's baseline of about 170 MiB. That is roughly 450 MiB, under the 768 MiB limit, with room for a larger profile and a sync.
+- **No new setting.** The budget is a constant, like the caps. If a user needs more parallelism, that becomes a later story with its own measurement.
+- **Story.** A new **M3-S6d** (S, depends on M3-S6b) carries **M3-AC24** (the budget) and **M3-AC25** (the CLI's `TMPDIR`). M3-AC25 is not tied to the gateway: it fixes the upload path for MCP too, and M4's `attach_file` stories inherit it.
+
+**5. QA's I-S6-16 is confirmed: a guarded value that can't be checked is refused with 400, never forwarded and never a 500.**
+- **In A14's terms.** §7's rule refuses a value unless its normalised text is shown to contain no `file:`. A value that can't be turned into text (a `JSON.stringify` that throws), or whose normalisation throws, can't be shown clean, so it is refused.
+- **The only forwarding exception stays.** §7's one exception, "a body that isn't valid JSON is forwarded", rests on upstream's `JSON.parse` failing as well, so that nothing is downloaded. It doesn't apply here: `JSON.parse` succeeded, and upstream would go on to `extractNoteFromHTML`.
+- **This applies to any exception while a guarded field is being checked,** not only the deep-array case.
+  - The answer is `400` with `Content-Type: application/json` and a fixed `error` text. It may name the field and should point to `PUT /notes/:id`, as the SE's "cannot check … (too deeply nested)" text does.
+  - It never echoes the value and is never logged with it.
+  - The clean deep twin (no `file:` inside) is also a 400 under this rule. QA may add it as a row, but A15 does not require one.
+- **Parsed bodies that are not objects** (`null`, an array, a string, a number) are forwarded, as the SE built it. Upstream either throws on `null` (`Could not parse note body`, `notes.ts:509`) or reads no `body`/`body_html`/`image_data_url`/`base_url` from them, so nothing is downloaded. This is consistent with §7's forwarding exception.
+
+**Alternatives considered.**
+- **Reuse upstream as-is: no `http(s)` rule and no memory bound** (the CLI's own behaviour, which desktop Joplin's Data API has too). For `http(s)` this is the ruling, because upstream's behaviour is acceptable once egress is confined. For memory it is not enough: upstream's temp-file leak turns into container memory once `/tmp` is a tmpfs, and that is our hardening's doing. Moving `TMPDIR` is the smallest fix, and it configures upstream instead of patching it.
+- **O19 detection by a header** (`CF-Connecting-IP` present). Rejected: a LAN client can send the header, and the tunnel path could drop it. Detection by TCP peer is exact.
+- **Block `http(s)` image targets, or allow only public addresses.** Rejected (§3).
+- **A concurrency limit by count (one multipart request at a time).** Rejected: it refuses many small parallel uploads, the common migration-script pattern, to protect against a few large ones. The byte budget refuses only what doesn't fit.
+- **Queue over-budget requests instead of refusing them.** Rejected for the reason A14 §6 buffers before `withApi`: a held upload keeps a client connection and its sender's bytes in flight for an unbounded time.
+- **Spool the gateway's buffer to disk.** Rejected (§4).
+- **A lower upload cap.** Rejected as the fix (§4). The 100 MiB cap is unchanged.
+- **Overrule I-S6-16 and forward unreadable values.** Rejected: that would forward a value nobody has checked, which inverts A14 §7's fail-safe rule.
+
+**Consequences.**
+- M3-S6c is built for B. A new story, M3-S6d, carries M3-AC24 and M3-AC25. M3-AC10 gains a gateway bullet, and M3-S9 depends on M3-S6a for it.
+- Limitation L31 is updated (LAN only, the busy 503). A new limitation L32 covers the gateway's `http(s)` downloads.
+- O19 moves to ARCHITECTURE §14.3. U5 is widened.
+- `headless` writes plaintext upload temp files to `/data/cli-tmp` between cycles, on the volume that already holds plaintext.
+
+**Upgrade impact.**
+- If upstream gives `multiparty` an `uploadDir` or deletes its temp files, §4 (a) becomes harmless. M3-AC25's negative control (the file is still there before the cycle) tells us at the bump review.
+- If upstream stops downloading `http(s)` for API callers (U5), M3-AC10's gateway control line stops appearing, and L32 is retired at that bump.
+- If upstream changes how a non-multipart body is read (`ClipperServer.ts:259-265`), the 4 × weight is re-checked.
+
+**Verification** (the IDs are QA's to choose):
+- §1: M3-AC23 (contract `ac23`): a request from cloudflared's address gets a 404 byte-equal to the gateway-off answer, with a valid token as Bearer and as `?token=`, and as `OPTIONS`; no supervisor `gateway` line. **Control:** a peer that isn't trusted gets 200. **NEG:** a forged `CF-Connecting-IP` from an untrusted peer is judged by its TCP peer. With `TRUSTED_PROXIES` empty, `web` starts.
+- §3: the M3-AC10 gateway bullet (contract, M3-S9).
+- §4: M3-AC24 (unit `bud*`): two concurrent 100 MiB multipart uploads, where the second gets 503 before any of its body is read, and after the first has finished the same upload passes; four concurrent 10 MiB JSON `PUT`s pass and a fifth gets 503; a `GET` passes with the budget full; every refusal path releases (a refused, a 413 and an abandoned request leave the budget at 0). M3-AC25 (integration): after a `POST /resources` multipart upload, the upload file is in `/data/cli-tmp` and not in `/tmp` (**NEG**, upstream's leak made visible), and after the next cycle `/data/cli-tmp` is empty while the resource still reads back with equal bytes.
+- §5: `fg07` as committed.
+
+## Amendment (2026-12-22, M3-S6b r1 B1 ruling)
+This rules on blocker B1 of `docs/reviews/M3-S6b-r1.md` and on QA's recommendation in `docs/test-plans/M3-S6.md` § "M3-S6b r1". It **replaces the normalisation steps of A14 §7** ("Each value is normalised in this order before the check"). The rest of §7 stands: the scope, the four fields, the check "`file:` anywhere, case-insensitively", the 400 and its text, the multipart rule and the non-JSON exception. A15 §5 stands too. This is an architect ruling. It changes no default and no CLAUDE.md rule. The only client-visible change is more false positives, which belong to the class A14 §7 already accepted (§6 below; L31 is reworded to name them).
+
+### A16. The `file:` guard is a superset rule: remove what upstream may remove, decode what upstream may decode, until nothing changes
+
+**Upstream facts** (the pinned `@joplin/lib` 3.7.1, run through QA's oracle `tests/harness/tools/upstream-file-oracle.ts`; line numbers from the reference clone at v3.7.21, whose route is the same):
+- **The path to a copy.** Between the request and `fsDriver().copy`, a URL passes up to four parsers:
+  1. `requestNoteToNote` takes `body`, or turns `body_html` into Markdown with `HtmlToMd` (a turndown fork, with `base_url`), or, with `convert_to: "html"`, minifies it with html-minifier (`customAttrCollapse: /.*/`) and applies `htmlUtils.prependBaseUrl` (`upstream:packages/lib/services/rest/routes/notes.ts:115-150`);
+  2. `markupLanguageUtils.extractImageUrls`/`extractPdfUrls` (`notes.ts:415-416`), which is markdown-it with `validateLinks` for Markdown (`upstream:packages/lib/markdownUtils.ts:82-84`) and an HTML parser for HTML;
+  3. `markdownUtils.unescapeLinkUrl` and WHATWG `URL` through `urlUtils.urlProtocol` (`notes.ts:262-265`);
+  4. `fileUriToPath`, which needs a literal `file://` (`notes.ts:278-279`).
+- **Class A (QA): backslash escapes.** markdown-it removes a CommonMark backslash escape before ASCII punctuation, so `file\:` reads `file:`. It is reached through `body`, through `body_html` (where `HtmlToMd` keeps the backslash, which can also be written `&#92;`, `&bsol;` or `&#x5c`), and through `base_url`.
+- **Class B (QA): whitespace collapse.** With `convert_to: "html"`, html-minifier deletes whitespace runs (JS `\s`, so NBSP, U+2028, the BOM and the rest) in attributes that are not URL-typed, `<embed src>` among them. So `fi  le:` becomes `file:`.
+- **Class C (new, 2026-12-22): HTML references decoded twice.** `HtmlToMd` decodes the `src` attribute once and writes the result into the Markdown unescaped. markdown-it then decodes the character references in the link destination a second time. So `<img src="file&amp;colon;///etc/hostname">` is copied, and so are `&amp;#58;`, `&amp;#x3a;` and `<embed src="file&amp;colon;///….pdf">`. QA's recommended steps decode once, so all four pass them (evidence below). This is the case that decides the ruling: a fixed list of steps, written from the classes found so far, was again one step short.
+- **What upstream never does at the pin.** It never percent-decodes the scheme (WHATWG doesn't, and `unescapeLinkUrl` decodes only `%20`, `%28` and `%29`). It never folds Unicode in the scheme (WHATWG schemes are ASCII). And it never joins a scheme across fields: `base_url` is joined only to a relative `src`, which has no scheme of its own, so the scheme of a joined URL lies wholly in `base_url`.
+
+**1. The principle (normative).**
+- **The rule.** The guard refuses a guarded value if `file:` can be formed from it by transformations that some upstream stage between the request and `downloadMediaFile` may apply: deleting characters, and decoding an encoding.
+- **Superset, not emulation.** The guard's normalisation must be a superset of upstream's. A character that any stage may delete is deleted everywhere, not only in the positions where that stage would delete it. An encoding that any stage may decode is decoded as often as it keeps changing the text, not only as often as upstream would decode it. The guard never tries to reproduce where, in which order or how often upstream applies a transformation.
+- **The cost.** Over-refusal is the accepted cost. The 400 names `PUT /notes/:id` as the way out, so a false positive costs one more call.
+- **The step list (§2) implements the principle at this pin.** When a later pin adds a transformation, the principle already covers it. The bump review (§5) then brings the step list up to date. A change that is neither a deletion nor a decoding (for example, Unicode compatibility folding of the scheme) is not covered. It goes to the architect, who widens the principle.
+
+**2. The normalisation (replaces A14 §7's three steps).** Each text of a guarded field (§3) goes through rounds. One round is:
+1. **Remove** every backslash (U+005C) and every character that matches `/[\s\p{Cc}\p{Cf}]/u`.
+   - This covers JS whitespace (NBSP, U+3000, U+2028/2029 and the BOM included), C0 and C1 controls (NUL, tab, LF and CR included) and format characters (soft hyphen, zero-width characters).
+   - It supersedes A14's tab/LF/CR rule.
+2. **Decode HTML character references** with `entities`' `decodeHTML`, as now: HTML5 rules, numeric references with or without `;`, and named references.
+3. **Percent-decode.** Replace every run of `%XX` triplets (hex digits of either case) by its bytes decoded as UTF-8, where an invalid sequence becomes U+FFFD. This never throws. It supersedes the `%20`/`%28`/`%29` replacement (§4).
+4. **Remove** again, as in step 1.
+
+**Repeat the round until it leaves the text unchanged.**
+- The value is refused with A14 §7's 400 as soon as the text after a round contains `file:`, ASCII case-insensitively.
+  - Every step only deletes or decodes, so a `file:` that has formed never disappears again. Checking after each round therefore gives the same answer as checking once at the end.
+- **The bound.** If the text still changes in the 16th round, the value is refused as one that can't be shown clean. This is A15 §5's 400: never forwarded, never echoed and never logged.
+  - Every round that changes the text makes it shorter, so the loop always ends. The bound only caps the work.
+  - Sixteen rounds allow 15 changing rounds, for example 14 levels of `&amp;` over `&lt;`. That is far more than real double-escaped HTML needs.
+- **Why remove before and after decoding.** Upstream applies deletions and decodings in both orders. html-minifier deletes whitespace before an HTML parser decodes, and markdown-it decodes before WHATWG deletes tab and LF. Removal before decoding turns `&#5  8;` into `&#58;`. Removal after decoding catches a decoded backslash or space. Repeating the round covers longer chains.
+
+**3. The texts checked, and the same rule for every field.**
+- **One function for all four fields.** `body`, `body_html`, `image_data_url` and `base_url` all use the same normalisation. There is no per-field variant.
+  - At the pin, `image_data_url` reaches only `attachImageFromDataUrl`, which decodes data URLs alone, so the rule over-refuses there.
+  - A per-field variant would be exactly the emulation that §1 rejects, and the extra refusals cost nothing that matters.
+- **A string value** is checked as itself.
+- **A non-string value** is checked as both `JSON.stringify(value)` and `String(value)`, and it is refused if either text is.
+  - Upstream interpolates a non-string `body_html` into a template string, so `String` is the text upstream's parsers see.
+  - JSON text writes a tab as `\t`, which step 1 turns into the letter `t`, and that would hide a gap that upstream's text contains.
+  - At the pin this is not a live bypass (the probe below shows upstream copies nothing for a tab inside an array's `<img src>`), but §1 requires checking upstream's text.
+  - A throw from either conversion is A15 §5's 400.
+- **Fields are checked one at a time.** As the upstream facts above show, no scheme is formed across fields at the pin. A stage that did join fields that way would be a principle case for the bump review (§5).
+
+**4. Full percent-decoding is added, for margin.**
+- At the pin, QA is right that it buys nothing: no stage decodes the scheme.
+- It is added anyway, for three reasons:
+  - **It is cheap to over-refuse.** The extra false positives (`file%3A`, `fi%20le:`) are rare in note text, and each costs one `PUT`.
+  - **The oracle can't see what nobody probed.** `fg10` checks the listed spellings only. An upstream change that adds `decodeURI` to `unescapeLinkUrl` or to the extractors, which is a plausible tidy-up, would open every percent spelling at once, and no row would fail.
+  - **It costs no complexity.** It replaces a three-entry table with one regular expression.
+- It never throws, so it adds no new A15 §5 refusals of its own.
+
+**5. Pin bumps: what the oracle tells the bump review, and what the review must do.**
+- **When `fg10` fails.** `fg10` runs upstream's own functions at the installed lib. It fails when:
+  - the lib version differs from `upstream/joplin-version.json`, which happens at every bump by design, so every bump is forced through this review;
+  - a listed spelling stops copying;
+  - a twin or a control starts copying;
+  - the plain `file://` stops copying.
+- **What the review must do.** When `fg10` fails, the bump PR does not merge until QA (who owns the oracle and the rows) has completed these steps and attached the evidence to the bump review:
+  1. **Re-run the whole probe grid at the new pin,** not only the listed rows. That is QA's grid (`test-results/b1-red-qa/probe/`'s cases) plus this amendment's class C cases, run through the oracle. Every case that upstream copies must be refused by the guard as built.
+  2. **Diff the stages on the path** between the old pin and the new one. These are `routes/notes.ts`, `HtmlToMd.ts` and the turndown fork's version, `markdownUtils.ts` and the markdown-it version, `htmlUtils.ts`, `markupLanguageUtils.ts`, `urlUtils.ts`, `@joplin/utils/url`, and the html-minifier version and options. Each new or changed deletion or decoding is checked against §2's step list.
+  3. **A copy that the guard passes blocks the bump.** Name the stage and the transformation responsible.
+     - If it is a deletion or a decoding, the principle already covers it and the step list was incomplete. The architect amends §2, QA adds the row to `fileGuardBypasses.ts` with its twin, and the SE implements the change.
+     - If it is another kind of transformation, the architect rules and widens §1.
+     - The rule is never relaxed to make a row pass.
+  4. **A listed spelling that stopped copying** keeps its `fg08` row, because the guard still refuses it, which is harmless. Its `fg10` expectation changes to "copies nothing since <version>", and the commit cites the upstream diff that closed it. If upstream stops copying `file:` for API callers altogether (U5), retiring the guard is a separate ruling, not a test edit.
+  5. **A twin or control that starts copying** is handled as in step 3.
+  6. **Only after steps 1–5** does the bump PR update `fg10`'s version expectation.
+- **The same list at the real CLI.** `ac12-b1`'s NEG part checks the same list against the real CLI in the headless image, so a difference between the oracle's restated dispatch and the real route also shows at the bump.
+
+**6. False positives: accepted, not a user decision.**
+- **The new ones are:**
+  - `file :`, `fi le:`, and any whitespace, control or format character inside the letters or before the colon;
+  - words joined across a space or a line break (`Wi-Fi le:`);
+  - `file\:` in code;
+  - `file&amp;colon;` and `file%3A`;
+  - values that still change after 15 rounds, such as 15 or more levels of `&amp;` (refused as unreadable).
+- **Why this is not the user's decision.**
+  - These are the same class as "Profile: x", which A14 §7 accepted and L31 already tells users about.
+  - They touch only the opt-in, LAN-only gateway (A15 §1), whose clients are scripts.
+  - The 400 names the way out, which is one `PUT`.
+  - Neither MCP nor the web app is affected, because neither sends a body to `POST /notes` (ADR-0008).
+- **L31 is reworded** to name the new spellings. The error text is unchanged, byte for byte, so `fg*` and `ac12-guard` keep their assertions.
+
+**7. Cost.** These are synchronous passes in the supervisor, measured on the Pi with one 10 MiB field (`/tmp/claude-1000/s/111110026632/scratchpad/a16/perf.mjs`; scratch, not kept):
+- prose with accents: 0.85 s;
+- HTML: 0.54 s;
+- an adversarial 10 MiB of 15-level `&amp;` nesting: 2.1 s.
+
+The 10 MiB cap and A15 §4's budget bound the total, and the gateway is authenticated and LAN only. This is accepted without a performance row. If the SE sees `/healthz` probes time out in contract runs, they report it in the worklog and the architect rules on it.
+
+**Evidence** (arm64, 2026-12-22):
+- **Class C on the oracle.** A scratch probe ran the pinned lib from the main checkout's `packages/headless/node_modules`, along the same calls as QA's oracle (`/tmp/claude-1000/s/111110026632/scratchpad/a16/probe.cjs`). Upstream copies:
+  - `<img src="file&amp;colon;///etc/hostname">`, `<img src="file&amp;#58;///etc/hostname">` and `<img src="file&amp;#x3a;///etc/hostname">`: `["/etc/hostname"]` each;
+  - `<embed src="file&amp;colon;///tmp/x.pdf">`: `["/tmp/x.pdf"]`.
+
+  QA's four steps pass all four. §2 refuses all four. Upstream copies nothing for `file&amp;amp;colon;` (three levels), `&amp;colon;` in a Markdown `body` or `base_url`, `file%3A`, or the minified `<embed src="file&co  lon;…">`. §2 refuses those too, as over-refusals.
+- **QA's rows.** §2, with §3's texts, refuses all 25 rows of `tests/support/fileGuardBypasses.ts` and forwards all 25 twins (0 mismatches).
+- **Clean controls.** §2 forwards "mobile: 0612", `C:\Users\me\notes.txt`, `&amp;amp;amp; ok`, `http://example.com/a.png` and `![](:/<32 hex>)`.
+- **Bound.** 14 levels of `&amp;` over `&lt;` (15 changing rounds) is forwarded. 15 levels (16 changing rounds) hits the bound.
+
+**Alternatives considered.**
+- **Reuse upstream as-is: no guard, or `GATEWAY_ALLOW_FILE_URLS=true` by default.** Rejected. This is CLAUDE.md's `database.sqlite` exfiltration.
+- **Reuse upstream's own extraction in the gateway.** The supervisor would call `markupLanguageUtils`, `HtmlToMd` and `urlProtocol`, as the oracle does, and refuse exactly the URLs upstream would copy. This is the most literal reuse, and it is kept as the **test oracle**. It is rejected as the guard:
+  - It consumes `@joplin/lib` internals, not a published interface.
+  - The dispatch between the calls (`convert_to`, `markup_language`, `base_url`) would be our restatement, and every mistake in it under-refuses.
+  - Exactness fails open on any drift.
+  - It would run turndown and markdown-it on 10 MiB in the supervisor.
+
+  A superset rule fails closed instead.
+- **QA's four steps as written.** Rejected, because class C passes them. Their content is kept: steps 1 and 2 of each round are QA's decoding and removal, and the loop adds what was missing.
+- **A fixed number of decodings (for example, `decodeHTML` twice).** Rejected. It counts how often upstream decodes, which is emulation, and a third decoding stage would reopen the gap. The loop with a bound doesn't count.
+- **Delete only what each stage deletes** (whitespace runs of two or more, tab, LF and CR). Rejected. This is emulation of html-minifier's and WHATWG's exact sets, and it is what let class B through.
+- **Unicode compatibility folding (NFKC) or confusable mapping.** Not added. WHATWG schemes are ASCII-only and no stage folds the scheme at the pin. A stage that started folding would be a §1 principle case.
+- **Check the concatenation of `base_url` with the HTML as well.** Not added. No scheme is formed across fields (upstream facts). If a stage started forming one, it would be a §3 principle case at the bump.
+
+**Consequences.**
+- The SE changes the guard's normalisation function only.
+- No new dependency is needed: `entities` is already pinned, and percent-decoding uses Node's `Buffer`.
+- QA adds the class C rows and the guard-only rows (Verification).
+- L31 is reworded. ADR-0008's guard bullet points to A16. The M3-AC12 notes in `docs/backlog/M3.md` are updated.
+- A rare clean note is now refused where it wasn't before (§6).
+
+**Upgrade impact.** §5 is the procedure. U5 (no `file:` downloads for API callers) still removes the guard when it lands, and §5 step 4 says how that is ruled.
+
+**Verification** (the IDs are QA's to choose):
+- **Class C rows** in `fileGuardBypasses.ts`, with twins. Through `fg08`, `fg09`, `fg10` and `ac12-b1`, each must give A14 §7's 400, and its twin must be forwarded. The `fg10` oracle must show upstream copying the note and nothing for the twin.
+  - `body_html` `<img src="file&amp;colon;…">`, `&amp;#58;` and `&amp;#x3a;`;
+  - `<embed src="file&amp;colon;….pdf">`.
+- **Guard-only unit rows** (upstream copies nothing at the pin, so `fg10` doesn't assert them). Each gives the `file:` 400:
+  - `file%3A///` and `fil%65:` in `body`;
+  - a soft hyphen (U+00AD) and a zero-width space inside `file` in `body`;
+  - `<embed src="file&co  lon;…">` with `convert_to: "html"`;
+  - a `body_html` array whose `String()` text has a tab inside `file` while its JSON text does not form `file:`.
+- **Bound rows.** A `body` of 14 levels of `&amp;` over `&lt;` is forwarded. 15 levels gets A15 §5's 400, with the stub seeing nothing.
+- **Negative controls, forwarded:** "mobile: 0612", `C:\Users\me\notes.txt`, `&amp;amp;amp; ok`, a 32-hex `:/` resource link, and an `https:` image.
+- **Existing rows.** `fg01`–`fg07`, `ac12-guard` and the 25 class A and class B rows keep their assertions.

@@ -6,6 +6,7 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "dependencies": {
+    "entities": "4.5.0",
     "joplin": "3.7.1"
   }
 }

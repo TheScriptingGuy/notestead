@@ -44,6 +44,10 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `CYCLE_QUEUE_TIMEOUT` | Seconds a Data API call may wait for a cycle (default 60; 1 to 90) before it is refused with a 503 and `Retry-After`. The same bound limits how long a cycle waits for calls already running. |
 | `HEALTH_STALL_AFTER` | Seconds an outage may last before `/healthz` reads `stalled` (default 900; 300 to 3600). |
 
+| `DATA_API_GATEWAY` | `true` turns on the Data API gateway (below). Unset, empty or `false`: off. Any other value is refused (exit 64), also by `web`'s entrypoint. |
+| `GATEWAY_ALLOW_FILE_URLS` | Same values, validated even while the gateway is off. `true` turns off the `file:` guard of `POST /notes` (below). |
+| `/run/secrets/gateway_token` | Required with `DATA_API_GATEWAY=true`: 32 to 512 characters of `A-Z a-z 0-9 . _ ~ -` after one trailing newline is removed, for example `openssl rand -hex 32`. Anything else exits 64 naming `gateway_token`. |
+
 A value outside its range, or not a whole number, makes the supervisor exit 64 and name the setting before any CLI command runs.
 
 Secret files: exactly one trailing `\n` (or `\r\n`) is removed; every other byte is the secret. Secrets reach the CLI
@@ -85,6 +89,34 @@ the volume on an encrypted disk.
   In-process callers reach it through `strategy.withApi(fn, { write? })`, which hands `fn` the base URL and the current token. `{ search: true }` holds the call until `searchReady`
   and `{ resource: id }` holds it while that attachment's blob is still being downloaded and decrypted (polled every 1 s);
   both inside the one `CYCLE_QUEUE_TIMEOUT` from the call's arrival, then a 503 with `Retry-After`.
+
+## Data API gateway (opt-in, ADR-0003 A14)
+With `DATA_API_GATEWAY=true` the same endpoint serves `/api` and `/api/*`, and `web` publishes them on its own origin (`:8080`).
+- **Authentication:** `Authorization: Bearer <gateway token>` or `?token=<gateway token>`. Every credential presented must match; otherwise
+  `403 {"error":"Invalid or missing gateway token"}` with `Connection: close`, before the body is read and before the route is looked at.
+  `OPTIONS` and `/api/ping` need the token too. `Basic` is not a credential. The Bearer header is the form to use through any front
+  (ADR-0008); `web` strips Cookie and `Cf-Access-*` and passes Authorization. The internal Data API token never leaves the container.
+- **Routes:** `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events`, `revisions`; anything else is `404 {"error":"Not Found"}`.
+- **Cycles:** requests wait for a cycle like any Data API call (`CYCLE_QUEUE_TIMEOUT`, then `503` with `Retry-After`), searches wait for
+  the index and attachment reads for the decrypted blob. A forwarded request that is not GET, HEAD or OPTIONS arms the write debounce.
+- **Headers:** the CLI receives only Content-Type and Content-Length; the client receives only Content-Type, Content-Disposition,
+  Content-Length (and `Retry-After`). There are no CORS headers (L31): browsers on other origins can't call it.
+- **Body size:** the gateway reads the whole body before it queues the request. At most 10 MiB (10 485 760 bytes) for the `notes` route and for
+  any body that is not `multipart/form-data`; at most 100 MiB for a multipart upload to the other routes (for example `POST /resources`).
+  The cap counts the client's bytes before escaping. A larger body gets `413 {"error":"Request body too large: ..."}` with `Connection: close`.
+- **Non-ASCII JSON:** a non-multipart `POST` or `PUT` body is forwarded with every non-ASCII character written as `\uXXXX` (ADR-0013, L27: the
+  CLI's parser mangles raw UTF-8). The value is the same; multipart bodies are forwarded byte for byte.
+- **`file:` guard:** `POST /notes` with `GATEWAY_ALLOW_FILE_URLS` off (the default) is refused with a `400` naming the field when `body`,
+  `body_html`, `image_data_url` or `base_url` can form `file:` (any case) by what upstream's parsers may delete or decode (ADR-0003 A16):
+  backslashes, whitespace, control and format characters, HTML character references and percent-encodings, repeated until the text stops
+  changing. A non-string value is checked as its JSON text and its `String()` text. A multipart `POST /notes` is refused (400) too, and a
+  value that is still changing after 15 rounds (for example 15 levels of `&amp;`) or can't be turned into text is refused as unreadable.
+  Way out: create the note without that field (for `body`, without `body`), then set it with `PUT /notes/:id`, which never downloads files.
+  The check is deliberately wider than upstream's, so some harmless text is refused too (a known false positive, A14 §7, A16 §6):
+  `Profile: x`, `file :`, `fi le:`, `file\:`, `file&amp;colon;`, `file%3A`. `http(s):` image URLs are accepted (L32, ADR-0003 A15): confine
+  the container's egress if that matters. The gateway is for the LAN only (O19 = B); S6c enforces it, so until then don't publish `/api`
+  through a tunnel or a public front.
+- **Log:** one line per request, `gateway <METHOD> <path> <status> <ms> ms`, no query.
 
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses

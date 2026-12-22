@@ -147,6 +147,8 @@ export interface BootOptions {
 	masterSecret?: string | null;
 	// M3-S4 (M3-AC7): runs before runSupervisor with the profile path (for example to pre-create it with another mode).
 	prepareProfile?: (profileDir: string) => void;
+	// M3-S6: further secret files (name → content) in the secrets directory, for example `gateway_token`.
+	secrets?: Record<string, string>;
 }
 
 export interface Harness {
@@ -154,7 +156,7 @@ export interface Harness {
 	// For afterEach.
 	cleanup: () => Promise<void>;
 	// Boots expecting a refusal (configuration error): returns the exit codes, log and whether a CLI command ran.
-	bootRefused: (env: Record<string, string>, masterSecret?: string | null) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
+	bootRefused: (env: Record<string, string>, masterSecret?: string | null, secrets?: Record<string, string>) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
 }
 
 // The secret files' values (the sync password file ends with one newline, which the supervisor strips).
@@ -165,7 +167,7 @@ export const makeHarness = (prefix: string): Harness => {
 	let dir = '';
 	let sup: ExpectedSupervisor | null = null;
 
-	const prepare = (masterSecret: string | null = defaultMasterSecret): { secretsDir: string; profileDir: string } => {
+	const prepare = (masterSecret: string | null = defaultMasterSecret, secrets: Record<string, string> = {}): { secretsDir: string; profileDir: string } => {
 		jest.useFakeTimers({ now: pinned, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
 		dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
 		const secretsDir = join(dir, 'secrets');
@@ -173,13 +175,14 @@ export const makeHarness = (prefix: string): Harness => {
 		mkdirSync(secretsDir);
 		writeFileSync(join(secretsDir, 'joplin_password'), `${syncPasswordValue}\n`);
 		if (masterSecret !== null) writeFileSync(join(secretsDir, 'e2ee_master_password'), masterSecret);
+		for (const [name, content] of Object.entries(secrets)) writeFileSync(join(secretsDir, name), content);
 		return { secretsDir, profileDir };
 	};
 
 	const baseEnv = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'm3s2@example.com', PATH: process.env.PATH };
 
 	const boot = async (options: BootOptions = {}): Promise<Ctx> => {
-		const { secretsDir, profileDir } = prepare(options.masterSecret);
+		const { secretsDir, profileDir } = prepare(options.masterSecret, options.secrets);
 		options.prepareProfile?.(profileDir);
 		const lines: string[] = [];
 		const exits: { code: number; t: number }[] = [];
@@ -272,8 +275,8 @@ export const makeHarness = (prefix: string): Harness => {
 		return ctx;
 	};
 
-	const bootRefused = async (env: Record<string, string>, masterSecret?: string | null): Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }> => {
-		const { secretsDir, profileDir } = prepare(masterSecret);
+	const bootRefused = async (env: Record<string, string>, masterSecret?: string | null, secrets?: Record<string, string>): Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }> => {
+		const { secretsDir, profileDir } = prepare(masterSecret, secrets);
 		const lines: string[] = [];
 		const exits: number[] = [];
 		const cli = new FakeCli(healthy);

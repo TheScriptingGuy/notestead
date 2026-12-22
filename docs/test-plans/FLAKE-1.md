@@ -852,6 +852,7 @@ Every one was attempt 1 and its retry passed. No run failed `first-visit-claim` 
 | 4 | 48027924330 (push, 2026-12-08) | `ubuntu-26.04-arm` | `first-visit-claim`, 8 ms | STATUS "3" |
 | 5 | 49036979990 (push, 2026-12-12) | `ubuntu-26.04-arm` | `first-visit-claim`, 20 ms | STATUS "4" |
 | 6 | **49145487812** (push, 2026-12-13) | `ubuntu-26.04-arm` | `first-visit-claim`, 15 ms | **new** |
+| 7 | 50810881928 (push, `feat/M3-S6-data-api-gateway` at `aca95e4`, 2026-12-21) | `ubuntu-26.04-arm` | `first-visit-claim`, 28 ms (`/` and `/environment.js` missing); the retry failed on L20 only, so no HARD STOP | added 2026-12-21 (`M3-S6.md` §Results). The e2e runs between 2026-12-16 and this one have not been audited, so the number is provisional |
 
 - **Count: 6.** arm64 5, x64 1.
 - **The review window**, from 47693369621, the first run with the diagnostic:

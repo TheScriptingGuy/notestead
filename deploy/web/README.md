@@ -42,6 +42,7 @@ a 502, and an unreachable server is reported as a 502 within about 10 s (it was 
 | `COEP` | `credentialless` | `Cross-Origin-Embedder-Policy`: `credentialless` or `require-corp`. |
 | `TRUSTED_PROXIES` | none | Space-separated addresses or CIDR ranges allowed to name the client IP: cloudflared's fixed address (`/32`) with the tunnel, or your reverse proxy. |
 | `CLIENT_IP_HEADER` | none | The one header those peers set: `CF-Connecting-IP` with the tunnel. From any other peer the TCP address is used. |
+| `DATA_API_GATEWAY` | `false` | `true` publishes the Data API gateway at `/api` and `/api/*` on `:8080` (see below). Unset, empty or `false`: `/api/*` is a 404. Any other value (compared exactly) stops the container with exit 64. |
 | `PLUGIN_REPACKAGER` | `off` | `on` serves the opt-in plugin repackager at `/tools/plugin-repack/` ([ADR-0011](../../docs/adr/0011-plugins-on-web-compatibility-route.md)). Unset, empty or `off` serves a fixed "turned off" page there. Any other value (compared exactly: `ON` and `on ` too) stops the container with exit 64. |
 
 The server's login limiter keys on the `X-Real-IP` this proxy always overwrites with that client IP. Access logs go to
@@ -62,6 +63,19 @@ The residual: an original and another version of the same size installed over ea
 ([L2](../../docs/architecture/ARCHITECTURE.md), an upstream behaviour).
 
 For a healthcheck (compose), `wget -q -O /dev/null http://127.0.0.1:8080/` works inside the image.
+
+## Data API gateway (opt-in, `DATA_API_GATEWAY=true`)
+`web` relays `/api` and `/api/*` unchanged to the `headless` container's supervisor (`headless:8090`), which authenticates and forwards the
+request to the CLI's REST Data API ([ADR-0003](../../docs/adr/0003-headless-cli-supervisor-and-sync-strategy.md) A14). Both containers need `DATA_API_GATEWAY=true`;
+`headless` also needs the `gateway_token` secret (`openssl rand -hex 32`; 32 to 512 characters of `A-Z a-z 0-9 . _ ~ -`).
+- **Authentication:** send `Authorization: Bearer <gateway token>` (preferred) or `?token=<gateway token>`. `web` strips Cookie and `Cf-Access-*`
+  and passes Authorization. The CLI's own token never leaves the `headless` container. `web`'s access and error logs drop the whole query of
+  `/api` and `/mcp` requests (in any case or percent-escaped spelling).
+- **Routes:** `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events`, `revisions`. Everything else under `/api` is a 404.
+- **Limitation L31:** the gateway sends no CORS headers, so a browser page on another origin can't call it. Use it from servers, scripts and
+  AI clients.
+- **Not for the tunnel yet (O19 = B):** the gateway is for the LAN only. A later story (M3-S6c) will enforce that; until it lands, don't
+  expose `/api` through a Cloudflare Tunnel or any public front.
 
 ## First login
 The first time the web app runs in a browser, it adds upstream's welcome notebook, **Welcome!**, to your account.
