@@ -3,14 +3,17 @@
 // TRUSTED_PROXIES gets web's gateway-off static 404 (status, Content-Type, body) and never reaches the supervisor.
 // Topology (the M3-S6 harness, tests/contract/m3-s6/support.ts): a throwaway joplin/server at the pin; on `front` fixture clients at
 // fixed addresses, .10 the cloudflared stand-in (in TRUSTED_PROXIES) and .11 a LAN peer (not in it); three web containers of the image
-// under test, all with CLIENT_IP_HEADER=CF-Connecting-IP and TRUSTED_PROXIES=.10/32 unless said otherwise:
+// under test, all with CLIENT_IP_HEADER=CF-Connecting-IP and TRUSTED_PROXIES="<.12>/32 <.10>/32" unless said otherwise (ADR-0003 A17
+// §3: two entries, the stand-in second, so a matcher that reads only the first entry fails; nothing runs at .12):
 //   web       DATA_API_GATEWAY=true (reaches `headless` on `back`)
 //   web-off   the gateway off: the reference answer
 //   web-empty DATA_API_GATEWAY=true, TRUSTED_PROXIES and CLIENT_IP_HEADER unset (reaches `headless` on `back`)
 // and one headless container with the gateway on (a plain account, no cycles).
 //   ac23-trusted  from .10, every gateway-routed request (a valid token as Bearer, as `?token=`, none; OPTIONS preflight; POST; DELETE;
-//                 `/api`, `/api/ping`, `/API/notes`; the forged CF-Connecting-IP / X-Forwarded-For / X-Real-IP of a LAN client) → the same
-//                 status, Content-Type and body as the same request to web-off from .10, which is 404. Data level: the supervisor logs no
+//                 `/api`, `/api/ping`, `/API/notes`; the forged CF-Connecting-IP / X-Forwarded-For / X-Real-IP of a LAN client) → the whole
+//                 response equals the same request's to web-off from .10, which is 404 (ADR-0003 A17 §1): status, every header but
+//                 `Date` (names case-insensitively, values) and the body bytes. Sanity: two identical batches to web-off agree on all of
+//                 that (the evidence A17 §1 asks for before any other header could be excluded). Data level: the supervisor logs no
 //                 `gateway` access line for any of them (barrier: a later LAN request's line is the only new one), and the POST created
 //                 no note.
 //   ac23-lan      control: from .11 with the gateway token → 200, the same JSON as a direct call to the CLI; its access line is logged.
@@ -33,6 +36,8 @@ import type { GatewaySecret } from '../m3-s6/support.ts';
 
 const minute = 60_000;
 const trustedPeer = 10;
+// A second TRUSTED_PROXIES entry, listed first; nothing runs there (A17 §3).
+const unusedProxy = 12;
 const lanPeer = 11;
 const tag = (): string => randomBytes(4).toString('hex');
 
@@ -41,13 +46,19 @@ const accessLines = (h: Headless): string[] => containerLogs(h.name).split('\n')
 
 interface Answer {
 	status: number;
-	contentType: string;
+	// Every header but `Date` (Node gives the names in lower case), A17 §1.
+	headers: Record<string, string | string[] | undefined>;
 	body: string;
 }
 
 type PeerRequest = Omit<ClientRequest, 'url'> & { path: string };
 
-const answerOf = (r: ClientResponse): Answer => ({ status: r.status, contentType: String(r.headers['content-type'] ?? ''), body: r.body });
+const answerOf = (r: ClientResponse): Answer => ({
+	status: r.status,
+	headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v] as const).filter(([k]) => k !== 'date').sort(([a], [b]) => a.localeCompare(b))),
+	body: r.body,
+});
+const contentTypeOf = (r: ClientResponse): string => String(r.headers['content-type'] ?? '');
 
 describe('M3-S6c the Data API gateway is LAN only (M3-AC23)', () => {
 	let stack: Stack | undefined;
@@ -68,7 +79,7 @@ describe('M3-S6c the Data API gateway is LAN only (M3-AC23)', () => {
 		dir = tempDir();
 		gw = makeGatewayToken(dir);
 		const server = await startJoplinServer(stack, { role: 'server', host: hosts.server, testing: true });
-		const trusted = { TRUSTED_PROXIES: `${ipOf(stack, trustedPeer)}/32`, CLIENT_IP_HEADER: 'CF-Connecting-IP' };
+		const trusted = { TRUSTED_PROXIES: `${ipOf(stack, unusedProxy)}/32 ${ipOf(stack, trustedPeer)}/32`, CLIENT_IP_HEADER: 'CF-Connecting-IP' };
 		const web = await startWeb(stack, { role: 'web', host: hosts.web, env: webEnvFor(server.url, { DATA_API_GATEWAY: 'true', ...trusted }) });
 		const webBackIp = connectWebToBack(web, back);
 		hs = { stack, back, server, web, webBackIp };
@@ -111,7 +122,7 @@ describe('M3-S6c the Data API gateway is LAN only (M3-AC23)', () => {
 		return accessLines(hb).slice(before).map(l => (l.includes(path) ? 'barrier' : l.slice(l.indexOf('gateway '))));
 	};
 
-	test('ac23-trusted: from a peer in TRUSTED_PROXIES every gateway-routed request gets web-off\'s 404 byte for byte; the supervisor logs none of them; no note created', async () => {
+	test('ac23-trusted: from a peer in TRUSTED_PROXIES every gateway-routed request gets web-off\'s whole 404 (every header but Date, body bytes); the supervisor logs none of them; no note created', async () => {
 		const hb = live();
 		const t = tag();
 		const lan = ipOf(hs.stack, lanPeer);
@@ -128,11 +139,19 @@ describe('M3-S6c the Data API gateway is LAN only (M3-AC23)', () => {
 			{ id: 'upper-case', path: `/API/notes?fields=id&nst${t}=9`, headers: bearer() },
 			{ id: 'forged-lan-headers', path: `/api/notes?fields=id&nst${t}=10`, headers: { ...bearer(), 'CF-Connecting-IP': lan, 'X-Forwarded-For': lan, 'X-Real-IP': lan } },
 		];
+		// A17 §3: .12 (the first TRUSTED_PROXIES entry) is free on front, so only the second entry can match .10.
+		const onFront = podman(['network', 'inspect', hs.stack.net, '--format', '{{range .Containers}}{{range .Interfaces}}{{range .Subnets}}{{.IPNet}} {{end}}{{end}}{{end}}'], { allowFail: true }).stdout;
+		const addresses = onFront.split(/\s+/).filter(Boolean).map(x => x.split('/')[0]);
+		// Not vacuous: the listing holds web's own address.
+		expect({ webListed: addresses.includes(hs.web.ip), atUnused: addresses.filter(x => x === ipOf(hs.stack, unusedProxy)) }).toEqual({ webListed: true, atUnused: [] });
 		const before = accessLines(hb).length;
 		const got = from(trustedPeer, hs.web, cases).map(answerOf);
 		const reference = from(trustedPeer, webOff, cases).map(answerOf);
+		const referenceAgain = from(trustedPeer, webOff, cases).map(answerOf);
 		const lines = await barrier(hb, before);
 		expect({ reference: reference.map(r => r.status) }).toEqual({ reference: cases.map(() => 404) });
+		// Sanity (A17 §1's evidence rule): web-off answers two identical batches alike, Date aside.
+		expect(referenceAgain).toEqual(reference);
 		expect(cases.map((c, i) => ({ id: c.id, ...got[i] }))).toEqual(cases.map((c, i) => ({ id: c.id, ...reference[i] })));
 		// Data level: nothing reached the supervisor, and the POST did not create a note.
 		expect(lines).toEqual(['barrier']);
@@ -161,7 +180,7 @@ describe('M3-S6c the Data API gateway is LAN only (M3-AC23)', () => {
 			{ path: `/api/notes?fields=id&nst${t}=1`, headers: { ...bearer(), ...forged } },
 			{ path: `/api/notes?fields=id&nst${t}=2`, headers: forged },
 		]);
-		expect({ withToken: withToken.status, withoutToken: answerOf(withoutToken) }).toEqual({
+		expect({ withToken: withToken.status, withoutToken: { status: withoutToken.status, contentType: contentTypeOf(withoutToken), body: withoutToken.body } }).toEqual({
 			withToken: 200,
 			withoutToken: { status: 403, contentType: expect.stringMatching(/^application\/json\b/), body: '{"error":"Invalid or missing gateway token"}' },
 		});
