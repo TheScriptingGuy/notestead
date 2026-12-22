@@ -98,3 +98,57 @@ All rows are in `tests/contract/m3-s6c/lan-only.test.ts`. The AC marks itself *(
 - **What it shows:** no secret or note content, but internal paths and code structure.
 - **Scope:** A14/ADR-0008 hygiene for M3-S6a's relay, not part of M3-AC23.
 - **Not decided here:** whether the gateway should replace the CLI's 5xx bodies with a fixed text. That is for the architect.
+
+## Results (VERIFY M3-S6c, 2026-12-22)
+**Code under test:**
+- the SE's `403d0fc`: `deploy/web/Caddyfile` adds `not remote_ip {$TRUSTED_PROXIES}` as a condition of `@data_api`, exactly A17 §1's construction;
+- `6956c91` (README), `ccca61d` (worklog);
+- on QA's `bfce9a9` and `1964204`.
+
+**Tests untouched:** `git log 1964204..ccca61d -- tests/` is empty: the SE changed no test.
+
+**Run:** on the Pi (arm64), one heavy job at a time (one sequential script), 1 worker. Logs: `test-results/verify/m3-s6c-qa/`.
+
+### Per criterion (arm64)
+| Criterion / part | Tests | Result | Command | Duration | Log |
+|---|---|---|---|---|---|
+| M3-AC23, trusted peer gets the gateway-off answer (the whole response except `Date`, two-entry list), never forwarded, no note | `ac23-trusted` | **PASS** | `corepack yarn test:contract --verbose tests/contract/m3-s6c` (5 of 5) | 305 s | `contract-m3-s6c.log` |
+| M3-AC23, control: a LAN peer reaches the gateway | `ac23-lan` | **PASS** | as above | | as above |
+| M3-AC23, NEG: headers neither mark nor clear | `ac23-forged`, `ac23-trusted` `forged-lan-headers` | **PASS** | as above | | as above |
+| M3-AC23, `TRUSTED_PROXIES` empty: `web` starts, nothing front-proxied | `ac23-empty` | **PASS** | as above | | as above |
+| M3-AC23, `/`, `/mcp`, `/joplin-server/*` unchanged | `ac23-others` | **PASS** | as above | | as above |
+
+### Regressions (the Caddyfile and the gateway)
+| Layer | Result | Command | Duration | Log |
+|---|---|---|---|---|
+| M3-S6 contract (the gateway for LAN clients, A14, A16, `ac13-scan`) | **20 of 20** | `corepack yarn test:contract --verbose tests/contract/m3-s6` | 1086 s | `contract-m3-s6.log` |
+| M1-S4 contract (client IP and `trusted_proxies`, headers, rate limit, proxy, static) | **29 of 29** | `corepack yarn test:contract --verbose tests/contract/m1-s4` | 105 s | `contract-m1-s4.log` |
+| M1-S6 contract (the compose stack, the tunnel and entrypoint checks `ac34`, guards, attachments, PID 1) | **34 of 34** | `corepack yarn test:contract --verbose tests/contract/m1-s6` | 1324 s | `contract-m1-s6.log` |
+| Unit: deploy (Caddyfile static rows), M3-S6/S6b, `sk-01` | **83 of 83** | `corepack yarn jest tests/unit/deploy tests/unit/m3-s6/ tests/unit/m3-s6b/ tests/unit/harness/spawnKill.test.ts --verbose` | 36 s | `unit.log` |
+| Full Jest | first run 1472 of 1473 (`ra05`, below); after the fix **1473 of 1473** | `corepack yarn test` | 181 s; 169 s | `jest-full.log`, `jest-full-2.log` |
+| Lint | **exit 0** (before and after the fix) | `corepack yarn lint` | 157 s | `lint.log`, `lint-2.log` |
+
+### `ra05` (M3-S2) timed out once in the full run: a test budget, fixed test-side
+- **What:** in the first full run, `tests/unit/m3-s2/rate-limited.test.ts` `ra05` hit Jest's default 5 s per-test timeout. It is not related to S6c: the Caddyfile change touches no supervisor code.
+- **Cause:** `ra05` advances the fake clock by about 7.2 million ms over two supervisor boots with `jest.advanceTimersByTimeAsync`, which fires and awaits every timer in that span. Run alone it takes 1057–1063 ms of real time (3 runs). Under the full suite's parallel load on the Pi it went over 5 s. Its real-time budget was Jest's default, not chosen for that work. The S6b oracle row `fg15` added to the full-suite load since the last green full run, which is a plausible contributor.
+- **Fix (QA, `tests/**`):** `ra05` gets an explicit 60 s real-time budget, with a comment. No assertion changed: the fake-time gaps (3600 s cap, 3599 s control) are asserted exactly as before.
+- **After the fix:** the file passes 3 of 3 runs (`rate-limited-*.log`), and full Jest is 1473 of 1473.
+- **Not re-run to green:** it is classified here, with its cause.
+
+### Leak review
+The logs of this run's m3-s6c containers (`web`, `web-off`, `web-empty`, the headless container, server, watcher; `test-results/contract/m3-s6c/m3s6c/`) show no leak:
+- **The token:** no 64-hex value (the run's gateway token is 64 hex characters), and no unredacted `token=` value.
+- **`Authorization`:** every one of the 56 logged values is `"REDACTED"`, and none is anything else.
+- **Queries:** no `/api` URI in any `web` log keeps a query. Neither the per-request `nst<t>=` markers nor `?token=` appears (A14 §9's filter still applies to the requests that are now answered by the static handler).
+- **Control:** the `web` logs hold 70 `/api` access lines.
+- **The feature, from the log:** every request from the trusted peer (`remote_ip` …`.10`) to `/api` or `/API` on `web` is logged with status 404 and size 0 (20 lines, the cases of `ac23-trusted`). The headless container's log holds only the gateway lines of the LAN requests (16).
+
+### Changes to `tests/**` by anyone but QA
+None.
+
+### CI
+To be recorded when the orchestrator relays the runs on the head (`ccca61d` plus this commit).
+
+### QA sign-off (arm64)
+- **M3-S6c: YES on arm64.** M3-AC23 passes every part. The M3-S6, M1-S4 and M1-S6 contract suites, the unit layer, full Jest and lint show no regression.
+- **x64:** pending CI.
