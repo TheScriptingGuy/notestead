@@ -38,6 +38,10 @@ RUN cp yarn.lock /tmp/yarn.lock.committed \
 	&& rm -rf .yarn
 
 FROM ${NODE_IMAGE}
+# zstd for the pre-upgrade profile snapshot and its documented restore (ADR-0005 R-S7 §1): BSD-licensed, run as a separate program.
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends zstd \
+	&& rm -rf /var/lib/apt/lists/*
 COPY --from=install /app /app
 # The pin, for the syncVersion guard (ADR-0003 A13 §1; the supervisor refuses to start, exit 3, when the CLI's value differs).
 COPY upstream/joplin-version.json /app/upstream/joplin-version.json
