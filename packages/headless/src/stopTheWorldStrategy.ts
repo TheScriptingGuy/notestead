@@ -602,6 +602,8 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		const token = this.pendingToken_ ?? '';
 		this.pendingToken_ = null;
 		this.startedServerInAttempt_ = true;
+		// `sync` leaves its lock file in the temp directory: no CLI process runs here, so it is emptied before the server starts too.
+		this.options_.beforeCli?.();
 		const server = this.options_.cli.start(['server', 'start', '--quiet']);
 		this.server_ = server;
 		try {
