@@ -107,13 +107,15 @@ With `DATA_API_GATEWAY=true` the same endpoint serves `/api` and `/api/*`, and `
 - **Non-ASCII JSON:** a non-multipart `POST` or `PUT` body is forwarded with every non-ASCII character written as `\uXXXX` (ADR-0013, L27: the
   CLI's parser mangles raw UTF-8). The value is the same; multipart bodies are forwarded byte for byte.
 - **`file:` guard:** `POST /notes` with `GATEWAY_ALLOW_FILE_URLS` off (the default) is refused with a `400` naming the field when `body`,
-  `body_html`, `image_data_url` or `base_url` contains `file:` (any case, also spelled with JSON escapes, HTML entities, `%20`, `%28`, `%29`,
-  tab, LF or CR inside), because upstream's `POST /notes` copies such files into the note. A multipart `POST /notes` is refused (400) too, and
-  a field that is too deeply nested to check is refused. Way out: create the note without that field, then set it with `PUT /notes/:id`, which
-  never downloads files. The check is textual, so prose that merely contains `file:` (for example `Profile: x`) is refused too (a known false
-  positive, ADR-0003 A14 §7): create the note without `body`, then set `body` with `PUT /notes/:id`. `http(s):` image URLs are accepted (L32,
-  ADR-0003 A15): confine the container's egress if that matters. The gateway is for the LAN only (O19 = B); S6c enforces it, so until then
-  don't publish `/api` through a tunnel or a public front.
+  `body_html`, `image_data_url` or `base_url` can form `file:` (any case) by what upstream's parsers may delete or decode (ADR-0003 A16):
+  backslashes, whitespace, control and format characters, HTML character references and percent-encodings, repeated until the text stops
+  changing. A non-string value is checked as its JSON text and its `String()` text. A multipart `POST /notes` is refused (400) too, and a
+  value that is still changing after 15 rounds (for example 15 levels of `&amp;`) or can't be turned into text is refused as unreadable.
+  Way out: create the note without that field (for `body`, without `body`), then set it with `PUT /notes/:id`, which never downloads files.
+  The check is deliberately wider than upstream's, so some harmless text is refused too (a known false positive, A14 §7, A16 §6):
+  `Profile: x`, `file :`, `fi le:`, `file\:`, `file&amp;colon;`, `file%3A`. `http(s):` image URLs are accepted (L32, ADR-0003 A15): confine
+  the container's egress if that matters. The gateway is for the LAN only (O19 = B); S6c enforces it, so until then don't publish `/api`
+  through a tunnel or a public front.
 - **Log:** one line per request, `gateway <METHOD> <path> <status> <ms> ms`, no query.
 
 ## How a successful sync is recognised
