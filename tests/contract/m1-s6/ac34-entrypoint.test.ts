@@ -92,9 +92,13 @@ describe('M1-AC34 web entrypoint refuses unsafe configuration', () => {
 
 	const refused = async (c: Case): Promise<void> => {
 		const name = runWeb(`bad-${c.id}`, c.env);
+		// Wait for a settled state. podman passes through `stopping` and `stopped` (the process has ended, its exit code is already
+		// recorded, cleanup has not run yet) before `exited`. Reading the state in that window was the arm64 CI flake of run
+		// 51097339486 (`stopped`, exit 64). The assertion below still requires `exited` with 64.
+		const transient = new Set(['created', 'configured', 'initialized', 'running', 'stopping', 'stopped']);
 		const state = await waitFor(`${name} to exit`, async () => {
 			const s = containerState(name);
-			return s.status === 'running' || s.status === 'created' || s.status === 'configured' ? undefined : s;
+			return transient.has(s.status) ? undefined : s;
 		}, { timeoutMs: 60_000, intervalMs: 200 });
 		const log = containerLogs(name);
 		expect({ case: c.id, status: state.status, exitCode: state.exitCode }).toEqual({ case: c.id, status: 'exited', exitCode: 64 });
