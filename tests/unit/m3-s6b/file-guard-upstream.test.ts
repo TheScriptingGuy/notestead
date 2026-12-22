@@ -20,7 +20,8 @@
 //   fg11 (the lead's minor M1) an unexpected throw while the body is read (readBody's listeners), or after it (a synchronous throw from
 //        withApi), is answered 500 `{"error":"Internal error"}` and logged; no unhandled rejection; the gateway serves the next
 //        request. Seams: `IncomingMessage.prototype.on` (every way of reading a request body registers a listener through it, `once`
-//        and async iteration included) throws for the marked request; `strategy.withApi` is replaced as in er01 (read at call time).
+//        and async iteration included) throws once, at the first body listener registered for the marked request; `strategy.withApi`
+//        is replaced as in er01 (read at call time).
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { IncomingMessage } from 'node:http';
 import { bootServing, call, expectGateway, json, makeGatewayHarness, marker } from '../m3-s6/support.ts';
@@ -145,8 +146,14 @@ describe('M3-S6b r1 (docs/reviews/M3-S6b-r1.md): B1 and M1', () => {
 			const b = await bootServing(g);
 			const m = marker('fg11a');
 			const original = IncomingMessage.prototype.on;
+			// Once: the first body listener the gateway registers for the marked request. Node's server registers its own later (to drain
+			// an unread body after the answer); those must work.
+			let thrown = false;
 			jest.spyOn(IncomingMessage.prototype, 'on').mockImplementation(function(this: IncomingMessage, event: string | symbol, listener: (...args: unknown[]) => void) {
-				if (String(this.url ?? '').includes(m) && ['data', 'end', 'readable'].includes(String(event))) throw new TypeError(`${m} body listener failed`);
+				if (!thrown && String(this.url ?? '').includes(m) && ['data', 'end', 'readable'].includes(String(event))) {
+					thrown = true;
+					throw new TypeError(`${m} body listener failed`);
+				}
 				return original.call(this, event, listener);
 			});
 			const r = await call(b.ctx, { method: 'POST', path: `/api/notes?${m}=1`, headers: { ...bearer(b), 'Content-Type': 'application/json' }, body: '{"title":"fg11a"}' });
