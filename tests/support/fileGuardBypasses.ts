@@ -5,7 +5,9 @@
 // (tests/unit/m3-s6b/file-guard-upstream.test.ts) and the contract row, so both check the same list.
 //   A  backslash escapes markdown-it removes (`file\:`), through body, body_html (also as `&#92;`, `&bsol;`, `&#x5c`), base_url and a
 //      non-string body_html;
-//   B  html-minifier's attribute whitespace collapse with convert_to "html" (`<embed src="fi  le:…">`).
+//   B  html-minifier's attribute whitespace collapse with convert_to "html" (`<embed src="fi  le:…">`);
+//   C  (ADR-0003 A16) HTML references decoded twice: HtmlToMd decodes an `<img>`/`<embed>` src once and writes it into the Markdown,
+//      markdown-it decodes the destination again (`file&amp;colon;`, `&amp;#58;`, `&amp;#x3a;`).
 export interface FixtureFiles {
 	// The directory holding both fixtures, without a trailing slash, and their names (the PDF name ends in .pdf: upstream only
 	// extracts PDF links and embeds for such URLs).
@@ -16,7 +18,7 @@ export interface FixtureFiles {
 
 export interface Bypass {
 	id: string;
-	cls: 'A' | 'B';
+	cls: 'A' | 'B' | 'C';
 	field: 'body' | 'body_html' | 'base_url';
 	note: Record<string, unknown>;
 	// The same note with `file` changed to `fiel`, the trick kept: upstream copies nothing.
@@ -61,5 +63,9 @@ export const fileGuardBypasses = (f: FixtureFiles): Bypass[] => {
 		collapse('collapse-bom', '\ufeff\ufeff'),
 		collapse('collapse-ff-vt', '\f\v'),
 		collapse('collapse-before-colon', '  ', 'before-colon'),
+		{ id: 'html-img-double-colon', cls: 'C', field: 'body_html', note: { title: 'fg b1 c colon', body_html: `<img src="file&amp;colon;//${txt}">` }, clean: { title: 'fg b1 c colon', body_html: `<img src="fiel&amp;colon;//${txt}">` }, copies: txt },
+		{ id: 'html-img-double-58', cls: 'C', field: 'body_html', note: { title: 'fg b1 c 58', body_html: `<img src="file&amp;#58;//${txt}">` }, clean: { title: 'fg b1 c 58', body_html: `<img src="fiel&amp;#58;//${txt}">` }, copies: txt },
+		{ id: 'html-img-double-x3a', cls: 'C', field: 'body_html', note: { title: 'fg b1 c x3a', body_html: `<img src="file&amp;#x3a;//${txt}">` }, clean: { title: 'fg b1 c x3a', body_html: `<img src="fiel&amp;#x3a;//${txt}">` }, copies: txt },
+		{ id: 'html-embed-double-colon', cls: 'C', field: 'body_html', note: { title: 'fg b1 c embed', body_html: `<embed src="file&amp;colon;//${pdf}">` }, clean: { title: 'fg b1 c embed', body_html: `<embed src="fiel&amp;colon;//${pdf}">` }, copies: pdf },
 	];
 };

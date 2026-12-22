@@ -29,7 +29,8 @@
 //                     reference → 200 and the note exists. Prose (`Profile: …`) → 400; the way out the 400 names (create without
 //                     `body`, then PUT it) stores the text.
 //      ac12-b1        (the lead's M3-S6b r1 B1) every spelling in tests/support/fileGuardBypasses.ts (backslash escapes markdown-it
-//                     removes, html-minifier's attribute whitespace collapse). NEG at the pin first: sent directly to the CLI, each
+//                     removes, html-minifier's attribute whitespace collapse, ADR-0003 A16's class C: HTML references HtmlToMd and
+//                     markdown-it decode twice). NEG at the pin first: sent directly to the CLI, each
 //                     copies the planted fixture into a new resource with its bytes. Through the gateway → A14's exact 400; data: no
 //                     such note, no new resource; each twin (no file: URL, the trick kept) → 200 and stored, no new resource.
 //      ac17-large     the M2-AC21 1 MiB multi-line non-ASCII body as raw UTF-8 JSON through the gateway, POST /notes and
@@ -456,7 +457,7 @@ describe('M3-S6 the Data API gateway through web', () => {
 			expect(directJson(direct(hb, [{ path: `/notes/${proseId}?fields=id,body` }]).responses[0])).toMatchObject({ body: prose });
 		}, 10 * minute);
 
-		test('ac12-b1: the spellings upstream still copies (backslash escapes, html-minifier whitespace collapse): NEG at the pin, sent directly each copies the fixture; through the gateway → A14\'s 400, no note, no resource; twins → 200', async () => {
+		test('ac12-b1: the spellings upstream still copies (backslash escapes, html-minifier whitespace collapse, double HTML decoding): NEG at the pin, sent directly each copies the fixture; through the gateway → A14\'s 400, no note, no resource; twins → 200', async () => {
 			// The lead's M3-S6b r1 B1 (docs/test-plans/M3-S6.md §M3-S6b r1); the list is tests/support/fileGuardBypasses.ts.
 			const hb = live();
 			const t = tag();
