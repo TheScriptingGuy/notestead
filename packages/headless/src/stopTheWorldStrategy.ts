@@ -59,6 +59,8 @@ export interface StopTheWorldOptions {
 	// A9 §2 and §1: replace the default Data API probes (unit tests).
 	probeSearchIndex?: SearchProbe;
 	probeResource?: ResourceProbe;
+	// Called before a CLI child starts while no server runs: the CLI's temp directory is emptied (A15 §4 (a)).
+	beforeCli?: () => void;
 }
 
 // A9 §2: upstream's index timer is 10 s from the CLI's start; the probe is looked at from 11 s, every 500 ms, and the flag
@@ -703,6 +705,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 
 	private async runCli(command: string[], input?: string): Promise<CliExit> {
 		if (this.stopping_) throw new Stopped();
+		if (!this.server_) this.options_.beforeCli?.();
 		const child = this.options_.cli.start(command, input);
 		this.current_ = child;
 		if (command[0] === 'sync') this.decryptPending_ = true;
