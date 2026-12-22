@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). On 2026-12-21 it was amended with A14 (M3-S6 rulings: the gateway forwards only the documented Data API routes, authenticates every request before reading its body, drops CORS, caps bodies at 10 MiB and multipart uploads at 100 MiB, rejects every `file:` in the guarded fields after HTML and URL decoding, and logs no query; whether it is reachable through a front proxy is the user's decision O19; M3-S6 is split into S6a, S6b and S6c), and later that day with A15 (the user's O19 = B: the gateway is LAN only, judged by the TCP peer against `TRUSTED_PROXIES`; `http(s):` downloads in `POST /notes` are left to egress confinement, limitation L32; a 160 MiB in-flight body budget and the CLI's `TMPDIR` on the data volume, new story M3-S6d; I-S6-16 confirmed). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). On 2026-12-21 it was amended with A14 (M3-S6 rulings: the gateway forwards only the documented Data API routes, authenticates every request before reading its body, drops CORS, caps bodies at 10 MiB and multipart uploads at 100 MiB, rejects every `file:` in the guarded fields after HTML and URL decoding, and logs no query; whether it is reachable through a front proxy is the user's decision O19; M3-S6 is split into S6a, S6b and S6c), and later that day with A15 (the user's O19 = B: the gateway is LAN only, judged by the TCP peer against `TRUSTED_PROXIES`; `http(s):` downloads in `POST /notes` are left to egress confinement, limitation L32; a 160 MiB in-flight body budget and the CLI's `TMPDIR` on the data volume, new story M3-S6d; I-S6-16 confirmed). On 2026-12-22 it was amended with A16 (the M3-S6b r1 B1 ruling: the `file:` guard's normalisation becomes a superset rule, stated as a principle, implemented as a repeated round of removal, HTML decoding and percent-decoding with a 16-round bound; a non-string value is checked as its JSON and its `String()` text; the pin-bump review procedure when the `fg10` oracle fails). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -983,6 +983,7 @@ These answer Q-S6-1 … Q-S6-13 of `docs/test-plans/M3-S6.md` (branch `feat/M3-S
 - **Timeouts on `:8090`.** `headersTimeout` stays at 10 s. With the gateway on, `requestTimeout` (receiving the whole request) rises to 300 s, so a 100 MiB upload over a slow link isn't cut. No timeout of ours applies to the answer beyond `CYCLE_QUEUE_TIMEOUT` (the hold) and A7 §2 (the drain). The existing 10 s value would cut legitimate uploads, so the SE changes it. QA adds a unit row: a body that is still arriving after 11 s completes.
 
 **7. Q-S6-10: the `file:` guard rejects every `file:` in the four fields, after the decodings upstream's URL handling can apply.**
+> *Revised 2026-12-22 by A16.* The three normalisation steps below are **superseded** by A16 §1 (the principle) and §2 (a repeated round of removing backslashes, whitespace, controls and format characters, decoding HTML references, and percent-decoding), with A16 §3 for which texts are checked. They are kept here as the record of the M3-S6b build. Everything else in §7 stands.
 - **Scope.** Every `POST` whose route (§4) is `notes`, whatever its id, link, query or `Content-Type`.
 - **What is checked.**
   - The body is decoded once as UTF-8 and parsed with `JSON.parse`. This is the same text and the same parser upstream uses, so duplicate keys resolve alike, and the `file:` spelling is checked as `file:`.
@@ -1187,3 +1188,147 @@ This records the user's decision **O19 = B** (2026-12-21) and rules on the SE's 
 - §3: the M3-AC10 gateway bullet (contract, M3-S9).
 - §4: M3-AC24 (unit `bud*`): two concurrent 100 MiB multipart uploads, where the second gets 503 before any of its body is read, and after the first has finished the same upload passes; four concurrent 10 MiB JSON `PUT`s pass and a fifth gets 503; a `GET` passes with the budget full; every refusal path releases (a refused, a 413 and an abandoned request leave the budget at 0). M3-AC25 (integration): after a `POST /resources` multipart upload, the upload file is in `/data/cli-tmp` and not in `/tmp` (**NEG**, upstream's leak made visible), and after the next cycle `/data/cli-tmp` is empty while the resource still reads back with equal bytes.
 - §5: `fg07` as committed.
+
+## Amendment (2026-12-22, M3-S6b r1 B1 ruling)
+This rules on blocker B1 of `docs/reviews/M3-S6b-r1.md` and on QA's recommendation in `docs/test-plans/M3-S6.md` § "M3-S6b r1". It **replaces the normalisation steps of A14 §7** ("Each value is normalised in this order before the check"). The rest of §7 stands: the scope, the four fields, the check "`file:` anywhere, case-insensitively", the 400 and its text, the multipart rule and the non-JSON exception. A15 §5 stands too. This is an architect ruling. It changes no default and no CLAUDE.md rule. The only client-visible change is more false positives, which belong to the class A14 §7 already accepted (§6 below; L31 is reworded to name them).
+
+### A16. The `file:` guard is a superset rule: remove what upstream may remove, decode what upstream may decode, until nothing changes
+
+**Upstream facts** (the pinned `@joplin/lib` 3.7.1, run through QA's oracle `tests/harness/tools/upstream-file-oracle.ts`; line numbers from the reference clone at v3.7.21, whose route is the same):
+- **The path to a copy.** Between the request and `fsDriver().copy`, a URL passes up to four parsers:
+  1. `requestNoteToNote` takes `body`, or turns `body_html` into Markdown with `HtmlToMd` (a turndown fork, with `base_url`), or, with `convert_to: "html"`, minifies it with html-minifier (`customAttrCollapse: /.*/`) and applies `htmlUtils.prependBaseUrl` (`upstream:packages/lib/services/rest/routes/notes.ts:115-150`);
+  2. `markupLanguageUtils.extractImageUrls`/`extractPdfUrls` (`notes.ts:415-416`), which is markdown-it with `validateLinks` for Markdown (`upstream:packages/lib/markdownUtils.ts:82-84`) and an HTML parser for HTML;
+  3. `markdownUtils.unescapeLinkUrl` and WHATWG `URL` through `urlUtils.urlProtocol` (`notes.ts:262-265`);
+  4. `fileUriToPath`, which needs a literal `file://` (`notes.ts:278-279`).
+- **Class A (QA): backslash escapes.** markdown-it removes a CommonMark backslash escape before ASCII punctuation, so `file\:` reads `file:`. It is reached through `body`, through `body_html` (where `HtmlToMd` keeps the backslash, which can also be written `&#92;`, `&bsol;` or `&#x5c`), and through `base_url`.
+- **Class B (QA): whitespace collapse.** With `convert_to: "html"`, html-minifier deletes whitespace runs (JS `\s`, so NBSP, U+2028, the BOM and the rest) in attributes that are not URL-typed, `<embed src>` among them. So `fi  le:` becomes `file:`.
+- **Class C (new, 2026-12-22): HTML references decoded twice.** `HtmlToMd` decodes the `src` attribute once and writes the result into the Markdown unescaped. markdown-it then decodes the character references in the link destination a second time. So `<img src="file&amp;colon;///etc/hostname">` is copied, and so are `&amp;#58;`, `&amp;#x3a;` and `<embed src="file&amp;colon;///….pdf">`. QA's recommended steps decode once, so all four pass them (evidence below). This is the case that decides the ruling: a fixed list of steps, written from the classes found so far, was again one step short.
+- **What upstream never does at the pin.** It never percent-decodes the scheme (WHATWG doesn't, and `unescapeLinkUrl` decodes only `%20`, `%28` and `%29`). It never folds Unicode in the scheme (WHATWG schemes are ASCII). And it never joins a scheme across fields: `base_url` is joined only to a relative `src`, which has no scheme of its own, so the scheme of a joined URL lies wholly in `base_url`.
+
+**1. The principle (normative).**
+- **The rule.** The guard refuses a guarded value if `file:` can be formed from it by transformations that some upstream stage between the request and `downloadMediaFile` may apply: deleting characters, and decoding an encoding.
+- **Superset, not emulation.** The guard's normalisation must be a superset of upstream's. A character that any stage may delete is deleted everywhere, not only in the positions where that stage would delete it. An encoding that any stage may decode is decoded as often as it keeps changing the text, not only as often as upstream would decode it. The guard never tries to reproduce where, in which order or how often upstream applies a transformation.
+- **The cost.** Over-refusal is the accepted cost. The 400 names `PUT /notes/:id` as the way out, so a false positive costs one more call.
+- **The step list (§2) implements the principle at this pin.** When a later pin adds a transformation, the principle already covers it. The bump review (§5) then brings the step list up to date. A change that is neither a deletion nor a decoding (for example, Unicode compatibility folding of the scheme) is not covered. It goes to the architect, who widens the principle.
+
+**2. The normalisation (replaces A14 §7's three steps).** Each text of a guarded field (§3) goes through rounds. One round is:
+1. **Remove** every backslash (U+005C) and every character that matches `/[\s\p{Cc}\p{Cf}]/u`.
+   - This covers JS whitespace (NBSP, U+3000, U+2028/2029 and the BOM included), C0 and C1 controls (NUL, tab, LF and CR included) and format characters (soft hyphen, zero-width characters).
+   - It supersedes A14's tab/LF/CR rule.
+2. **Decode HTML character references** with `entities`' `decodeHTML`, as now: HTML5 rules, numeric references with or without `;`, and named references.
+3. **Percent-decode.** Replace every run of `%XX` triplets (hex digits of either case) by its bytes decoded as UTF-8, where an invalid sequence becomes U+FFFD. This never throws. It supersedes the `%20`/`%28`/`%29` replacement (§4).
+4. **Remove** again, as in step 1.
+
+**Repeat the round until it leaves the text unchanged.**
+- The value is refused with A14 §7's 400 as soon as the text after a round contains `file:`, ASCII case-insensitively.
+  - Every step only deletes or decodes, so a `file:` that has formed never disappears again. Checking after each round therefore gives the same answer as checking once at the end.
+- **The bound.** If the text still changes in the 16th round, the value is refused as one that can't be shown clean. This is A15 §5's 400: never forwarded, never echoed and never logged.
+  - Every round that changes the text makes it shorter, so the loop always ends. The bound only caps the work.
+  - Sixteen rounds allow 15 changing rounds, for example 14 levels of `&amp;` over `&lt;`. That is far more than real double-escaped HTML needs.
+- **Why remove before and after decoding.** Upstream applies deletions and decodings in both orders. html-minifier deletes whitespace before an HTML parser decodes, and markdown-it decodes before WHATWG deletes tab and LF. Removal before decoding turns `&#5  8;` into `&#58;`. Removal after decoding catches a decoded backslash or space. Repeating the round covers longer chains.
+
+**3. The texts checked, and the same rule for every field.**
+- **One function for all four fields.** `body`, `body_html`, `image_data_url` and `base_url` all use the same normalisation. There is no per-field variant.
+  - At the pin, `image_data_url` reaches only `attachImageFromDataUrl`, which decodes data URLs alone, so the rule over-refuses there.
+  - A per-field variant would be exactly the emulation that §1 rejects, and the extra refusals cost nothing that matters.
+- **A string value** is checked as itself.
+- **A non-string value** is checked as both `JSON.stringify(value)` and `String(value)`, and it is refused if either text is.
+  - Upstream interpolates a non-string `body_html` into a template string, so `String` is the text upstream's parsers see.
+  - JSON text writes a tab as `\t`, which step 1 turns into the letter `t`, and that would hide a gap that upstream's text contains.
+  - At the pin this is not a live bypass (the probe below shows upstream copies nothing for a tab inside an array's `<img src>`), but §1 requires checking upstream's text.
+  - A throw from either conversion is A15 §5's 400.
+- **Fields are checked one at a time.** As the upstream facts above show, no scheme is formed across fields at the pin. A stage that did join fields that way would be a principle case for the bump review (§5).
+
+**4. Full percent-decoding is added, for margin.**
+- At the pin, QA is right that it buys nothing: no stage decodes the scheme.
+- It is added anyway, for three reasons:
+  - **It is cheap to over-refuse.** The extra false positives (`file%3A`, `fi%20le:`) are rare in note text, and each costs one `PUT`.
+  - **The oracle can't see what nobody probed.** `fg10` checks the listed spellings only. An upstream change that adds `decodeURI` to `unescapeLinkUrl` or to the extractors, which is a plausible tidy-up, would open every percent spelling at once, and no row would fail.
+  - **It costs no complexity.** It replaces a three-entry table with one regular expression.
+- It never throws, so it adds no new A15 §5 refusals of its own.
+
+**5. Pin bumps: what the oracle tells the bump review, and what the review must do.**
+- **When `fg10` fails.** `fg10` runs upstream's own functions at the installed lib. It fails when:
+  - the lib version differs from `upstream/joplin-version.json`, which happens at every bump by design, so every bump is forced through this review;
+  - a listed spelling stops copying;
+  - a twin or a control starts copying;
+  - the plain `file://` stops copying.
+- **What the review must do.** When `fg10` fails, the bump PR does not merge until QA (who owns the oracle and the rows) has completed these steps and attached the evidence to the bump review:
+  1. **Re-run the whole probe grid at the new pin,** not only the listed rows. That is QA's grid (`test-results/b1-red-qa/probe/`'s cases) plus this amendment's class C cases, run through the oracle. Every case that upstream copies must be refused by the guard as built.
+  2. **Diff the stages on the path** between the old pin and the new one. These are `routes/notes.ts`, `HtmlToMd.ts` and the turndown fork's version, `markdownUtils.ts` and the markdown-it version, `htmlUtils.ts`, `markupLanguageUtils.ts`, `urlUtils.ts`, `@joplin/utils/url`, and the html-minifier version and options. Each new or changed deletion or decoding is checked against §2's step list.
+  3. **A copy that the guard passes blocks the bump.** Name the stage and the transformation responsible.
+     - If it is a deletion or a decoding, the principle already covers it and the step list was incomplete. The architect amends §2, QA adds the row to `fileGuardBypasses.ts` with its twin, and the SE implements the change.
+     - If it is another kind of transformation, the architect rules and widens §1.
+     - The rule is never relaxed to make a row pass.
+  4. **A listed spelling that stopped copying** keeps its `fg08` row, because the guard still refuses it, which is harmless. Its `fg10` expectation changes to "copies nothing since <version>", and the commit cites the upstream diff that closed it. If upstream stops copying `file:` for API callers altogether (U5), retiring the guard is a separate ruling, not a test edit.
+  5. **A twin or control that starts copying** is handled as in step 3.
+  6. **Only after steps 1–5** does the bump PR update `fg10`'s version expectation.
+- **The same list at the real CLI.** `ac12-b1`'s NEG part checks the same list against the real CLI in the headless image, so a difference between the oracle's restated dispatch and the real route also shows at the bump.
+
+**6. False positives: accepted, not a user decision.**
+- **The new ones are:**
+  - `file :`, `fi le:`, and any whitespace, control or format character inside the letters or before the colon;
+  - words joined across a space or a line break (`Wi-Fi le:`);
+  - `file\:` in code;
+  - `file&amp;colon;` and `file%3A`;
+  - values that still change after 15 rounds, such as 15 or more levels of `&amp;` (refused as unreadable).
+- **Why this is not the user's decision.**
+  - These are the same class as "Profile: x", which A14 §7 accepted and L31 already tells users about.
+  - They touch only the opt-in, LAN-only gateway (A15 §1), whose clients are scripts.
+  - The 400 names the way out, which is one `PUT`.
+  - Neither MCP nor the web app is affected, because neither sends a body to `POST /notes` (ADR-0008).
+- **L31 is reworded** to name the new spellings. The error text is unchanged, byte for byte, so `fg*` and `ac12-guard` keep their assertions.
+
+**7. Cost.** These are synchronous passes in the supervisor, measured on the Pi with one 10 MiB field (`/tmp/claude-1000/s/111110026632/scratchpad/a16/perf.mjs`; scratch, not kept):
+- prose with accents: 0.85 s;
+- HTML: 0.54 s;
+- an adversarial 10 MiB of 15-level `&amp;` nesting: 2.1 s.
+
+The 10 MiB cap and A15 §4's budget bound the total, and the gateway is authenticated and LAN only. This is accepted without a performance row. If the SE sees `/healthz` probes time out in contract runs, they report it in the worklog and the architect rules on it.
+
+**Evidence** (arm64, 2026-12-22):
+- **Class C on the oracle.** A scratch probe ran the pinned lib from the main checkout's `packages/headless/node_modules`, along the same calls as QA's oracle (`/tmp/claude-1000/s/111110026632/scratchpad/a16/probe.cjs`). Upstream copies:
+  - `<img src="file&amp;colon;///etc/hostname">`, `<img src="file&amp;#58;///etc/hostname">` and `<img src="file&amp;#x3a;///etc/hostname">`: `["/etc/hostname"]` each;
+  - `<embed src="file&amp;colon;///tmp/x.pdf">`: `["/tmp/x.pdf"]`.
+
+  QA's four steps pass all four. §2 refuses all four. Upstream copies nothing for `file&amp;amp;colon;` (three levels), `&amp;colon;` in a Markdown `body` or `base_url`, `file%3A`, or the minified `<embed src="file&co  lon;…">`. §2 refuses those too, as over-refusals.
+- **QA's rows.** §2, with §3's texts, refuses all 25 rows of `tests/support/fileGuardBypasses.ts` and forwards all 25 twins (0 mismatches).
+- **Clean controls.** §2 forwards "mobile: 0612", `C:\Users\me\notes.txt`, `&amp;amp;amp; ok`, `http://example.com/a.png` and `![](:/<32 hex>)`.
+- **Bound.** 14 levels of `&amp;` over `&lt;` (15 changing rounds) is forwarded. 15 levels (16 changing rounds) hits the bound.
+
+**Alternatives considered.**
+- **Reuse upstream as-is: no guard, or `GATEWAY_ALLOW_FILE_URLS=true` by default.** Rejected. This is CLAUDE.md's `database.sqlite` exfiltration.
+- **Reuse upstream's own extraction in the gateway.** The supervisor would call `markupLanguageUtils`, `HtmlToMd` and `urlProtocol`, as the oracle does, and refuse exactly the URLs upstream would copy. This is the most literal reuse, and it is kept as the **test oracle**. It is rejected as the guard:
+  - It consumes `@joplin/lib` internals, not a published interface.
+  - The dispatch between the calls (`convert_to`, `markup_language`, `base_url`) would be our restatement, and every mistake in it under-refuses.
+  - Exactness fails open on any drift.
+  - It would run turndown and markdown-it on 10 MiB in the supervisor.
+
+  A superset rule fails closed instead.
+- **QA's four steps as written.** Rejected, because class C passes them. Their content is kept: steps 1 and 2 of each round are QA's decoding and removal, and the loop adds what was missing.
+- **A fixed number of decodings (for example, `decodeHTML` twice).** Rejected. It counts how often upstream decodes, which is emulation, and a third decoding stage would reopen the gap. The loop with a bound doesn't count.
+- **Delete only what each stage deletes** (whitespace runs of two or more, tab, LF and CR). Rejected. This is emulation of html-minifier's and WHATWG's exact sets, and it is what let class B through.
+- **Unicode compatibility folding (NFKC) or confusable mapping.** Not added. WHATWG schemes are ASCII-only and no stage folds the scheme at the pin. A stage that started folding would be a §1 principle case.
+- **Check the concatenation of `base_url` with the HTML as well.** Not added. No scheme is formed across fields (upstream facts). If a stage started forming one, it would be a §3 principle case at the bump.
+
+**Consequences.**
+- The SE changes the guard's normalisation function only.
+- No new dependency is needed: `entities` is already pinned, and percent-decoding uses Node's `Buffer`.
+- QA adds the class C rows and the guard-only rows (Verification).
+- L31 is reworded. ADR-0008's guard bullet points to A16. The M3-AC12 notes in `docs/backlog/M3.md` are updated.
+- A rare clean note is now refused where it wasn't before (§6).
+
+**Upgrade impact.** §5 is the procedure. U5 (no `file:` downloads for API callers) still removes the guard when it lands, and §5 step 4 says how that is ruled.
+
+**Verification** (the IDs are QA's to choose):
+- **Class C rows** in `fileGuardBypasses.ts`, with twins. Through `fg08`, `fg09`, `fg10` and `ac12-b1`, each must give A14 §7's 400, and its twin must be forwarded. The `fg10` oracle must show upstream copying the note and nothing for the twin.
+  - `body_html` `<img src="file&amp;colon;…">`, `&amp;#58;` and `&amp;#x3a;`;
+  - `<embed src="file&amp;colon;….pdf">`.
+- **Guard-only unit rows** (upstream copies nothing at the pin, so `fg10` doesn't assert them). Each gives the `file:` 400:
+  - `file%3A///` and `fil%65:` in `body`;
+  - a soft hyphen (U+00AD) and a zero-width space inside `file` in `body`;
+  - `<embed src="file&co  lon;…">` with `convert_to: "html"`;
+  - a `body_html` array whose `String()` text has a tab inside `file` while its JSON text does not form `file:`.
+- **Bound rows.** A `body` of 14 levels of `&amp;` over `&lt;` is forwarded. 15 levels gets A15 §5's 400, with the stub seeing nothing.
+- **Negative controls, forwarded:** "mobile: 0612", `C:\Users\me\notes.txt`, `&amp;amp;amp; ok`, a 32-hex `:/` resource link, and an `https:` image.
+- **Existing rows.** `fg01`–`fg07`, `ac12-guard` and the 25 class A and class B rows keep their assertions.

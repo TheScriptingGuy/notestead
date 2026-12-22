@@ -1,7 +1,7 @@
 # ADR-0008: Security model: secrets, Data API token, file:// download guard, MCP exposure
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace), and on 2026-12-21 by ADR-0003 A14 (the gateway's routes, authentication, CORS, `file:` guard, caps and logs; O19 open), and the same day by ADR-0003 A15 (O19 = B: the gateway is LAN only; `http(s):` downloads left to egress confinement; upload memory bounds). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day for the Cloudflare Tunnel front, and on 2026-12-16 and 2026-12-19 for the headless session probe and `log-clipper.txt` (see Amendments), and on 2026-12-19 by ADR-0003 A12 (Data API port 8091; no security change: still 127.0.0.1 only, in its own namespace), and on 2026-12-21 by ADR-0003 A14 (the gateway's routes, authentication, CORS, `file:` guard, caps and logs; O19 open), and the same day by ADR-0003 A15 (O19 = B: the gateway is LAN only; `http(s):` downloads left to egress confinement; upload memory bounds), and on 2026-12-22 by ADR-0003 A16 (the `file:` guard becomes a superset rule after the M3-S6b r1 bypasses). Proposed in Phase A (2026-10-03).
 
 ## Context
 Four facts from upstream drive this ADR (verified at `cli-v3.7.1` unless noted):
@@ -146,7 +146,7 @@ The gateway's security rules, made exact. ADR-0003 A14 has the details and the u
   - One 403 body for every failure, answered before the body is read.
 - **No CORS.** `Access-Control-*` answer headers are dropped. Only `Content-Type`, `Content-Disposition` and `Content-Length` are relayed. Only `Content-Type` and `Content-Length` are forwarded: never `Authorization`, `Cookie`, `Origin` or `Cf-*`.
 - **The `file:` guard is fail-safe.**
-  - It refuses any `file:` (case-insensitive) in `body`, `body_html`, `image_data_url` or `base_url` of a `POST` to the notes route, after HTML character references (named ones included), `%20`/`%28`/`%29` and ASCII tab/LF/CR are decoded or removed as upstream's URL handling does.
+  - It refuses any `file:` (case-insensitive) in `body`, `body_html`, `image_data_url` or `base_url` of a `POST` to the notes route. *(Revised 2026-12-22, ADR-0003 A16.)* Before the check, it removes every character and decodes every encoding that some upstream stage on the way to the download may remove or decode: backslashes, whitespace, control and format characters, HTML character references and percent-encoding. It repeats this until nothing changes, so it is a superset of upstream's parsing, never an emulation of it.
   - It refuses a multipart `POST /notes`.
   - Its error points to `PUT /notes/:id` as the way out.
 - **Caps.** 10 MiB per body, and 100 MiB for multipart uploads to other routes. Both are counted on the client's bytes and refused before forwarding.
