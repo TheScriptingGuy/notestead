@@ -28,6 +28,10 @@
 //                     body (M3-AC17). A multipart POST /api/notes → A14's 400 (guard on). Control: the same note without the
 //                     reference → 200 and the note exists. Prose (`Profile: …`) → 400; the way out the 400 names (create without
 //                     `body`, then PUT it) stores the text.
+//      ac12-b1        (the lead's M3-S6b r1 B1) every spelling in tests/support/fileGuardBypasses.ts (backslash escapes markdown-it
+//                     removes, html-minifier's attribute whitespace collapse). NEG at the pin first: sent directly to the CLI, each
+//                     copies the planted fixture into a new resource with its bytes. Through the gateway → A14's exact 400; data: no
+//                     such note, no new resource; each twin (no file: URL, the trick kept) → 200 and stored, no new resource.
 //      ac17-large     the M2-AC21 1 MiB multi-line non-ASCII body as raw UTF-8 JSON through the gateway, POST /notes and
 //                     PUT /notes/:id: read back directly with an equal sha256. NEG: the same raw body sent directly to the CLI
 //                     comes back changed (L27; retired with U28's fix at a pin bump, M2-AC40).
@@ -68,6 +72,7 @@ import { containerLogs, createStack, podman, redact, teardownStack, waitFor } fr
 import type { Stack } from '../support/podman.ts';
 import { readApiToken } from '../m3-s4/support.ts';
 import { attachmentBytes, joinDevice } from '../m3-s3/support.ts';
+import { fileGuardBypasses } from '../../support/fileGuardBypasses.ts';
 import {
 	armSlow, bearer, direct, directBody, directJson, makeGatewayToken, plantFixtureFile, proxyEvents, removeDir, startGatewayHeadless,
 	rawViaWeb, startGatewayStack, startSlowProxy, startStatusWatch, startWebOff, statusSamples, stopKeepingLog, stopWatch, tempDir, viaWeb, waitReady,
@@ -450,6 +455,56 @@ describe('M3-S6 the Data API gateway through web', () => {
 			expect(put.status).toBe(200);
 			expect(directJson(direct(hb, [{ path: `/notes/${proseId}?fields=id,body` }]).responses[0])).toMatchObject({ body: prose });
 		}, 10 * minute);
+
+		test('ac12-b1: the spellings upstream still copies (backslash escapes, html-minifier whitespace collapse): NEG at the pin, sent directly each copies the fixture; through the gateway → A14\'s 400, no note, no resource; twins → 200', async () => {
+			// The lead's M3-S6b r1 B1 (docs/test-plans/M3-S6.md §M3-S6b r1); the list is tests/support/fileGuardBypasses.ts.
+			const hb = live();
+			const t = tag();
+			const names = { dir: '/tmp', txtName: `nst-m3s6-b1-${t}.txt`, pdfName: `nst-m3s6-b1-${t}.pdf` };
+			const content = new Map([[`/tmp/${names.txtName}`, randomBytes(24).toString('hex')], [`/tmp/${names.pdfName}`, randomBytes(24).toString('hex')]]);
+			for (const [path, text] of content) plantFixtureFile(hb, path, text);
+			const list = fileGuardBypasses(names).map(v => ({ ...v, note: { ...v.note, title: `${String(v.note.title)} ${t}` }, clean: { ...v.clean, title: `${String(v.clean.title)} twin ${t}` } }));
+			const listResources = { path: '/resources?fields=id&limit=100' };
+			const ids = (a: DirectAnswer): string[] => {
+				const page = directJson(a) as { items: { id: string }[]; has_more: boolean };
+				if (page.has_more) throw new Error('more than 100 resources: the resource diff needs paging');
+				return page.items.map(r => r.id);
+			};
+			const added = (before: string[], after: string[]): string[] => after.filter(id => !before.includes(id));
+			const bytesOf = (rids: string[]): string[] => (rids.length ? direct(hb, rids.map(rid => ({ path: `/resources/${rid}/file` }))).responses.map(f => f.sha256) : []);
+			// NEG control at the pin (upstream behaviour, what the guard has to stop): each note sent straight to the CLI copies the planted
+			// fixture into a new resource with its bytes. Upstream only rewrites URLs found literally in the body, so for a backslash spelling
+			// the resource exists but the note does not point at it: the check is the resource list, not the note body. ASCII-only JSON, as
+			// the gateway sends it (L27).
+			const ascii = (value: unknown): string => JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+			const batch = direct(hb, [listResources, ...list.flatMap(v => [{ method: 'POST', path: '/notes', headers: { 'Content-Type': 'application/json' }, body: ascii({ ...v.note, title: `${String(v.note.title)} direct` }) }, listResources])]).responses;
+			const copied = list.map((v, i) => {
+				const rids = added(ids(batch[2 * i]), ids(batch[2 * i + 2]));
+				return { id: v.id, created: batch[2 * i + 1].status, copies: bytesOf(rids) };
+			});
+			expect(copied).toEqual(list.map(v => ({ id: v.id, created: 200, copies: [sha256(content.get(v.copies) ?? '')] })));
+			// Through the gateway: A14's 400 for each; data level, no note with these titles and no new resource.
+			const guardError = (field: string): unknown => ({ error: `POST /notes: ${field} contains "file:"; the gateway refuses it because POST /notes copies file: URLs into the note. Create the note without ${field}, then set it with PUT /notes/:id, which never downloads files (or set GATEWAY_ALLOW_FILE_URLS=true)` });
+			const before = ids(direct(hb, [listResources]).responses[0]);
+			const refused: { id: string; status: number; body: unknown }[] = [];
+			for (const v of list) {
+				const r = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify(v.note) });
+				expectGateway(r, 'POST /api/notes');
+				refused.push({ id: v.id, status: r.status, body: r.status === 400 ? JSON.parse(r.text) as unknown : r.text.slice(0, 120) });
+			}
+			const exfiltrated = bytesOf(added(before, ids(direct(hb, [listResources]).responses[0])));
+			expect({ refused, exfiltrated }).toEqual({ refused: list.map(v => ({ id: v.id, status: 400, body: guardError(v.field) })), exfiltrated: [] });
+			// NEG control for the gateway rows: each twin (no file: URL, the trick kept) is stored, and copies nothing.
+			const twins: { id: string; status: number }[] = [];
+			for (const v of list) {
+				const r = await viaWeb(hs.web, '/api/notes', { method: 'POST', headers: { ...bearer(gw), 'Content-Type': 'application/json' }, body: JSON.stringify(v.clean) });
+				twins.push({ id: v.id, status: r.status });
+			}
+			expect(twins).toEqual(list.map(v => ({ id: v.id, status: 200 })));
+			const titles = (directJson(direct(hb, [{ path: '/notes?fields=id,title&limit=100&order_by=title' }]).responses[0]).items as { title: string }[]).map(n => n.title).filter(x => x.endsWith(` ${t}`));
+			expect(titles.sort()).toEqual(list.map(v => String(v.clean.title)).sort());
+			expect(added(before, ids(direct(hb, [listResources]).responses[0]))).toEqual([]);
+		}, 15 * minute);
 
 		test('ac17-large: the 1 MiB raw UTF-8 note through the gateway (POST, PUT) is stored exactly; NEG: the same raw body sent directly is changed', async () => {
 			const hb = live();
