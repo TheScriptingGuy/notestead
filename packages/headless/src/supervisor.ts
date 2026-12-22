@@ -8,6 +8,7 @@ import { ConfigError, loadConfig } from './config.ts';
 import type { SupervisorConfig } from './config.ts';
 import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { emptyCliTmpDir, prepareCliTmpDir } from './cliTmp.ts';
+import { prepareSnapshotsDir, snapshotAndRecord, snapshotPaths } from './profileSnapshot.ts';
 import { createGateway } from './gateway.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
@@ -138,6 +139,14 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		options.exit(exitCodes.cantCreate);
 		return null;
 	}
+	// The snapshot directory (ADR-0005 R-S7 §5-§8): 0700, a real directory, `.partial-` leftovers removed.
+	const snapshotsDir = snapshotPaths(profileDir).snapshotsDir;
+	const snapshotsReady = prepareSnapshotsDir(snapshotsDir);
+	if (!snapshotsReady.ok) {
+		log(`cannot create the snapshot directory ${snapshotsDir} (${snapshotsReady.reason})`);
+		options.exit(exitCodes.cantCreate);
+		return null;
+	}
 	// Nothing runs yet: whatever an earlier run left is removed (every cycle does the same before a CLI child starts).
 	const emptyCliTmp = (): void => emptyCliTmpDir(cliTmpDir, log);
 	emptyCliTmp();
@@ -199,6 +208,15 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000, gateway: config.gatewayEnabled ? createGateway({ token: config.gatewayToken, withApi: (fn, o) => strategy.withApi(fn, o), log, allowFileUrls: config.gatewayAllowFileUrls }) : undefined });
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
+
+	// R-S7 §5 steps 5-6: the snapshot (when the CLI's version changed), then the record, before the first CLI child. /healthz reads
+	// `starting` meanwhile. A failure refuses the start (exit 73): the next start is the one-way migration the snapshot guards.
+	const snapshot = await snapshotAndRecord({ profileDir, cliVersion: guard.cliVersion, env: options.env, log });
+	if (!snapshot.ok) {
+		log(snapshot.line);
+		await shutdown(exitCodes.cantCreate);
+		return null;
+	}
 
 	// The timer runs from the first success.
 	const started = strategy.start().then(() => {
