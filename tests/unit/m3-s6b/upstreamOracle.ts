@@ -12,7 +12,7 @@ export interface OracleAnswer {
 
 export const upstreamCopies = (notes: Record<string, unknown>[]): OracleAnswer => {
 	const root = findRepoRoot();
-	const r = spawnSync(process.execPath, [join(root, 'tests', 'harness', 'tools', 'upstream-file-oracle.ts')], { cwd: root, input: JSON.stringify(notes), encoding: 'utf8', timeout: 120_000 });
+	const r = spawnSync(process.execPath, [join(root, 'tests', 'harness', 'tools', 'upstream-file-oracle.ts')], { cwd: root, input: JSON.stringify(notes), encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
 	if (r.status !== 0) throw new Error(`the upstream oracle failed (status ${String(r.status)}, signal ${String(r.signal)}): ${(r.stderr ?? '').slice(0, 2000)}`);
 	return JSON.parse(r.stdout) as OracleAnswer;
 };
