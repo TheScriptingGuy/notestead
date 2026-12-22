@@ -142,3 +142,69 @@ The AC says the supervisor "creates `/data/cli-tmp` with mode `0700`". It does n
 `ac24-08` checks that the reservation of a client that left mid-forward is released. It does not check that the release waits for the forward to end, because the gateway destroys the forward when the client goes (`forward`'s `res` `close` handler) and the gap is not observable without a further seam. QA accepts this; no seam is requested.
 
 **Confirmed (A18 §4).** A reservation is released once the exchange with the client is over *and* the gateway's own handling has settled. A request queued during a cycle whose client leaves keeps its reservation until its queue entry settles. No row; `ac24-08` and `ac24-08b` stand. A18 §5 accepts both seams.
+
+## Results (VERIFY M3-S6d, 2026-12-22, arm64 on the Pi)
+**Head under test:** `db68e8e`. That is the SE's `6d852f9` (budget), `9219502` (CLI `TMPDIR`), `c5b28bc` (README), `5ef9a33` (fix) and `1d73929` (worklog), plus QA's M1-AC34 flake fix `db68e8e`, which only touches `tests/contract/m1-s6`.
+
+All runs were sequential, one heavy job at a time, with logs in `test-results/s6d-verify-qa/` (gitignored); `summary.txt` lists every command, its exit code and its duration.
+
+| AC | Tests | Result | Command | Duration | Log |
+|---|---|---|---|---|---|
+| M3-AC24 | `ac24-01` … `ac24-10`, `ac24-08b` (11) | **PASS**, 3 of 3 repeats | `corepack yarn jest tests/unit/m3-s6d tests/integration/m3-s6d` (×3) | 32 s each | `s6d-rows-{1,2,3}.log` |
+| M3-AC25 (integration) | `ac25-i0` … `ac25-i5` (6) | **PASS**, 3 of 3 repeats | the same | (same run) | the same |
+| M3-AC25 (contract) | `ac25-c1` | **PASS** (the test itself 80 s) | `corepack yarn test:contract tests/contract/m3-s6d` | 415 s | `contract-m3-s6d.log`; container logs in `test-results/contract/m3-s6d/m3s6d/` |
+
+**Regression checks:**
+
+| Layer | Result | Duration | Log |
+|---|---|---|---|
+| Full Jest (`corepack yarn test`) | 174/174 suites, **1490/1490** | 189 s | `full-jest.log` |
+| `corepack yarn lint` | exit 0 | 150 s | `lint.log` |
+| Contract M3-S6c (`tests/contract/m3-s6c`, M3-AC23) | 5/5 | 319 s | `contract-m3-s6c.log` |
+| Contract M3-S6 (`tests/contract/m3-s6/`, the gateway) | 15/15 | 1305 s | `contract-m3-s6.log` |
+| Contract M1-S4 (web) | 29/29 | 120 s | `contract-m1-s4.log` |
+| Contract M1-S6 (web and stack; `ac34-entrypoint` with `db68e8e`) | 34/34 | 1207 s | `contract-m1-s6.log` |
+
+No test container or volume was left behind, and no `cli-tmp` directory was left under `/tmp` by the unit or integration runs.
+
+### The SE's deviation: the default of `cliTmpDir`
+The SE made the default `cli-tmp` next to the profile directory (`join(dirname(profileDir), 'cli-tmp')`), where the plan said a fixed `/data/cli-tmp`. **QA: acceptable.**
+- **In the image they are the same path.** The image sets neither option, so the profile is `/data/profile` and the temp directory `/data/cli-tmp`. `ac25-c1` checks exactly that path in the built image, its mode, its emptying, and the CLI server's `TMPDIR=/data/cli-tmp`.
+- **It is consistent with A18 §5**, which accepts the seam "matching `profileDir`" with no environment setting. A derived default introduces no new setting.
+- **It is the safer default for tests.** A fixed `/data/cli-tmp` would make every unit or integration boot that passes a temporary `profileDir` and no `cliTmpDir` try `/data` on the host and exit 73.
+- The worklog records it under "ADR deviations".
+- **For the architect, no action needed:** A15 §4 (a) and M3-AC25 name `/data/cli-tmp` as a path, and that stays true for the shipped image.
+
+### The SE's fix `5ef9a33`: also empty right before `server start`
+- **Why it was needed.** The real CLI's `sync` leaves `synclock_<md5>` in its `TMPDIR`. That is why the SE's first `ac25-c1` failed with `entriesAtReady` holding it, which shows the contract row catching something the fixture CLI could not. Emptying after `sync` has ended and before `server start` happens while no CLI process runs, so it is within the AC ("before any CLI process starts while none is running").
+- **What the integration rows show.** `ac25-i3` (the cycle's first child saw an empty directory, after the old server ended) and `ac25-i2` (the first child saw it empty) still hold.
+
+### Leak review
+All 140 container and build logs this run wrote under `test-results/contract/` were scanned: M3-S6d, M3-S6c, M3-S6, M1-S4 and M1-S6.
+- **No token in the logs.**
+  - No 64-hex value appears other than podman's image digests and container/image ids (build and compose output).
+  - Every `token=` value is `REDACTED` or `[REDACTED]`: 6 hits, 0 values of any other shape.
+  - All 175 logged `Authorization` values are `"REDACTED"`.
+- **No temp-file names.** No log line names an entry of the temp directory (no `synclock_`, no `upload_<hex>`). No `cannot empty the CLI temp directory` line appears, so emptying never failed. A18 §2 allows only a count and a code in that line, never names.
+- **The S6d headless log.** It holds exactly the two gateway access lines of `ac25-c1` (`POST /api/resources 200`, `GET /api/resources/<id>/file 200`), and `web`'s two `/api` access lines carry no query.
+- **What the 503s are.** The four `gateway … 503` lines in this run's logs are M3-S6's cycle-queue and search-index 503s (`ac11-cycle-503`, `ac11-search-503`), not budget refusals: no contract row fills the budget.
+- **The code.** The budget's 503 body is a constant, and the access line is the existing A14 §9 one; neither carries request content. `cliTmp.ts` logs only the path, a reason (`not a directory` or an error code) and a count.
+
+### Changes to `tests/**` by anyone but QA
+None. `git log f46ff5a..db68e8e -- tests/` holds only QA's `db68e8e`.
+
+### Observation O-S6d-1 (for the lead, not a failure)
+`gatewayBudget.ts`'s `release` clamps at 0 (`Math.max(0, reserved - bytes)`).
+- **The cost.** A gateway that released twice while nothing else is in flight would leave the count at 0 instead of below it, and `ac24-08`'s "1 byte refused next to the whole budget" half would not see it. QA's RED-step mutant (release twice, no clamp) failed 4 rows; with the clamp, only double releases made while other reservations are in flight remain visible.
+- **Why it is not a defect now.** The gateway guards its release with a `released` flag (once per reservation, A18 §4), which `ac24-08` exercises through every release path.
+- **Up to the lead:** whether the clamp is wanted as defence in depth or should go, so that a future double release stays detectable.
+
+### Disputes
+None were raised.
+
+### CI
+- **x64: pending.** This branch has not been pushed. The orchestrator relays the `ci` and `e2e` runs on the head after pushing, and QA records them here.
+
+### QA sign-off (arm64)
+- **M3-S6d: YES on arm64.** M3-AC24 and M3-AC25 pass every row at every layer: unit, integration (3 repeats each) and contract. The M3-S6, M3-S6c, M1-S4 and M1-S6 contract suites, full Jest and lint show no regression.
+- **x64:** pending CI.
