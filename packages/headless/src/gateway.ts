@@ -116,8 +116,31 @@ const guardError = (field: string): string => JSON.stringify({ error: `POST /not
 const unreadableError = (field: string): string => JSON.stringify({ error: `POST /notes: the gateway cannot check ${field} for "file:" (too deeply nested); create the note without ${field}, then set it with PUT /notes/:id` });
 const multipartNoteError = '{"error":"POST /notes through the gateway takes a JSON body"}';
 
-// A14 §7: the first guarded field that holds `file:` after the spellings that upstream's URL handling sees through (HTML entities, `%20`,
-// `%28`, `%29`, tab, LF, CR), as the answer's body; undefined when none does or the body is not a JSON object (it is then forwarded).
+const guardRounds = 16;
+
+// ADR-0003 A16 §2: one round removes what some upstream stage may delete (backslashes, whitespace, control and format characters),
+// decodes HTML character references, percent-decodes (never throws: invalid UTF-8 becomes U+FFFD), and removes again.
+const removeDeletable = (text: string): string => text.replace(/[\\\s\p{Cc}\p{Cf}]/gu, '');
+const percentDecode = (text: string): string => text.replace(/(?:%[0-9a-fA-F]{2})+/g, run => Buffer.from(run.replace(/%/g, ''), 'hex').toString('utf8'));
+const guardRound = (text: string): string => removeDeletable(percentDecode(decodeHTML(removeDeletable(text))));
+
+type TextCheck = 'clean' | 'file' | 'unreadable';
+
+// A16 §2: rounds until the text stops changing; `file:` (ASCII case-insensitive) in any round's result refuses. A text that still changes in
+// the 16th round can't be shown clean.
+const checkText = (text: string): TextCheck => {
+	let current = text;
+	for (let round = 1; round <= guardRounds; round++) {
+		const next = guardRound(current);
+		if (next.toLowerCase().includes('file:')) return 'file';
+		if (next === current) return 'clean';
+		current = next;
+	}
+	return 'unreadable';
+};
+
+// A14 §7, A16 §3: the first guarded field that can form `file:` (or can't be checked), as the answer's body; undefined when none can or the
+// body is not a JSON object (it is then forwarded). A non-string value is checked as its JSON text and as its String() text.
 const fileGuardRefusal = (body: Buffer): string | undefined => {
 	let parsed: unknown;
 	try {
@@ -130,16 +153,19 @@ const fileGuardRefusal = (body: Buffer): string | undefined => {
 	for (const field of guardedFields) {
 		const value = record[field];
 		if (value === undefined) continue;
-		let text: string | undefined;
+		const texts: string[] = [];
 		try {
-			text = typeof value === 'string' ? value : JSON.stringify(value);
+			if (typeof value === 'string') texts.push(value);
+			else texts.push(JSON.stringify(value), String(value));
 		} catch {
-			// Fail closed: a value that can't be checked is refused, whatever it holds.
+			// Fail closed: a value that can't be turned into text is refused, whatever it holds.
 			return unreadableError(field);
 		}
-		if (text === undefined) continue;
-		const normalised = decodeHTML(text).replace(/%20/gi, ' ').replace(/%28/gi, '(').replace(/%29/gi, ')').replace(/[\t\n\r]/g, '');
-		if (normalised.toLowerCase().includes('file:')) return guardError(field);
+		for (const text of texts) {
+			const result = checkText(text);
+			if (result === 'file') return guardError(field);
+			if (result === 'unreadable') return unreadableError(field);
+		}
 	}
 	return undefined;
 };
@@ -234,6 +260,13 @@ export const createGateway = (options: GatewayOptions) => (req: IncomingMessage,
 		sendJson(res, 404, notFoundBody);
 		return;
 	}
+	// Ours, not the CLI's: a fixed body for the client, the error for the log (the supervisor's logger redacts it). Never body text.
+	const internalError = (error: unknown): void => {
+		options.log(`Data API gateway: unexpected error on ${method} ${loggedPath(target)}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+		if (res.headersSent) res.destroy();
+		else sendJson(res, 500, '{"error":"Internal error"}');
+	};
+
 	// Queue (A7 §4, A9): the call runs when the Data API is up, the index is ready and the blob is decrypted.
 	const queue = (body: Buffer): void => {
 		const get = method === 'GET';
@@ -290,5 +323,5 @@ export const createGateway = (options: GatewayOptions) => (req: IncomingMessage,
 		// 5. A JSON body goes out ASCII-only (ADR-0013); multipart is forwarded byte for byte.
 		if ((method === 'POST' || method === 'PUT') && !isMultipart(req)) body = escapeJsonBody(body);
 		queue(body);
-	});
+	}).catch((error: unknown) => internalError(error));
 };
