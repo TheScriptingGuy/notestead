@@ -32,3 +32,21 @@ No shim and no patch. The guard exists because upstream's `POST /notes` download
 ## Follow-ups
 - `http(s):` URLs in `POST /notes` bodies are not blocked (A14 §7 names `file:` only).
 - The gateway buffers up to 100 MiB of a multipart upload in memory; the container's 768 MiB limit allows it, but several parallel uploads could exceed it. A per-gateway concurrency limit or spooling to disk would be an architect call.
+
+## Round 2 (lead's r1: B1 guard bypass, M1 missing catch; ADR-0003 A16; branch at `c594ea4`)
+- **B1** (`gateway.ts`, the guard's normalisation only): one function for all four fields. A round is: remove `\` and `/[\s\p{Cc}\p{Cf}]/u`, `decodeHTML`, percent-decode (runs of `%XX` as UTF-8 through `Buffer`, invalid bytes become U+FFFD, never throws), remove again. Rounds repeat until the text stops changing; `file:` (ASCII case-insensitive) in any round's result gives A14's unchanged 400 text. A text that is still changing in the 16th round gets the A15 §5 "cannot check" 400. A non-string value is checked as `JSON.stringify` text and as `String()` text; a throw from either is the same unreadable 400. The `%20/%28/%29` table is gone. The field loop, the multipart refusal and the 400 texts are unchanged.
+- **M1**: the `readBody(...).then(...)` chain ends in `.catch(internalError)`. `internalError` is the C3 path made a function (one redacted log line with the error name and message, never body text; 500 `{"error":"Internal error"}`, or `res.destroy()` once headers went out); the `withApi` catch uses it too.
+- **README**: the guard paragraph now describes the A16 rule, the new false positives and the way out.
+- **Cost**: no test or health check was slowed by the iterated normalisation (unit suite of `m3-s6b` and the contract file ran at their earlier durations); I did not time a 10 MiB field myself.
+
+| Command | Result |
+|---|---|
+| `corepack yarn jest tests/unit/m3-s6b tests/unit/m3-s6/ tests/unit/deploy` | 81 of 81 on the first run (fg08, fg09-fg15, fg11a/b included) |
+| `corepack yarn lint` | exit 0 |
+| `corepack yarn test` | 1472 of 1473; the one failure is `sk-01` (`tests/unit/harness/spawnKill.test.ts`): `tests/unit/m3-s6b/upstreamOracle.ts:15` has a `spawnSync` with `timeout` and no `killSignal` (dispute D2) |
+| `test:contract --verbose tests/contract/m3-s6` (no filter) | 15 of 15, incl. `ac12-b1`, `ac12-guard`, `ac17-large` |
+
+Logs: `test-results/verify/m3-s6b-r2/`.
+
+## Disputes
+D2 in `docs/test-plans/M3-S6.md`: QA's `upstreamOracle.ts:15` needs `killSignal: 'SIGKILL'` (same as D1). Not built around.
