@@ -11,6 +11,7 @@ import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { unescape as unescapeQuery } from 'node:querystring';
 import { ShuttingDownError, SyncingError } from './apiQueue.ts';
+import { createInFlightBudget } from './gatewayBudget.ts';
 import type { ApiAccess, SyncStrategy } from './syncStrategy.ts';
 
 export const gatewayPrefix = '/api';
@@ -22,6 +23,9 @@ const maxLoggedPathChars = 200;
 // A14 §6: the cap on a client's body, counted on its bytes before escaping. Multipart bodies outside the notes route may be larger (attachments).
 export const gatewayMaxBodyBytes = 10 * 1024 * 1024;
 export const gatewayMaxUploadBytes = 100 * 1024 * 1024;
+// A15 §4 (b): the bodies the gateway holds in memory at once, as reservations (an upload counts 1 x, a re-escaped JSON body 4 x).
+export const gatewayInFlightBudgetBytes = 160 * 1024 * 1024;
+const busyBody = '{"error":"The gateway is busy with other large requests; retry in 5 s"}';
 // A14 §7: the fields of `POST /notes` that upstream downloads `file:` and `http(s):` URLs from, in the order they are checked.
 const guardedFields = ['body', 'body_html', 'image_data_url', 'base_url'] as const;
 
@@ -236,92 +240,121 @@ const forward = (api: ApiAccess, req: IncomingMessage, res: ServerResponse, path
 	out.end(body);
 });
 
-export const createGateway = (options: GatewayOptions) => (req: IncomingMessage, res: ServerResponse): void => {
-	const started = Date.now();
-	const target = req.url ?? '/';
-	const method = req.method ?? 'GET';
-	// One line per request, whatever the outcome (A14 §9), written when the answer is over (or the client has gone).
-	// A client that left before the answer was complete is logged as 499 ("client closed request"), not as the default 200.
-	res.once('close', () => options.log(`gateway ${method} ${loggedPath(target)} ${res.writableFinished ? res.statusCode : 499} ${Date.now() - started} ms`));
+export const createGateway = (options: GatewayOptions): ((req: IncomingMessage, res: ServerResponse) => void) => {
+	const budget = createInFlightBudget(gatewayInFlightBudgetBytes);
+	return (req, res) => {
+		const started = Date.now();
+		const target = req.url ?? '/';
+		const method = req.method ?? 'GET';
+		// One line per request, whatever the outcome (A14 §9), written when the answer is over (or the client has gone).
+		// A client that left before the answer was complete is logged as 499 ("client closed request"), not as the default 200.
+		res.once('close', () => options.log(`gateway ${method} ${loggedPath(target)} ${res.writableFinished ? res.statusCode : 499} ${Date.now() - started} ms`));
 
-	const queryAt = target.indexOf('?');
-	const rawPath = queryAt < 0 ? target : target.slice(0, queryAt);
-	const rawQuery = queryAt < 0 ? '' : target.slice(queryAt + 1);
+		const queryAt = target.indexOf('?');
+		const rawPath = queryAt < 0 ? target : target.slice(0, queryAt);
+		const rawQuery = queryAt < 0 ? '' : target.slice(queryAt + 1);
 
-	// 1. Authenticate, before the route is looked at and without reading the body.
-	if (!authorized(presentedCredentials(req.rawHeaders, rawQuery), options.token)) {
-		sendJson(res, 403, forbiddenBody, { Connection: 'close' });
-		return;
-	}
-	// 2. Route.
-	const rest = rawPath.slice(gatewayPrefix.length);
-	const segments = routeSegments(rest);
-	if (!segments) {
-		sendJson(res, 404, notFoundBody);
-		return;
-	}
-	// Ours, not the CLI's: a fixed body for the client, the error for the log (the supervisor's logger redacts it). Never body text.
-	const internalError = (error: unknown): void => {
-		options.log(`Data API gateway: unexpected error on ${method} ${loggedPath(target)}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
-		if (res.headersSent) res.destroy();
-		else sendJson(res, 500, '{"error":"Internal error"}');
-	};
+		// 1. Authenticate, before the route is looked at and without reading the body.
+		if (!authorized(presentedCredentials(req.rawHeaders, rawQuery), options.token)) {
+			sendJson(res, 403, forbiddenBody, { Connection: 'close' });
+			return;
+		}
+		// 2. Route.
+		const rest = rawPath.slice(gatewayPrefix.length);
+		const segments = routeSegments(rest);
+		if (!segments) {
+			sendJson(res, 404, notFoundBody);
+			return;
+		}
+		// Ours, not the CLI's: a fixed body for the client, the error for the log (the supervisor's logger redacts it). Never body text.
+		const internalError = (error: unknown): void => {
+			options.log(`Data API gateway: unexpected error on ${method} ${loggedPath(target)}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+			if (res.headersSent) res.destroy();
+			else sendJson(res, 500, '{"error":"Internal error"}');
+		};
 
-	// Queue (A7 §4, A9): the call runs when the Data API is up, the index is ready and the blob is decrypted.
-	const queue = (body: Buffer): void => {
-		const get = method === 'GET';
-		const resourceId = get && segments[0] === 'resources' && segments.length === 3 && segments[2] === 'file' && /^[0-9a-f]{32}$/.test(segments[1]) ? segments[1] : undefined;
-		const clientQuery = queryPieces(rawQuery).filter(piece => piece.name !== 'token').map(piece => piece.raw);
-		if (clientGone(req, res)) return;
-		options.withApi(
-			api => forward(api, req, res, `${rest}?${[...clientQuery, `token=${api.token}`].join('&')}`, body),
-			{ write: !['GET', 'HEAD', 'OPTIONS'].includes(method), search: get && segments[0] === 'search', ...(resourceId ? { resource: resourceId } : {}) },
-		).catch((error: unknown) => {
-			if (res.headersSent) {
-				res.destroy();
-			} else if (error instanceof SyncingError) {
-				sendJson(res, error.status, JSON.stringify(error.body), { 'Retry-After': String(error.retryAfter) });
-			} else if (error instanceof UpstreamError) {
-				sendJson(res, 502, '{"error":"The Data API did not answer"}');
-			} else if (error instanceof ShuttingDownError) {
-				sendJson(res, 503, '{"error":"Notestead is shutting down"}');
-			} else {
-			// Ours, not the CLI's: a fixed body for the client, the error for the log (the supervisor's logger redacts it).
-				options.log(`Data API gateway: unexpected error on ${method} ${loggedPath(target)}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
-				sendJson(res, 500, '{"error":"Internal error"}');
-			}
-		});
-	};
+		// Queue (A7 §4, A9): the call runs when the Data API is up, the index is ready and the blob is decrypted.
+		const queue = (body: Buffer): Promise<void> => {
+			const get = method === 'GET';
+			const resourceId = get && segments[0] === 'resources' && segments.length === 3 && segments[2] === 'file' && /^[0-9a-f]{32}$/.test(segments[1]) ? segments[1] : undefined;
+			const clientQuery = queryPieces(rawQuery).filter(piece => piece.name !== 'token').map(piece => piece.raw);
+			if (clientGone(req, res)) return Promise.resolve();
+			return options.withApi(
+				api => forward(api, req, res, `${rest}?${[...clientQuery, `token=${api.token}`].join('&')}`, body),
+				{ write: !['GET', 'HEAD', 'OPTIONS'].includes(method), search: get && segments[0] === 'search', ...(resourceId ? { resource: resourceId } : {}) },
+			).catch((error: unknown) => {
+				if (res.headersSent) {
+					res.destroy();
+				} else if (error instanceof SyncingError) {
+					sendJson(res, error.status, JSON.stringify(error.body), { 'Retry-After': String(error.retryAfter) });
+				} else if (error instanceof UpstreamError) {
+					sendJson(res, 502, '{"error":"The Data API did not answer"}');
+				} else if (error instanceof ShuttingDownError) {
+					sendJson(res, 503, '{"error":"Notestead is shutting down"}');
+				} else {
+					internalError(error);
+				}
+			});
+		};
 
-	// 3. The body (A14 §6): the cap, then the whole body in memory, before anything is queued.
-	const cap = segments[0] === 'notes' || !isMultipart(req) ? gatewayMaxBodyBytes : gatewayMaxUploadBytes;
-	const refuseTooLarge = (): void => sendJson(res, 413, tooLargeBody(cap), { Connection: 'close' });
-	if (Number(req.headers['content-length']) > cap) {
-		refuseTooLarge();
-		return;
-	}
-	void readBody(req, res, cap).then(buffered => {
-		if ('tooLarge' in buffered) {
+		// 3. The body (A14 §6): the cap, then the whole body in memory, before anything is queued.
+		const cap = segments[0] === 'notes' || !isMultipart(req) ? gatewayMaxBodyBytes : gatewayMaxUploadBytes;
+		const refuseTooLarge = (): void => sendJson(res, 413, tooLargeBody(cap), { Connection: 'close' });
+		if (Number(req.headers['content-length']) > cap) {
 			refuseTooLarge();
 			return;
 		}
-		// A client that left while its body arrived (or while the last bytes were read): nothing is queued for it.
-		if ('gone' in buffered || clientGone(req, res)) return;
-		let body = buffered.body;
-		// 4. `POST /notes` copies `file:` URLs into the note, so the gateway refuses them (A14 §7) unless the operator allows it.
-		if (method === 'POST' && segments[0] === 'notes' && !options.allowFileUrls) {
-			if (isMultipart(req)) {
-				sendJson(res, 400, multipartNoteError);
-				return;
-			}
-			const refusal = fileGuardRefusal(body);
-			if (refusal) {
-				sendJson(res, 400, refusal);
-				return;
-			}
+		// The reservation (A15 §4 (b)): fixed here, before the body is read. 0 without a body; 4 x for a re-escaped JSON POST/PUT; else 1 x. The
+		// size is the Content-Length, or the cap for a chunked body.
+		const chunked = req.headers['transfer-encoding'] !== undefined;
+		const size = chunked ? cap : Number(req.headers['content-length'] ?? 0);
+		const reservation = size > 0 ? size * ((method === 'POST' || method === 'PUT') && !isMultipart(req) ? 4 : 1) : 0;
+		if (!budget.tryReserve(reservation)) {
+			sendJson(res, 503, busyBody, { 'Retry-After': '5', Connection: 'close' });
+			return;
 		}
-		// 5. A JSON body goes out ASCII-only (ADR-0013); multipart is forwarded byte for byte.
-		if ((method === 'POST' || method === 'PUT') && !isMultipart(req)) body = escapeJsonBody(body);
-		queue(body);
-	}).catch((error: unknown) => internalError(error));
+		// Released once, when the exchange with the client is over and the gateway's own handling has settled (A18 §4).
+		let exchangeOver = false;
+		let handled = false;
+		let released = false;
+		const maybeRelease = (): void => {
+			if (released || !exchangeOver || !handled) return;
+			released = true;
+			budget.release(reservation);
+		};
+		if (res.closed) exchangeOver = true;
+		else {
+			res.once('close', () => {
+				exchangeOver = true;
+				maybeRelease();
+			});
+		}
+		void readBody(req, res, cap).then(buffered => {
+			if ('tooLarge' in buffered) {
+				refuseTooLarge();
+				return;
+			}
+			// A client that left while its body arrived (or while the last bytes were read): nothing is queued for it.
+			if ('gone' in buffered || clientGone(req, res)) return;
+			let body = buffered.body;
+			// 4. `POST /notes` copies `file:` URLs into the note, so the gateway refuses them (A14 §7) unless the operator allows it.
+			if (method === 'POST' && segments[0] === 'notes' && !options.allowFileUrls) {
+				if (isMultipart(req)) {
+					sendJson(res, 400, multipartNoteError);
+					return;
+				}
+				const refusal = fileGuardRefusal(body);
+				if (refusal) {
+					sendJson(res, 400, refusal);
+					return;
+				}
+			}
+			// 5. A JSON body goes out ASCII-only (ADR-0013); multipart is forwarded byte for byte.
+			if ((method === 'POST' || method === 'PUT') && !isMultipart(req)) body = escapeJsonBody(body);
+			return queue(body);
+		}).catch((error: unknown) => internalError(error)).finally(() => {
+			handled = true;
+			maybeRelease();
+		});
+	};
 };
