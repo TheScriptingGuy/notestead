@@ -38,6 +38,11 @@
 //     it, stores a copy as <profile>/fixture-resources/<id> and answers 200 {"id":<id>}; `GET /resources/<id>/file` returns that
 //     copy. The body is kept whole (the fixture does not parse multipart); the real CLI's leak of the file part is checked by
 //     tests/integration/m3-s6d/cli-tmp.test.ts ac25-i0 and the contract layer.
+// M3-S7 additions (docs/test-plans/M3-S7.md, M3-AC14), from control.json:
+//   "watchDir": "<absolute path>": each pids.jsonl record also holds `watched`, the sorted entries of that directory when the process
+//     started (null if it does not exist), so a test can see whether a snapshot existed before the first CLI child;
+//   "corruptDatabase": true: as soon as it starts, the process overwrites <profile>/database.sqlite with a short text, standing for a
+//     newer CLI that migrated the profile one way (the pinned CLI then refuses it: SQLITE_NOTADB).
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -59,7 +64,16 @@ const tmpEntries = () => {
 		return 'missing';
 	}
 };
-appendFileSync(join(profile, 'pids.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now(), tmpdir: process.env.TMPDIR ?? null, tmpEntries: tmpEntries() })}\n`);
+const watched = () => {
+	if (typeof control.watchDir !== 'string') return undefined;
+	try {
+		return readdirSync(control.watchDir).sort();
+	} catch {
+		return null;
+	}
+};
+appendFileSync(join(profile, 'pids.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now(), tmpdir: process.env.TMPDIR ?? null, tmpEntries: tmpEntries(), watched: watched() })}\n`);
+if (control.corruptDatabase) writeFileSync(join(profile, 'database.sqlite'), 'nst-m3s7 migrated by a newer CLI\n');
 const recordEnd = (code, signal) => appendFileSync(join(profile, 'ends.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now(), code, signal })}\n`);
 let endSignal = null;
 process.on('exit', code => recordEnd(code, endSignal));
