@@ -1,7 +1,7 @@
 # ADR-0003: Headless Data API = pinned `joplin` CLI under a Node supervisor, with a pluggable `SyncStrategy` (default: stop-the-world)
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). On 2026-12-21 it was amended with A14 (M3-S6 rulings: the gateway forwards only the documented Data API routes, authenticates every request before reading its body, drops CORS, caps bodies at 10 MiB and multipart uploads at 100 MiB, rejects every `file:` in the guarded fields after HTML and URL decoding, and logs no query; whether it is reachable through a front proxy is the user's decision O19; M3-S6 is split into S6a, S6b and S6c). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended on 2026-10-16 with the sync-success rule as built in M1-S5, and on 2026-12-16 with the M3-S1 rulings A2–A5 (see Amendments), and A6 (2026-12-16, Q6: health and availability during cycles), and on 2026-12-18 with the M3-S2 rulings A7 (interval ranges, the drain bound, probe logging, the gateway's 503, the minimal `/status`) and the M3-S2 VERIFY rulings A8 (serve-back whenever an attempt after the first success ends with no server running; the timer's origin; the `Retry-After` cap; the `CYCLE_QUEUE_TIMEOUT` range), and on 2026-12-18 with the M3-S3 rulings A9 (attachment blobs fetched by the serving process, with M3-AC5's wording decided by the user as O16 = A: a read of a pending attachment file waits for it, at most `CYCLE_QUEUE_TIMEOUT`; `searchReady`; the `e2ee-password` and `e2ee-decrypt` classification; an optional master-password secret for accounts without E2EE; restart after fixing a secret), and on 2026-12-19 with A10 (MCP part decided by the user as O17 = A; the M3-S3 follow-up D2: decrypt failures that are not about keys; `degraded` is a signal, not a gate; encrypted items on our surfaces), and A11 (M3-S4 rulings: `sync-auth` while serving reads 503; only Joplin Server's JSON 403 is `sync-auth`; `log-clipper.txt` is never relayed; `crash-loop` reason placed in M3-S5), and A12 (M3-F4 rulings: the Data API port moves from 41184 to 8091, outside the kernel's ephemeral range; a startup check warns when an operator's range covers it). On 2026-12-20 it was amended with A13 (M3-S5 rulings: the `syncVersion` guard reads the installed `@joplin/lib` and exits 3 whenever it can't confirm the pin, checked by a `joplin version` contract oracle; the meaning of the `/status` fields; which `degraded` reason applies, and a configuration reason that ends when its own step passes). On 2026-12-21 it was amended with A14 (M3-S6 rulings: the gateway forwards only the documented Data API routes, authenticates every request before reading its body, drops CORS, caps bodies at 10 MiB and multipart uploads at 100 MiB, rejects every `file:` in the guarded fields after HTML and URL decoding, and logs no query; whether it is reachable through a front proxy is the user's decision O19; M3-S6 is split into S6a, S6b and S6c), and later that day with A15 (the user's O19 = B: the gateway is LAN only, judged by the TCP peer against `TRUSTED_PROXIES`; `http(s):` downloads in `POST /notes` are left to egress confinement, limitation L32; a 160 MiB in-flight body budget and the CLI's `TMPDIR` on the data volume, new story M3-S6d; I-S6-16 confirmed). A2 adds one direct, authenticated Joplin Server call, which the user accepted on 2026-12-16 as an exception to the "indirectly through upstream's client" rule (ARCHITECTURE §14.3 O14). Proposed in Phase A (2026-10-03).
 
 Spike S3 (`docs/spikes/S3-headless-sync-strategy.md`):
 - Stop-the-world: **GO-WITH-CONDITIONS**, ~16–19 s outage per cycle on the Pi.
@@ -1063,3 +1063,127 @@ These answer Q-S6-1 … Q-S6-13 of `docs/test-plans/M3-S6.md` (branch `feat/M3-S
 - §8: a `PUT` through the gateway arms the debounce, and a `GET` does not.
 - §9: `lg01` checks the line format. The `web` log check is added to `ac13-scan`.
 - §11: M3-AC23 in M3-S6c.
+
+## Amendment (2026-12-21, M3-S6 follow-ups)
+This records the user's decision **O19 = B** (2026-12-21) and rules on the SE's two follow-ups in `docs/worklog/M3-S6b.md` and on QA's interpretation I-S6-16 (`docs/test-plans/M3-S6.md`). Upstream is read at `cli-v3.7.1`. §1 is the user's decision. §2–§5 are architect rulings: they change no default and no CLAUDE.md rule, and the only new client-visible behaviour is the opt-in gateway's busy answer in §4, which belongs to the same class as A14's caps.
+
+### A15. The gateway is LAN only, `http(s):` downloads are left to egress confinement, uploads are bounded in memory, and unreadable values are refused
+
+**Upstream facts these rulings rest on** (`cli-v3.7.1`):
+- **`http(s):` downloads.** `POST /notes` passes `['http:', 'https:', 'file:', 'data:']` to `extractNoteFromHTML` (`upstream:packages/lib/services/rest/routes/notes.ts:518-524`). `downloadMediaFile` fetches `http(s)` URLs with `shim.fetchBlob` (`notes.ts:282`), which uses `follow-redirects` with up to 21 redirects (`upstream:packages/lib/shim-init-node.ts:567-576`). A download that fails is logged (`Cannot download image at …`) and returns `''`. The link then stays in the note unchanged, and the note is still created (`notes.ts:290-293, 305`).
+- **Only image targets are downloaded,** not every URL in the text. Telling them apart needs upstream's Markdown and HTML extraction (A14, Alternatives).
+- **Multipart temp files are never removed.** `ClipperServer` parses multipart bodies with `new multiparty.Form()` and no `uploadDir` (`upstream:packages/lib/ClipperServer.ts:248`), so each uploaded file lands in `os.tmpdir()`. `POST /resources` copies it into the profile (`shim.createResourceFromPath`, `fs.copy`, `shim-init-node.ts:388`) and never deletes it. multiparty 4.2.3 deletes its files only on a parse error (`cleanupOpenFiles`).
+  - **Measured on the Pi (2026-12-21), CLI 3.7.1, a throwaway profile under `~/joplin-web-app-work/spikes/A15-tmp`.** `TMPDIR=<dir> joplin --profile <p> server start --quiet`, then a `POST /resources` multipart upload of 3 000 000 random bytes, answered 200. Afterwards `<dir>` held `VHREqfvrcCYoOiYZNoO5yT1G.bin`, 3 000 000 bytes, still there 2 s after the answer.
+  - In `headless`, `/tmp` is a tmpfs (ADR-0006), and tmpfs pages count against the container's 768 MiB memory limit. **Every attachment uploaded through the Data API stays in memory until the container restarts.** That applies to the gateway and to MCP's `attach_file` (ADR-0008), whatever the gateway does with its own buffer.
+- **Where the memory goes for one gateway request.**
+  - The supervisor holds the client's body, and for a re-escaped body also the escaped copy. Escaping writes each non-ASCII character as six ASCII bytes, so the copy is at most 3 × the received bytes (a 2-byte `é` becomes `é`).
+  - The CLI then reads a non-multipart body into one string (`ClipperServer.ts:259-265`) and parses it.
+  - S3 measured the `headless` container at 84–109 MB and the CLI at 134–165 MB RSS on a small profile.
+
+**1. O19 = B (user, 2026-12-21): the gateway is LAN only.** This replaces A14 §11's "default until the user decides".
+- **What "arrived through a front proxy" means.** `web` treats a request as front-proxied when its **immediate TCP peer** is in `TRUSTED_PROXIES`. That is the same parsed list the client-IP rule uses (ADR-0002 rule 4), so there is one setting and no second list.
+  - The check uses the connection's peer address: Caddy's `remote_ip` matcher, not `client_ip`.
+  - It never uses a header. A `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` or the configured `CLIENT_IP_HEADER` neither marks a request as front-proxied nor clears it.
+  - In the `tunnel` compose profile, `TRUSTED_PROXIES` is cloudflared's fixed address, so every request through the tunnel is front-proxied. With the existing-reverse-proxy alternative, the operator already lists that proxy in `TRUSTED_PROXIES` for the client IP, and then the gateway can't be reached through it either.
+- **What `web` does with such a request.** For every request that `web` would route to `headless:8090` (the same matcher as the gateway route, `/api` and `/api/*`), with any method, token or query:
+  - `web` answers exactly as it does with the gateway off: the static handler's 404, with the same status, `Content-Type` and body. There is no oracle telling the two apart.
+  - Nothing is forwarded: the supervisor logs no `gateway` line for it.
+  - The check runs in `web`, before forwarding. It is the outermost rule of the gateway route.
+- **Everything else is unchanged.** A request from a peer that is not in `TRUSTED_PROXIES` goes through A14 as before. `/mcp`, `/joplin-server/*` and the static app are not affected.
+- **With `TRUSTED_PROXIES` empty,** no request is front-proxied and `web` starts. A front proxy that isn't listed can't be told apart from a LAN client. The deploy guide (M5-S4) says so next to the client-IP rule, which has the same requirement.
+- **Consequences.**
+  - ADR-0008's "through the tunnel, Bearer only" becomes "not through the tunnel at all".
+  - `?token=` and `Authorization: Bearer` stay equally valid for LAN clients.
+  - A token sent through the tunnel anyway has still reached Cloudflare's request logs before the 404. The docs tell the user to rotate it.
+  - A14 §6's note that Cloudflare's 100 MB limit applies first no longer applies to the gateway. The 100 MiB cap stays as an upload size.
+  - Option A stays possible later, as a setting that adds no breaking change.
+- **Verification:** M3-AC23 as reworded (M3-S6c).
+
+**2. The lost `file:` escape in M3-AC17.** The M3-AC17 bullet once again reads `file:///…`, the JSON escape spelling (the backlog edit of 2026-12-21 had turned it back into a plain `file:`). It matches `fg03`, `ac12-guard` and the M3-S6 test plan. This is a text fix with no change in meaning.
+
+**3. The SE follow-up on `http(s):` in `POST /notes`: accepted as authenticated LAN-user behaviour, with egress confinement as the control. It is not blocked in the gateway.**
+- **Why not block `http(s):` as A14 §7 blocks `file:`.**
+  - A14 §7's substring rule is affordable for `file:` because `file:` rarely appears in note text. A substring rule for `http:`/`https:` would refuse every new note that contains a link.
+  - The precise alternative, refusing only image targets, needs a Markdown and HTML parse that agrees with upstream's, which A14 already rejected.
+  - Both would break ordinary `POST /notes` use (a note with a remote image) to close a path that is already closed at the network level.
+- **Why not "public addresses only".**
+  - The gateway can't see where the CLI will connect: the CLI resolves the name itself, at a different time (DNS rebinding), and it follows up to 21 redirects, so a public URL can redirect to `http://127.0.0.1:8090/`.
+  - Under ADR-0006 no public address is reachable from `headless` anyway. A check in the gateway would add code and false confidence and remove nothing.
+- **What actually stops the SSRF: egress confinement (ADR-0006).** `headless` sits only on the `internal: true` `backend` network.
+  - Its only reachable peers are `web`, whose `:8089` proxies only `/joplin-server/api/*` to the configured Joplin Server and whose `:8080` serves the app, `/mcp` and the gateway, and its own loopback.
+  - It has no route to the LAN, the host's other services, a cloud metadata address or the internet. A download from any of those fails, and upstream keeps the note with the link unchanged.
+- **The residual risk, accepted.** A gateway-token holder can make the CLI fetch these, and read the answer back as an attachment:
+  - the supervisor's internal `http://127.0.0.1:8090/healthz` and `/status`. These are sync state and versions, with no secret (O18 kept them unpublished, but this holder can already read every decrypted note);
+  - the Data API on `127.0.0.1:8091`, which answers only `ping` without the internal token, and that token is never exposed (ADR-0008);
+  - the gateway itself, through `web:8080` or `127.0.0.1:8090`, with the token the holder already has;
+  - anonymous `GET`s on the Joplin Server API through `:8089`, which the holder can already reach through `web`'s `/joplin-server/api/*`.
+
+  None of these gives more than the gateway token already gives. With O19 = B, that holder is on the LAN. This is stated as limitation **L32**.
+- **The condition.** The gateway is supported only where `headless`'s egress is confined. ADR-0006's catalog rule already requires "the gateway off" in packages without the internal network, and this ruling makes that condition explicit for the gateway's `http(s)` path.
+- **Criterion.** M3-AC10 (M3-S9, egress confinement) gains a gateway bullet. It is the production path for the same check, so the test needs no bypass:
+  > With `DATA_API_GATEWAY=true`, an authenticated `POST /api/notes` through `web`, whose `body` holds `![](http://<test HTTP server>/a.png)` and `<img src="https://<test HTTP server>/b.png">`, answers 200. The test HTTP server, reachable from the test runner, logs no request. The created note has no resource, and its `body` still holds both URLs. **Control:** the CLI's log has a `Cannot download image at` line for each URL, so the downloads were attempted and only confinement stopped them.
+
+  M3-S9 therefore also depends on M3-S6a for that bullet.
+- **Upstream-first.** U5 is widened to "API callers' `POST /notes` downloads no media by default (`file:`, and `http(s):` unless the request or a setting opts in)". Once U5 lands, L32 and the `file:` guard both go.
+
+**4. The SE follow-up on memory: a budget for request bodies in flight, and the CLI's temp files on the data volume.** A lower cap alone would not help: parallel requests multiply any cap, and the temp-file leak is cumulative. Spooling the gateway's buffer to disk would add a cleanup path for a buffer that a budget bounds more simply. So:
+- **(a) The CLI's `TMPDIR` is `/data/cli-tmp`, emptied whenever no CLI process runs.**
+  - The supervisor creates `/data/cli-tmp` with mode `0700` and sets `TMPDIR=/data/cli-tmp` in the environment of every CLI child it starts. `TMPDIR` is already in the child allow-list. Its own `/tmp` is unchanged.
+  - Before it starts any CLI process while none is running, it removes every entry in that directory: at its own start, and in each cycle after the server has stopped, which with stop-the-world means every cycle.
+  - Multipart uploads then land on disk, not in the memory-backed tmpfs, and they are gone by the end of the next cycle at the latest. Between two cycles they use disk up to the size of what was uploaded.
+  - Security: the files hold plaintext attachments, as the profile's `resources/` directory on the same `0700` volume already does (ADR-0008, "Decrypted notes").
+  - This also covers MCP's `attach_file` and SQLite's temp files, which follow `TMPDIR`.
+- **(b) The gateway keeps request bodies in flight under a budget.**
+  - `gatewayInFlightBudgetBytes` = 160 MiB (167 772 160) is exported like the caps.
+  - **The reservation of a request** is fixed after authentication, the route and the cap check, before its body is read. It is:
+    - 0 for a request without a body (no `Content-Length` or `Content-Length: 0`, and not chunked). Such a request is never refused for the budget.
+    - 4 × the size for a body that will be re-escaped (a non-multipart `POST` or `PUT`, ADR-0013). That covers the received bytes plus an escaped copy of up to 3 ×.
+    - 1 × the size for any other body, which is forwarded byte for byte.
+    - The size is the `Content-Length`, or the applicable cap (A14 §6) when the body is chunked.
+  - **When the budget is short.** If the reservations in flight plus this one exceed the budget, the gateway answers at once, without reading the body:
+    - `503`, `Retry-After: 5`, `Connection: close`, `Content-Type: application/json` and `{"error":"The gateway is busy with other large requests; retry in 5 s"}`;
+    - the request is never forwarded and arms nothing (A14 §8);
+    - it gets its access line (A14 §9).
+  - **Release.** A reservation is released once, when the exchange ends: the answer to the client is finished, or the client has gone and any forward to the CLI has ended. A refusal after the reservation is made (a chunked 413, the guard's 400s, a cycle's 503, a 502) also releases it. 403, 404 and a `Content-Length` 413 come before any reservation.
+  - **Sizing.**
+    - A lone request at either cap always fits (100 MiB × 1, and 10 MiB × 4 = 40 MiB), so no single valid request is ever refused for the budget.
+    - One maximum upload and one maximum JSON note fit together (140 MiB).
+    - The worst case is about 160 MiB held by the gateway, plus the CLI's string copy of escaped bodies (at most 120 MiB), plus S3's baseline of about 170 MiB. That is roughly 450 MiB, under the 768 MiB limit, with room for a larger profile and a sync.
+- **No new setting.** The budget is a constant, like the caps. If a user needs more parallelism, that becomes a later story with its own measurement.
+- **Story.** A new **M3-S6d** (S, depends on M3-S6b) carries **M3-AC24** (the budget) and **M3-AC25** (the CLI's `TMPDIR`). M3-AC25 is not tied to the gateway: it fixes the upload path for MCP too, and M4's `attach_file` stories inherit it.
+
+**5. QA's I-S6-16 is confirmed: a guarded value that can't be checked is refused with 400, never forwarded and never a 500.**
+- **In A14's terms.** §7's rule refuses a value unless its normalised text is shown to contain no `file:`. A value that can't be turned into text (a `JSON.stringify` that throws), or whose normalisation throws, can't be shown clean, so it is refused.
+- **The only forwarding exception stays.** §7's one exception, "a body that isn't valid JSON is forwarded", rests on upstream's `JSON.parse` failing as well, so that nothing is downloaded. It doesn't apply here: `JSON.parse` succeeded, and upstream would go on to `extractNoteFromHTML`.
+- **This applies to any exception while a guarded field is being checked,** not only the deep-array case.
+  - The answer is `400` with `Content-Type: application/json` and a fixed `error` text. It may name the field and should point to `PUT /notes/:id`, as the SE's "cannot check … (too deeply nested)" text does.
+  - It never echoes the value and is never logged with it.
+  - The clean deep twin (no `file:` inside) is also a 400 under this rule. QA may add it as a row, but A15 does not require one.
+- **Parsed bodies that are not objects** (`null`, an array, a string, a number) are forwarded, as the SE built it. Upstream either throws on `null` (`Could not parse note body`, `notes.ts:509`) or reads no `body`/`body_html`/`image_data_url`/`base_url` from them, so nothing is downloaded. This is consistent with §7's forwarding exception.
+
+**Alternatives considered.**
+- **Reuse upstream as-is: no `http(s)` rule and no memory bound** (the CLI's own behaviour, which desktop Joplin's Data API has too). For `http(s)` this is the ruling, because upstream's behaviour is acceptable once egress is confined. For memory it is not enough: upstream's temp-file leak turns into container memory once `/tmp` is a tmpfs, and that is our hardening's doing. Moving `TMPDIR` is the smallest fix, and it configures upstream instead of patching it.
+- **O19 detection by a header** (`CF-Connecting-IP` present). Rejected: a LAN client can send the header, and the tunnel path could drop it. Detection by TCP peer is exact.
+- **Block `http(s)` image targets, or allow only public addresses.** Rejected (§3).
+- **A concurrency limit by count (one multipart request at a time).** Rejected: it refuses many small parallel uploads, the common migration-script pattern, to protect against a few large ones. The byte budget refuses only what doesn't fit.
+- **Queue over-budget requests instead of refusing them.** Rejected for the reason A14 §6 buffers before `withApi`: a held upload keeps a client connection and its sender's bytes in flight for an unbounded time.
+- **Spool the gateway's buffer to disk.** Rejected (§4).
+- **A lower upload cap.** Rejected as the fix (§4). The 100 MiB cap is unchanged.
+- **Overrule I-S6-16 and forward unreadable values.** Rejected: that would forward a value nobody has checked, which inverts A14 §7's fail-safe rule.
+
+**Consequences.**
+- M3-S6c is built for B. A new story, M3-S6d, carries M3-AC24 and M3-AC25. M3-AC10 gains a gateway bullet, and M3-S9 depends on M3-S6a for it.
+- Limitation L31 is updated (LAN only, the busy 503). A new limitation L32 covers the gateway's `http(s)` downloads.
+- O19 moves to ARCHITECTURE §14.3. U5 is widened.
+- `headless` writes plaintext upload temp files to `/data/cli-tmp` between cycles, on the volume that already holds plaintext.
+
+**Upgrade impact.**
+- If upstream gives `multiparty` an `uploadDir` or deletes its temp files, §4 (a) becomes harmless. M3-AC25's negative control (the file is still there before the cycle) tells us at the bump review.
+- If upstream stops downloading `http(s)` for API callers (U5), M3-AC10's gateway control line stops appearing, and L32 is retired at that bump.
+- If upstream changes how a non-multipart body is read (`ClipperServer.ts:259-265`), the 4 × weight is re-checked.
+
+**Verification** (the IDs are QA's to choose):
+- §1: M3-AC23 (contract `ac23`): a request from cloudflared's address gets a 404 byte-equal to the gateway-off answer, with a valid token as Bearer and as `?token=`, and as `OPTIONS`; no supervisor `gateway` line. **Control:** a peer that isn't trusted gets 200. **NEG:** a forged `CF-Connecting-IP` from an untrusted peer is judged by its TCP peer. With `TRUSTED_PROXIES` empty, `web` starts.
+- §3: the M3-AC10 gateway bullet (contract, M3-S9).
+- §4: M3-AC24 (unit `bud*`): two concurrent 100 MiB multipart uploads, where the second gets 503 before any of its body is read, and after the first has finished the same upload passes; four concurrent 10 MiB JSON `PUT`s pass and a fifth gets 503; a `GET` passes with the budget full; every refusal path releases (a refused, a 413 and an abandoned request leave the budget at 0). M3-AC25 (integration): after a `POST /resources` multipart upload, the upload file is in `/data/cli-tmp` and not in `/tmp` (**NEG**, upstream's leak made visible), and after the next cycle `/data/cli-tmp` is empty while the resource still reads back with equal bytes.
+- §5: `fg07` as committed.
