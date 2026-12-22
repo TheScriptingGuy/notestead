@@ -146,9 +146,17 @@ The logs of this run's m3-s6c containers (`web`, `web-off`, `web-empty`, the hea
 ### Changes to `tests/**` by anyone but QA
 None.
 
-### CI
-To be recorded when the orchestrator relays the runs on the head (`ccca61d` plus this commit).
+### CI (head `6477b89`, relayed by the orchestrator 2026-12-22; conclusions read with `gh run view`)
+| Workflow | Run | Job | Arch | Result |
+|---|---|---|---|---|
+| `ci` | 51111317121 | test (ubuntu-24.04) | x64 | success |
+| `ci` | 51111317121 | test (ubuntu-24.04-arm) | arm64 | success |
+| `e2e` | 51111317128 | bundle (x64 build, ubuntu-24.04) | x64 | success |
+| `e2e` | 51111317128 | test (ubuntu-26.04) | x64 | success |
+| `e2e` | 51111317128 | test (ubuntu-26.04-arm) | arm64 | success |
+
+The `e2e` test jobs run the contract layer, `tests/contract/m3-s6c/lan-only.test.ts` (M3-AC23) included. The superseded run 51097339486 (head `ccca61d`) failed on arm64 in `tests/contract/m1-s6/ac34-entrypoint.test.ts`, not in M3-AC23. That failure was a test-side race: the poll accepted podman's transient `stopped` state. It is classified and fixed in `db68e8e` on the M3-S6d branch.
 
 ### QA sign-off (arm64)
 - **M3-S6c: YES on arm64.** M3-AC23 passes every part. The M3-S6, M1-S4 and M1-S6 contract suites, the unit layer, full Jest and lint show no regression.
-- **x64:** pending CI.
+- **x64: YES.** `ci` and `e2e` on `6477b89` succeeded on x64 and arm64 (table above).
