@@ -29,8 +29,19 @@
 //   "import": "crash": `config --import` reads its stdin and exits 1 without saving it (a crash under ADR-0003 A3);
 //   "syncLastError": "<text>": `sync` prints the report's Completed line with `Last error: Error: <text>` (a negative verdict);
 //   "syncLines": [...]: `sync` prints these lines on stdout before its report (for example the password line of A9 §4).
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// M3-S6d additions (docs/test-plans/M3-S6d.md, M3-AC25; ADR-0003 A15 §4 (a)), always on:
+//   - each pids.jsonl record also holds `tmpdir` (this process's TMPDIR, null when unset) and `tmpEntries` (the sorted names in
+//     that directory when the process started; null when TMPDIR is unset, "missing" when it does not exist), so a test can see
+//     which TMPDIR every CLI child got and whether it was empty before the child started;
+//   - `server start` keeps upstream's leak (A15 §4: the CLI never deletes multipart upload temp files): with the right token,
+//     `POST /resources` writes the request body to <os.tmpdir()>/upload_<random> (os.tmpdir() follows TMPDIR) and never removes
+//     it, stores a copy as <profile>/fixture-resources/<id> and answers 200 {"id":<id>}; `GET /resources/<id>/file` returns that
+//     copy. The body is kept whole (the fixture does not parse multipart); the real CLI's leak of the file part is checked by
+//     tests/integration/m3-s6d/cli-tmp.test.ts ac25-i0 and the contract layer.
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -39,7 +50,16 @@ const profile = args[at + 1];
 const command = args.filter((_, i) => i !== at && i !== at + 1);
 const name = command.filter(a => !a.startsWith('-')).join(' ');
 const control = existsSync(join(profile, 'control.json')) ? JSON.parse(readFileSync(join(profile, 'control.json'), 'utf8')) : {};
-appendFileSync(join(profile, 'pids.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now() })}\n`);
+const tmpEntries = () => {
+	const dir = process.env.TMPDIR;
+	if (dir === undefined) return null;
+	try {
+		return readdirSync(dir).sort();
+	} catch {
+		return 'missing';
+	}
+};
+appendFileSync(join(profile, 'pids.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now(), tmpdir: process.env.TMPDIR ?? null, tmpEntries: tmpEntries() })}\n`);
 const recordEnd = (code, signal) => appendFileSync(join(profile, 'ends.jsonl'), `${JSON.stringify({ pid: process.pid, command: name, t: Date.now(), code, signal })}\n`);
 let endSignal = null;
 process.on('exit', code => recordEnd(code, endSignal));
@@ -111,6 +131,29 @@ if (name === 'config' && command.includes('--import')) {
 			appendFileSync(join(profile, 'log-clipper.txt'), `${new Date().toISOString()}: Request: ${req.method} ${req.url}\n`);
 		}
 		const given = new URL(req.url ?? '/', 'http://x').searchParams.get('token');
+		const path = new URL(req.url ?? '/', 'http://x').pathname;
+		const stored = join(profile, 'fixture-resources');
+		if (given === token && req.method === 'POST' && path === '/resources') {
+			const id = randomBytes(16).toString('hex');
+			const leaked = join(tmpdir(), `upload_${randomBytes(8).toString('hex')}`);
+			const chunks = [];
+			const out = createWriteStream(leaked);
+			req.on('data', chunk => chunks.push(chunk));
+			req.pipe(out);
+			out.on('finish', () => {
+				mkdirSync(stored, { recursive: true });
+				writeFileSync(join(stored, id), Buffer.concat(chunks));
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify({ id }));
+			});
+			return;
+		}
+		const file = /^\/resources\/([0-9a-f]{32})\/file$/.exec(path);
+		if (given === token && req.method === 'GET' && file && existsSync(join(stored, file[1]))) {
+			res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+			res.end(readFileSync(join(stored, file[1])));
+			return;
+		}
 		res.writeHead(given === token ? 200 : 403, { 'Content-Type': 'application/json' });
 		res.end(given === token ? JSON.stringify({ ok: true, server: process.pid }) : '{"error":"Invalid token"}');
 	});
