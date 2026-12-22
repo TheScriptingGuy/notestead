@@ -864,7 +864,12 @@ Every one was attempt 1 and its retry passed. No run failed `first-visit-claim` 
 M2-AC15-02 failed at "Cache Storage `v1` holds every cacheable path of the online load" in three runs, each at attempt 1 with the retry passing:
 - 46141997311 (schedule, `ubuntu-24.04-arm`);
 - 47646950299 (schedule, `ubuntu-26.04-arm`);
-- 49129361057 (M2-S12a branch, `ubuntu-26.04`).
+- 49129361057 (M2-S12a branch, `ubuntu-26.04`);
+- **51149954918** (push, `feat/M3-S6d-gateway-budgets` at `5060e71`, 2026-12-22, `ubuntu-26.04`): **both attempts failed**, the first time for this test. Added 2026-12-22.
+  - `/` was missing from `v1` after 60 s, with every other path cached and the page controlled.
+  - Both traces show the L25 `N N` shape: the first `/` comes from the network, then upstream's `Reloading page to make use of updated COOP/COEP Service Worker.`, then a network-served reloaded `/` with no worker-side fetch.
+  - Still unclassifiable (no diagnostic). Not L20 (`l20-scan.json` 0), and not caused by the branch (headless only). The evidence is in `~/joplin-web-app-work/ci-evidence/51149954918/`.
+  - The L25 HARD STOP's wording doesn't cover M2-AC15-02, but its reason (both attempts on one runner) holds in substance, so QA asks the orchestrator to escalate. The two options are bringing M2-AC15-02 under the tie, and adding the `first-visit` diagnostic now (the open QA follow-up).
 
 The test has no `first-visit` diagnostic, so these are ordinary failures that cannot be classified. A QA follow-up adds the diagnostic. Whether M2-AC15-02 comes under the L25 tie is the user's call.
 

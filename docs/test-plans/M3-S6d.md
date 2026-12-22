@@ -202,9 +202,29 @@ None. `git log f46ff5a..db68e8e -- tests/` holds only QA's `db68e8e`.
 ### Disputes
 None were raised.
 
-### CI
-- **x64: pending.** This branch has not been pushed. The orchestrator relays the `ci` and `e2e` runs on the head after pushing, and QA records them here.
+### CI (on `5060e71`, recorded by QA 2026-12-22)
+| Workflow | Run | Job | Result |
+|---|---|---|---|
+| `ci` | 51149955034 | `test (ubuntu-24.04)`, `test (ubuntu-24.04-arm)` | success, both |
+| `e2e` | 51149954918 | `bundle (x64 build, ubuntu-24.04)` | success |
+| `e2e` | 51149954918 | `test (ubuntu-26.04-arm)` | success: contract 185 of 185, E2E 92 passed |
+| `e2e` | 51149954918 | `test (ubuntu-26.04)` | **failure**: contract 185 of 185, E2E 91 passed and 1 failed: `M2-AC15-02 NEG` at both attempts (below) |
+
+**The x64 failure, `tests/e2e/m2-s5/offline.spec.ts:141` `M2-AC15-02 NEG without the worker's cache the offline reload fails`:**
+- **Where:** both attempts fail at the step `online: the same load, the cache is filled`. The cache-fill poll (`waitForCacheFilled`) times out after 60 s with `/` missing from Cache Storage `v1`. Every other wanted path is cached, and the worker controlled the page (the earlier poll passed).
+- **The evidence** is in `~/joplin-web-app-work/ci-evidence/51149954918/test-results-e2e-ubuntu-26.04/test-results/e2e/output/m2-s5-offline-M2-S5-offlin-39809-…{,-retry1}/` (traces, console, web, server and supervisor logs).
+  - In both traces the first `/` document comes from the network, then `COOP/COEP Service Worker registered` and `Reloading page to make use of updated COOP/COEP Service Worker.`
+  - The reloaded `/` document is network-served too: a server address, header bytes, and no worker-side fetch for it, while the worker's script fetches have one.
+  - That is L25's `N N` shape (ARCHITECTURE §9).
+- **Classification:** the L25 shape, **unclassified**, and outside the L25 tie.
+  - M2-AC15-02 has no `first-visit` diagnostic (it doesn't record the CDP timeline, so FL1-U02's activation-time part can't be checked).
+  - The user did not bring M2-AC15-02 under the tie (2026-12-16; `FLAKE-1.md` "FLAKE-1 reopened").
+  - It is the **4th** occurrence of M2-AC15-02's cache-fill signature, and the **first on both attempts**. Recorded in `FLAKE-1.md` §"M2-AC15-02: the same cache-fill signature, outside the tie".
+- **Not L20:** `l20-scan.json` has 0 occurrences.
+- **Not FLAKE-1's trigger:** M2-AC16-03 passed on both runners.
+- **Not caused by M3-S6d.** S6d changes only the headless gateway's budget and the supervisor's CLI `TMPDIR` (`packages/headless/**`). The web bundle, the proxy and the service worker are untouched. The same signature occurred 3 times before S6d existed (46141997311, 47646950299, 49129361057), and arm64 passed in the same run.
+- **The L25 HARD STOP**, by its wording (M2-AC15-01 `first-visit-claim` on both attempts on one runner), **is not met**: this is M2-AC15-02, which has no classification. Its reason (a rate much higher than assumed) applies in substance, so QA asks the orchestrator to escalate it as a decision, not to treat it as a pass. No re-run to green.
 
 ### QA sign-off (arm64)
 - **M3-S6d: YES on arm64.** M3-AC24 and M3-AC25 pass every row at every layer: unit, integration (3 repeats each) and contract. The M3-S6, M3-S6c, M1-S4 and M1-S6 contract suites, full Jest and lint show no regression.
-- **x64:** pending CI.
+- **x64: NO for the run as a whole; YES for M3-S6d's criteria.** In `ci` 51149955034 and `e2e` 51149954918, every M3-AC24 and M3-AC25 row ran in the contract layer (185 of 185) and passed. The one red row is the M2-AC15-02 occurrence above, which S6d didn't cause. Whether that run is accepted for the merge is the orchestrator's decision under the escalation above.
