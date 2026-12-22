@@ -7,6 +7,16 @@
 //            The container is stopped; the documented block (packages/headless/README.md `sh restore-snapshot`) runs in a one-off
 //            container of the image, the form R-S7 §1 gives: exit 0. Afterwards the record names 3.7.0, the restored
 //            database.sqlite has the sha256 of the snapshot's profile/database.sqlite, and exactly one profile.before-restore-* exists.
+//   ac14-c2  The leak review on real components (VERIFY addition): the same volume boots again (a real `config --import` and
+//            `server start`), then, stopped, gets the record 3.7.0 and a clipper line `Request: GET /notes?token=<marker>` appended to
+//            the real log-clipper.txt (the supervisor truncates that file at each CLI start, ADR-0008 2026-12-19, and the snapshot is
+//            taken before the first child, so the line is there when tar runs). The image boots once more. In a one-off container,
+//            reporting only names and counts (never a value): no member is a top-level profile/log*.txt or under profile/tmp/; the
+//            marker's bytes are in no member; the snapshot's mode is 0600; the snapshot's settings.json holds an api.token. Reported,
+//            not asserted (R-S7 §7 includes them): the members holding that api.token and the sync password's core.
+import { randomBytes } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { createBack, createUser, execIn, gateFile, headlessImage, readFullPin, removeBack } from '../support/headless.ts';
 import type { Back, Headless, HeadlessStack, User } from '../support/headless.ts';
@@ -34,9 +44,9 @@ describe('M3-S7 the profile snapshot and the documented restore in the image (M3
 		return r.stdout;
 	};
 	// A one-off container of the image on the headless volume (the form of R-S7 §1), labelled for cleanup.
-	const oneOff = (env: Record<string, string>, script: string): { code: number | null; stdout: string; stderr: string } => {
+	const oneOff = (env: Record<string, string>, script: string, mounts: string[] = []): { code: number | null; stdout: string; stderr: string } => {
 		if (!h) throw new Error('no headless container');
-		const args = ['run', '--rm', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, '-v', `${h.volume}:/data`];
+		const args = ['run', '--rm', '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, '-v', `${h.volume}:/data`, ...mounts.flatMap(m => ['-v', m])];
 		for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
 		args.push('--entrypoint', 'sh', headlessImage(), '-eu', '-c', script);
 		const r = podman(args, { allowFail: true, timeoutMs: 5 * minute });
@@ -84,4 +94,48 @@ describe('M3-S7 the profile snapshot and the documented restore in the image (M3
 		const [recordLine, shaLine, asideCount] = after.stdout.split('\n');
 		expect({ record: JSON.parse(recordLine) as unknown, db: shaLine.split(' ')[0], movedAside: asideCount.trim() }).toEqual({ record: { cliVersion: '3.7.0' }, db: inSnapshot, movedAside: '1' });
 	}, 30 * minute);
+
+	test('ac14-c2 leak review: a snapshot of a profile the real image ran holds no log*.txt or tmp/ and no byte of a token planted in log-clipper.txt', async () => {
+		const hb = h as Headless;
+		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: user.email };
+		// The headless and the watcher have fixed addresses: the earlier ones stop first.
+		podman(['stop', '-t', '10', watch]);
+		const second = startGatewayHeadless(hs, { label: 's7b', volume: hb.volume, password: user.password, master: null, gateway: null, env });
+		const watch2 = startStatusWatch(hs, 's7b');
+		await waitReady(watch2, second);
+		podman(['stop', '-t', '10', second.name]);
+		podman(['stop', '-t', '10', watch2]);
+		const marker = `nstm3s7clipper${randomBytes(12).toString('hex')}`;
+		const planted = oneOff({ NST_MARKER: marker }, 'test -f /data/profile/log-clipper.txt && printf \'%s: Request: GET /notes?token=%s\\n\' "$(date -u +%H:%M:%S)" "$NST_MARKER" >> /data/profile/log-clipper.txt && printf \'{"cliVersion":"3.7.0"}\\n\' > /data/profile-version.json && chmod 600 /data/profile-version.json');
+		expect({ clipperThere: planted.code }).toEqual({ clipperThere: 0 });
+		const third = startGatewayHeadless(hs, { label: 's7c', volume: hb.volume, password: user.password, master: null, gateway: null, env });
+		const watch3 = startStatusWatch(hs, 's7c');
+		await waitReady(watch3, third);
+		podman(['stop', '-t', '10', third.name]);
+		// Only the password's [a-z0-9] core goes into the one-off container, as a read-only file.
+		const probe = join(dir as string, 'probe');
+		writeFileSync(probe, `${user.password.core}\n`, { mode: 0o444 });
+		const markerFile = join(dir as string, 'marker');
+		writeFileSync(markerFile, `${marker}\n`, { mode: 0o444 });
+		const report = oneOff({}, [
+			's=$(ls /data/snapshots/ | grep -E "^profile-3\\.7\\.0-" | sort | tail -1)',
+			'echo "mode $(stat -c %a "/data/snapshots/$s")"',
+			'mkdir /tmp/x && tar --zstd -xpf "/data/snapshots/$s" -C /tmp/x',
+			'echo "excluded $(tar --zstd -tf "/data/snapshots/$s" | grep -cE "^profile/(log[^/]*\\.txt|tmp/.+)$" || true)"',
+			'node -e "const s=require(\'/tmp/x/profile/settings.json\'); const t=s[\'api.token\']; if (typeof t===\'string\' && t.length>=16) process.stdout.write(t+\'\\n\')" > /tmp/tokens',
+			'echo "settings-token $(wc -l < /tmp/tokens)"',
+			'echo "marker-in-tar $(tar --zstd -xOf "/data/snapshots/$s" | grep -acF -f /nst/marker || true)"',
+			'cd /tmp/x && find . -type f | sort | while read -r f; do',
+			'  if grep -aqF -f /nst/marker "$f"; then echo "marker-in ${f#./}"; fi',
+			'  if [ -s /tmp/tokens ] && grep -aqF -f /tmp/tokens "$f"; then echo "token-in ${f#./}"; fi',
+			'  if grep -aqF -f /nst/probe "$f"; then echo "password-in ${f#./}"; fi',
+			'done',
+		].join('\n'), [`${probe}:/nst/probe:ro,Z`, `${markerFile}:/nst/marker:ro,Z`]);
+		expect({ code: report.code, stderr: report.code === 0 ? '' : redact(report.stderr).slice(-800) }).toEqual({ code: 0, stderr: '' });
+		const out = report.stdout.split('\n').filter(l => l !== '');
+		const field = (k: string): string | undefined => out.find(l => l.startsWith(`${k} `))?.slice(k.length + 1);
+		// The report, for the test plan's leak review (names and counts only).
+		process.stdout.write(`ac14-c2 report:\n${out.map(l => `  ${l}`).join('\n')}\n`);
+		expect({ mode: field('mode'), excluded: field('excluded'), settingsToken: field('settings-token'), markerInTar: field('marker-in-tar'), markerIn: out.filter(l => l.startsWith('marker-in ')) }).toEqual({ mode: '600', excluded: '0', settingsToken: '1', markerInTar: '0', markerIn: [] });
+	}, 40 * minute);
 });

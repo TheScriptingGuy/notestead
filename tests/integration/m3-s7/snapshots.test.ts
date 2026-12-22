@@ -28,6 +28,8 @@
 //   ac14-i06 a profile with a database.sqlite (made by the real CLI) and no record → one profile-unknown-<ts>.tar.zst at the first boot,
 //            and the record names the CLI version. ac14-i06b: a record that is `{` → the same, with the one line
 //            `profile-version.json unreadable; snapshot as unknown`.
+//   ac14-i06c a recorded version that would leave snapshots/ (`../../nstm3s7-escape`) is named `unknown` (VERIFY addition: the SE's
+//            path-safety rule, accepted): one profile-unknown-<ts>.tar.zst, nothing written outside snapshots/.
 //   ac14-i07 the crash loop: after a 3.7.1 boot, three 3.7.2 boots of which the first crashes its `server start` (never ready, stopped
 //            by the test) leave exactly one profile-3.7.1-*. NEG: the record names 3.7.2 already after the crashed boot.
 //   ac14-i08 NEG failures: (a) `snapshots` is a regular file → exit 73 with `cannot create the snapshot directory <path> (not a
@@ -37,6 +39,8 @@
 //   ac14-i09 what the tar holds: planted log-clipper.txt (a marker), log.txt, log-database.txt and tmp/x are not in it; every member is
 //            under profile/; no marker's bytes are anywhere in the decompressed tar. Control: profile/database.sqlite and a planted
 //            profile/resources/<file> are.
+//   ac14-i10 R-S7 §10's done line: exactly one `profile snapshot written: <name> (<n> bytes, <s> s)` naming the new file and its size.
+//            NEG: none on a boot with the same version.
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -413,6 +417,14 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		expect({ snapshots: listSnapshots().map(n => snapshotName('unknown').test(n)), record: recorded(), lines: said.length }).toEqual({ snapshots: [true], record: '3.7.1', lines: 1 });
 	});
 
+	test('ac14-i06c a recorded version that would leave snapshots/ is named unknown: one profile-unknown-<ts>.tar.zst, nothing outside snapshots/', async () => {
+		realProfile();
+		writeFileSync(record, '{"cliVersion":"../../nstm3s7-escape"}\n');
+		const outside = (): string[] => [dir, data].flatMap(d => readdirSync(d).filter(n => n.includes('nstm3s7-escape')));
+		await runImage('3.7.1');
+		expect({ snapshots: listSnapshots().map(n => snapshotName('unknown').test(n)), entries: listAll().length, outside: outside(), record: recorded() }).toEqual({ snapshots: [true], entries: 1, outside: [], record: '3.7.1' });
+	});
+
 	test('ac14-i07 a crash-looping new image snapshots once: 3.7.1, then three 3.7.2 boots (the first crashing its server start) leave one profile-3.7.1-*; NEG: the record names 3.7.2 after the crash', async () => {
 		await runImage('3.7.1');
 		// The 3.7.1 boot made server start 1; the first 3.7.2 boot's server starts crash.
@@ -477,5 +489,17 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		expect({ excluded: normal.filter(m => /^profile\/log[^/]*\.txt$/.test(m) || m === 'profile/tmp' || m.startsWith('profile/tmp/')) }).toEqual({ excluded: [] });
 		expect(Object.fromEntries(Object.entries(markers).map(([k, v]) => [k, tar.includes(Buffer.from(v))]))).toEqual({ clipper: false, log: false, dblog: false, tmp: false });
 		expect({ database: normal.includes('profile/database.sqlite'), resource: normal.includes('profile/resources/0123456789abcdef0123456789abcdef.bin') }).toEqual({ database: true, resource: true });
+	});
+
+	test('ac14-i10 the done line: one `profile snapshot written: <name> (<n> bytes, <s> s)` naming the new file and its size; NEG: none at the same version', async () => {
+		await runImage('3.7.1');
+		const done = (): string[] => lines.filter(l => l.includes('profile snapshot written'));
+		expect({ firstBoot: done().length }).toEqual({ firstBoot: 0 });
+		await runImage('3.7.1');
+		expect({ sameVersion: done().length }).toEqual({ sameVersion: 0 });
+		await runImage('3.7.2');
+		const [name] = listSnapshots();
+		const said = done().map(l => /profile snapshot written: (\S+) \((\d+) bytes, (\d+(?:\.\d+)?) s\)$/.exec(l));
+		expect({ lines: said.length, name: said[0]?.[1], bytes: Number(said[0]?.[2]) }).toEqual({ lines: 1, name, bytes: statSync(join(snapshots, name)).size });
 	});
 });
