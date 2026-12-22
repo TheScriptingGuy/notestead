@@ -91,5 +91,7 @@ describe('A2: the next attempt after a 429 waits max(backoff, Retry-After) (fake
 				.toEqual({ given, checks: 2, gapOk: true });
 			await h.cleanup();
 		}
-	});
+		// Real-time budget, not behaviour: the test advances the fake clock ~7.2 million ms over two boots (~1.06 s of CPU alone on
+		// the Pi), and Jest's default 5 s was exceeded under the full suite's parallel load (docs/test-plans/M3-S6c.md §VERIFY).
+	}, 60_000);
 });

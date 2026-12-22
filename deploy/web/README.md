@@ -74,8 +74,10 @@ request to the CLI's REST Data API ([ADR-0003](../../docs/adr/0003-headless-cli-
 - **Routes:** `ping`, `notes`, `folders`, `tags`, `resources`, `search`, `events`, `revisions`. Everything else under `/api` is a 404.
 - **Limitation L31:** the gateway sends no CORS headers, so a browser page on another origin can't call it. Use it from servers, scripts and
   AI clients.
-- **Not for the tunnel yet (O19 = B):** the gateway is for the LAN only. A later story (M3-S6c) will enforce that; until it lands, don't
-  expose `/api` through a Cloudflare Tunnel or any public front.
+- **LAN only (O19 = B, ADR-0003 A15, A17):** `web` serves the gateway only to a client whose TCP peer is not in `TRUSTED_PROXIES`. A request
+  that arrives through a trusted front proxy (a Cloudflare Tunnel's `cloudflared`, a reverse proxy) gets exactly the answer `web` gives with
+  the gateway off, a plain 404 with no sign that the gateway exists, whatever headers it carries (the check uses the connection's address,
+  not `CF-Connecting-IP` or any header). Keep every front proxy's address in `TRUSTED_PROXIES`. For remote automation use `/mcp`, not `/api`.
 
 ## First login
 The first time the web app runs in a browser, it adds upstream's welcome notebook, **Welcome!**, to your account.

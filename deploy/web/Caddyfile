@@ -131,6 +131,10 @@
 	@data_api {
 		path /api /api/*
 		expression `'{$DATA_API_GATEWAY_MODE}' == 'on'`
+		# ADR-0003 A15 §1, A17 §1: LAN only. A request whose TCP peer is a trusted front proxy (tunnel, reverse proxy) never enters this
+		# route: it falls through to the static handler below, so its answer is the one the gateway-off `web` gives. The peer address is
+		# used, never client_ip or a header (a trusted peer forwards whatever the outside client sent). Same list as trusted_proxies.
+		not remote_ip {$TRUSTED_PROXIES}
 	}
 	handle @data_api {
 		header Cache-Control "no-store, no-transform"
