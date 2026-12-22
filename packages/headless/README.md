@@ -110,7 +110,10 @@ With `DATA_API_GATEWAY=true` the same endpoint serves `/api` and `/api/*`, and `
   `body_html`, `image_data_url` or `base_url` contains `file:` (any case, also spelled with JSON escapes, HTML entities, `%20`, `%28`, `%29`,
   tab, LF or CR inside), because upstream's `POST /notes` copies such files into the note. A multipart `POST /notes` is refused (400) too, and
   a field that is too deeply nested to check is refused. Way out: create the note without that field, then set it with `PUT /notes/:id`, which
-  never downloads files. Prose such as `Profile: x` does not match.
+  never downloads files. The check is textual, so prose that merely contains `file:` (for example `Profile: x`) is refused too (a known false
+  positive, ADR-0003 A14 §7): create the note without `body`, then set `body` with `PUT /notes/:id`. `http(s):` image URLs are accepted (L32,
+  ADR-0003 A15): confine the container's egress if that matters. The gateway is for the LAN only (O19 = B); S6c enforces it, so until then
+  don't publish `/api` through a tunnel or a public front.
 - **Log:** one line per request, `gateway <METHOD> <path> <status> <ms> ms`, no query.
 
 ## How a successful sync is recognised
