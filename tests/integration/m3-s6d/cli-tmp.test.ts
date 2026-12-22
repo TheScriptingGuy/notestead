@@ -14,6 +14,11 @@
 //   ac25-i2  CONTROL of the start-up removal: a file, a dot file, a non-empty subdirectory and a symlink to a file outside, planted in
 //            cliTmpDir before the supervisor starts, are gone once /healthz reads `ready`; the first CLI child saw an empty
 //            directory; the symlink's target outside is untouched.
+//   ac25-i4  (ADR-0003 A18 §2) an existing cliTmpDir with mode 0755 (planted, with an entry) reads 0700 at ready.
+//   ac25-i5  NEG (A18 §2): a cliTmpDir that is a symlink to a directory holding a marker: the supervisor logs
+//            `cannot create the CLI temp directory <cliTmpDir> (not a directory)` and exits 73 before any CLI child starts; it never
+//            follows the link: the marker is still there with its content and mode, and the target directory's mode is unchanged.
+//            Control: the same boot with cliTmpDir absent starts CLI children (ac25-i1).
 //   ac25-i3  after a POST /resources of a 3 000 000-byte marker file, sup-tmp holds no file of that size and cliTmpDir holds one
 //            (NEG: upstream's leak, made visible where we put it); it is still there while the server runs. After the next cycle
 //            cliTmpDir is empty, the cycle's first CLI child (started after the old server had ended) saw it empty, and the
@@ -21,7 +26,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { get } from 'node:http';
 import { createServer } from 'node:net';
@@ -184,9 +189,9 @@ describe('M3-S6d the CLI\'s temp files live on the data volume and are removed e
 		return readFileSync(p, 'utf8').trim().split('\n').filter(l => l !== '').map(l => JSON.parse(l) as Rec);
 	};
 
-	const boot = async (): Promise<ExpectedSupervisor> => {
+	const start = async (): Promise<ExpectedSupervisor | null> => {
 		writeFileSync(join(profileDir, 'control.json'), '{}');
-		const s = await runSupervisor({
+		return runSupervisor({
 			env,
 			cliBinPath: fixtureCli,
 			secretsDir,
@@ -201,6 +206,10 @@ describe('M3-S6d the CLI\'s temp files live on the data volume and are removed e
 			write: (line: string) => lines.push(line),
 			exit: (code: number) => exits.push(code),
 		});
+	};
+
+	const boot = async (): Promise<ExpectedSupervisor> => {
+		const s = await start();
 		if (!s) throw new Error(`runSupervisor returned null; log:\n${lines.join('\n')}`);
 		sup = s;
 		const { port } = s.health.address() as AddressInfo;
@@ -319,5 +328,38 @@ describe('M3-S6d the CLI\'s temp files live on the data volume and are removed e
 				.toEqual({ round, oldServerEnded: true, startedAfterIt: true, sawEntries: [] });
 			expect(sha(await readBack(s, id))).toBe(sha(file));
 		}
+	});
+
+	test('ac25-i4 an existing cliTmpDir with mode 0755 reads 0700 at ready', async () => {
+		mkdirSync(cliTmp);
+		chmodSync(cliTmp, 0o755);
+		writeFileSync(join(cliTmp, 'upload_planted'), 'x');
+		expect((statSync(cliTmp).mode & 0o777).toString(8)).toBe('755');
+		await boot();
+		expect({ mode: (statSync(cliTmp).mode & 0o777).toString(8), realDirectory: lstatSync(cliTmp).isDirectory(), entries: readdirSync(cliTmp) }).toEqual({ mode: '700', realDirectory: true, entries: [] });
+	});
+
+	test('ac25-i5 NEG a cliTmpDir that is a symlink to a directory: exit 73 with the line, before any CLI child; the link is never followed', async () => {
+		const target = join(dir, 'link-target');
+		mkdirSync(target);
+		chmodSync(target, 0o755);
+		writeFileSync(join(target, 'marker'), 'nstm3s6d marker');
+		chmodSync(join(target, 'marker'), 0o644);
+		symlinkSync(target, cliTmp);
+		const s = await start();
+		if (s) sup = s;
+		await waitFor('the supervisor to exit', async () => (exits.length > 0 ? true : undefined), { timeoutMs: 30_000, intervalMs: 50, failFast: () => (exits.length === 0 && records('pids.jsonl').length > 0 ? 'a CLI child started' : undefined) })
+			.catch(error => {
+				throw new Error(`${(error as Error).message}: it did not refuse the symlinked cliTmpDir (exits ${JSON.stringify(exits)}; CLI children ${records('pids.jsonl').length}; log tail:\n${lines.slice(-10).join('\n')})`);
+			});
+		const line = `cannot create the CLI temp directory ${cliTmp} (not a directory)`;
+		expect({ exits, refusalLines: lines.filter(l => l.endsWith(line)).length, cliChildren: records('pids.jsonl') }).toEqual({ exits: [73], refusalLines: 1, cliChildren: [] });
+		expect({
+			stillALink: lstatSync(cliTmp).isSymbolicLink(),
+			targetEntries: readdirSync(target),
+			marker: readFileSync(join(target, 'marker'), 'utf8'),
+			markerMode: (statSync(join(target, 'marker')).mode & 0o777).toString(8),
+			targetMode: (statSync(target).mode & 0o777).toString(8),
+		}).toEqual({ stillALink: true, targetEntries: ['marker'], marker: 'nstm3s6d marker', markerMode: '644', targetMode: '755' });
 	});
 });

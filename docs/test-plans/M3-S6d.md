@@ -54,6 +54,8 @@ The integration rows are in `tests/integration/m3-s6d/cli-tmp.test.ts`. A contra
 | | `ac25-c1` (contract, first part) | `/data/cli-tmp` has mode `700` at ready. The running `server start` process has `TMPDIR=/data/cli-tmp` in `/proc/<pid>/environ`, and the supervisor's process does not. Only `TMPDIR` lines are read, inside the container | n/a | n/a |
 | Before any CLI process starts while none is running (the supervisor's start), every entry is removed. **Control:** a file planted before the start is gone once `/healthz` reads `ready` | `ac25-i2` | Planted before the start: a file, a dot file, a non-empty subdirectory, and a symlink to a file outside. All are gone once `/healthz` reads `ready`, and the first CLI child saw an empty directory | is the control. The symlink's target outside is untouched: removal unlinks, it never follows (Q-S6d-3) | n/a |
 | | `ac25-c1` (contract, control) | Planted in `/data/cli-tmp` (a file, a dot file, a subdirectory) by the container's user while the entrypoint is gated. All are gone at ready | is the control | n/a |
+| *(A18 §2)* An existing `/data/cli-tmp` is set to `0700` | `ac25-i4` | A `cliTmpDir` planted with mode `0755` and one entry reads `0700` at ready, is still a real directory, and is empty | the planted mode `755` is checked before the boot | n/a |
+| *(A18 §2)* **NEG:** a path that is not a real directory (here a symlink to a directory holding a marker) gives the line `cannot create the CLI temp directory <path> (not a directory)` and exit 73, before any CLI child starts, without following it | `ac25-i5` | `cliTmpDir` is a symlink to a `0755` directory holding a `0644` marker. The supervisor exits 73 (once), logs the line once (in this test the path is the test's own `cliTmpDir`; in the image it is `/data/cli-tmp`), and `pids.jsonl` holds no CLI child. The wait fails fast if a child starts | is the NEG. `ac25-i1` is the control: an absent `cliTmpDir` starts CLI children | the link is still a link; the target holds only the marker, with the same content and mode `644`; the target directory's mode is still `755` |
 | … and in each cycle after the server has stopped. **Check:** after a multipart `POST /resources` of a 3 000 000-byte marker file, `/tmp` holds no file of that size and `/data/cli-tmp` holds one (the **NEG**). After the next cycle `/data/cli-tmp` is empty, and the resource still reads back with an equal sha256 | `ac25-i3` | After an upload of a 3 000 000-byte marker: `sup-tmp` holds no file of that size, and `cliTmpDir` holds one with the marker's sha256 while the server runs. After `requestSync('manual')`: `cliTmpDir` is empty, and the cycle's first child started after the old server had ended and saw it empty. Twice (two uploads, two cycles) | **NEG:** the leaked file in `cliTmpDir` is upstream's leak, made visible where we put it. Before the feature it is in `sup-tmp`, the tmpfs stand-in | the resource reads back with the original sha256 |
 | | `ac25-c1` (contract) | The AC's check, literally, in the image: the upload goes through `web`'s gateway; `find /tmp -xdev -size 3000000c` finds nothing; `/data/cli-tmp` holds one such file. The cycle comes from the upload's write debounce, and it is waited for on `/healthz` (a later `ready` with a new `lastSync`). Then `/data/cli-tmp` is empty | the NEG as in the AC | `GET /api/resources/:id/file` through the gateway returns the original sha256 |
 
@@ -70,7 +72,7 @@ The integration rows are in `tests/integration/m3-s6d/cli-tmp.test.ts`. A contra
 - **Memory measurements** (RSS under concurrent uploads). A15 §4's sizing is arithmetic, and S3's baseline is a measured number. The budget's behaviour is what M3-AC24 asks for.
 - **MCP's `attach_file`.** It inherits M3-AC25 through the CLI's `TMPDIR`, and M4's stories test it.
 - **SQLite's temp files** follow `TMPDIR` too (A15 §4 (a)). No row: they are transient and not observable reliably.
-- **The guard's cost (lead nit N1, M3-S6b r2).** Neither AC asks for a bound; see Q-S6d-1.
+- **The guard's cost (lead nit N1, M3-S6b r2).** Neither AC asks for a bound. ADR-0003 A18 §1 accepts it as limitation **L33**, with the AC of a future story kept ready there; see Q-S6d-1.
 
 ## Secrets and data
 - The gateway token is generated per run (`makeGatewayToken`, `newGatewayToken`).
@@ -105,9 +107,14 @@ The integration rows are in `tests/integration/m3-s6d/cli-tmp.test.ts`. A contra
   - integration 4/4 (`s6d-int-proto.log`);
   - the image built with it, `ac25-c1` 1/1 in 371 s (`contract-proto.log`);
   - a mutant that empties the directory only at the start fails `ac25-i3` with the upload still in `cliTmpDir` (`s6d-int-mut.log`).
+- **A18 rows (`ac25-i4`, `ac25-i5`, at `39d5f2b` + these tests; `test-results/s6d-red-qa/a18-red.log`).** Both FAIL:
+  - `ac25-i4`: mode `755` and the planted entry still there at ready.
+  - `ac25-i5`: "a CLI child started: it did not refuse the symlinked cliTmpDir (exits []; CLI children 1)".
+
+  With a throwaway prototype (an `lstat` check before `mkdir`/`chmod`, reverted), the whole integration file passes 6/6 (`a18-proto.log`).
 - **Harness bug found and fixed while doing this:** right after boot the fake clock still reads the instant of the initial sync, so `ac24-02`'s "arms nothing" now counts sync starts instead of filtering them by time.
 
-## Disputes / questions
+## Disputes / questions (ruled by ADR-0003 A18, 2026-12-22)
 ### Q-S6d-1: lead nit N1 (the A16 guard costs about 2.1 s of synchronous work for an adversarial 10 MiB field)
 **Not covered, by the AC text.** M3-AC24 bounds memory (bytes in flight). It says nothing about event-loop time, and M3-AC25 is about temp files. So no S6d row asserts a guard-cost bound.
 
@@ -117,13 +124,21 @@ A bound would be testable as a unit row with a real clock ("`/healthz` answers w
 
 **For the orchestrator:** route this to the architect as a possible follow-up story; QA writes the row once an AC names the bound.
 
+**Ruled (A18 §1):** accepted as limitation **L33**. There is no bound in S6d and no story now. A18 §1 names what would make it a story, and keeps that story's AC ready. QA's not-covered note stands.
+
 ### Q-S6d-2: an existing `/data/cli-tmp` with a wider mode
 The AC says the supervisor "creates `/data/cli-tmp` with mode `0700`". It does not say whether an existing directory with another mode is set to `0700`, as the supervisor does for the profile directory (`chmodSync`). The rows create it absent (`ac25-i1`) or plant it with `0700` (`ac25-i2`, `ac25-c1`), so they don't depend on the answer.
 
 **QA's reading:** setting it to `0700` would match the profile directory and ADR-0008. A row is added if the architect says so.
 
+**Ruled (A18 §2):** an existing directory is set to `0700`. If the path is not a real directory (a file, or a symlink, even to a directory), the supervisor logs `cannot create the CLI temp directory /data/cli-tmp (not a directory)` and exits 73 before any CLI child starts, never following it. **Done:** `ac25-i4` and `ac25-i5`.
+
 ### Q-S6d-3: entries that are symlinks
 `ac25-i2` asserts that a symlink planted in the directory is removed and its target outside is untouched. "Every entry is removed" means the entry itself, never what it points to. QA reads this as implied by A15 §4 (a) and ADR-0008; the row stays unless the architect rules otherwise.
 
+**Confirmed (A18 §3).** `ac25-i2` stands.
+
 ### Q-S6d-4: "the client has gone and any forward has ended"
 `ac24-08` checks that the reservation of a client that left mid-forward is released. It does not check that the release waits for the forward to end, because the gateway destroys the forward when the client goes (`forward`'s `res` `close` handler) and the gap is not observable without a further seam. QA accepts this; no seam is requested.
+
+**Confirmed (A18 §4).** A reservation is released once the exchange with the client is over *and* the gateway's own handling has settled. A request queued during a cycle whose client leaves keeps its reservation until its queue entry settles. No row; `ac24-08` and `ac24-08b` stand. A18 §5 accepts both seams.
