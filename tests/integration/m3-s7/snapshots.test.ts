@@ -39,6 +39,8 @@
 //   ac14-i09 what the tar holds: planted log-clipper.txt (a marker), log.txt, log-database.txt and tmp/x are not in it; every member is
 //            under profile/; no marker's bytes are anywhere in the decompressed tar. Control: profile/database.sqlite and a planted
 //            profile/resources/<file> are.
+//   ac14-i11 NEG the documented block refuses an archive without profile/ before it moves anything (lead r1 M1): exit non-zero, the
+//            live profile in place byte for byte, no profile.before-restore-*, the record unchanged, no restore.tmp left.
 //   ac14-i10 R-S7 §10's done line: exactly one `profile snapshot written: <name> (<n> bytes, <s> s)` naming the new file and its size.
 //            NEG: none on a boot with the same version.
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
@@ -502,4 +504,29 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		const said = done().map(l => /profile snapshot written: (\S+) \((\d+) bytes, (\d+(?:\.\d+)?) s\)$/.exec(l));
 		expect({ lines: said.length, name: said[0]?.[1], bytes: Number(said[0]?.[2]) }).toEqual({ lines: 1, name, bytes: statSync(join(snapshots, name)).size });
 	});
+
+	test('ac14-i11 NEG the documented block refuses an archive without profile/ before moving anything: the live profile stays in place, unchanged', async () => {
+		await runImage('3.7.1');
+		writeFileSync(join(profileDir, 'database.sqlite'), 'nst-m3s7 live database');
+		mkdirSync(join(profileDir, 'resources'), { recursive: true });
+		writeFileSync(join(profileDir, 'resources', 'live.bin'), 'nst-m3s7 live attachment');
+		// A snapshot-shaped name whose archive holds `other/`, not `profile/` (not made by us, or a truncated one that still extracts).
+		const staging = join(dir, 'staging');
+		mkdirSync(join(staging, 'other'), { recursive: true });
+		writeFileSync(join(staging, 'other', 'database.sqlite'), 'nst-m3s7 foreign');
+		const archive = join(snapshots, 'profile-3.7.0-20261223T000000Z.tar.zst');
+		const made = spawnSync('tar', ['--zstd', '-C', staging, '-cf', archive, 'other'], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+		expect({ made: made.status, stderr: made.stderr }).toEqual({ made: 0, stderr: '' });
+		const before = { tree: shaTree(profileDir), record: recordText(), entries: readdirSync(data).sort() };
+		const restore = spawnSync('sh', ['-eu', '-c', documentedRestore()], { cwd: data, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: { PATH: process.env.PATH, SNAPSHOT: archive, DATA: data } });
+		expect({ refused: restore.status !== 0 && restore.status !== null }).toEqual({ refused: true });
+		expect({
+			profileInPlace: existsSync(join(profileDir, 'database.sqlite')),
+			tree: existsSync(profileDir) ? shaTree(profileDir) : {},
+			movedAside: readdirSync(data).filter(n => n.startsWith('profile.before-restore-')),
+			record: recordText(),
+			entries: readdirSync(data).sort(),
+		}).toEqual({ profileInPlace: true, tree: before.tree, movedAside: [], record: before.record, entries: before.entries });
+	});
 });
+
