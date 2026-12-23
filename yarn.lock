@@ -4193,6 +4193,12 @@ __metadata:
   languageName: node
   linkType: hard
 
+"data-api-client@npm:0.0.0, data-api-client@workspace:packages/data-api-client":
+  version: 0.0.0-use.local
+  resolution: "data-api-client@workspace:packages/data-api-client"
+  languageName: unknown
+  linkType: soft
+
 "datauri@npm:4.1.0":
   version: 4.1.0
   resolution: "datauri@npm:4.1.0"
@@ -5642,8 +5648,10 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "headless@workspace:packages/headless"
   dependencies:
+    data-api-client: "npm:0.0.0"
     entities: "npm:4.5.0"
     joplin: "npm:3.7.1"
+    mcp: "npm:0.0.0"
   languageName: unknown
   linkType: soft
 
@@ -7396,6 +7404,15 @@ __metadata:
   checksum: 10c0/7579ff94e899e2f76ab64491d76cf606274c874d8f2af4a442c016bd85688927fcfca157ba6bf74b08e9439dc010b248ce05b96cc7c126a354c3bae7fcb48b7f
   languageName: node
   linkType: hard
+
+"mcp@npm:0.0.0, mcp@workspace:packages/mcp":
+  version: 0.0.0-use.local
+  resolution: "mcp@workspace:packages/mcp"
+  dependencies:
+    "@modelcontextprotocol/sdk": "npm:1.32.2"
+    data-api-client: "npm:0.0.0"
+  languageName: unknown
+  linkType: soft
 
 "md5-file@npm:5.0.0":
   version: 5.0.0

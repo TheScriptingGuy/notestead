@@ -67,7 +67,14 @@ const sendJson = (res: ServerResponse, code: number, body: unknown, headOnly: bo
 
 export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void;
 
-export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallAfterMs: number = defaultStallAfterMs, gateway?: RequestHandler) => (req: IncomingMessage, res: ServerResponse): void => {
+// The MCP endpoint (ADR-0004 R-M4 §1) is exactly `/mcp`, with or without a query.
+export const isMcpPath = (target: string): boolean => target.split('?')[0] === '/mcp';
+
+export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallAfterMs: number = defaultStallAfterMs, gateway?: RequestHandler, mcp?: RequestHandler) => (req: IncomingMessage, res: ServerResponse): void => {
+	if (mcp && isMcpPath(req.url ?? '/')) {
+		mcp(req, res);
+		return;
+	}
 	if (gateway && isGatewayPath(req.url ?? '/')) {
 		gateway(req, res);
 		return;
@@ -90,11 +97,11 @@ export const handleRequest = (status: () => SyncStatus, info: StatusInfo, stallA
 	sendJson(res, code, body, headOnly);
 };
 
-export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; info: StatusInfo; stallAfterMs?: number; gateway?: RequestHandler }): Promise<Server> => {
-	const server = createServer(handleRequest(options.status, options.info, options.stallAfterMs, options.gateway));
-	// Short timeouts: the endpoint answers at once, and nothing should hold sockets open. With the gateway a client may upload a
+export const startHealthServer = (options: { host: string; port: number; status: () => SyncStatus; info: StatusInfo; stallAfterMs?: number; gateway?: RequestHandler; mcp?: RequestHandler }): Promise<Server> => {
+	const server = createServer(handleRequest(options.status, options.info, options.stallAfterMs, options.gateway, options.mcp));
+	// Short timeouts: the endpoint answers at once, and nothing should hold sockets open. With the gateway or MCP a client may upload a
 	// body for a while (A14 §6): the whole request may take 5 minutes, but the headers must still arrive within 10 s.
-	server.requestTimeout = options.gateway ? 300_000 : 10_000;
+	server.requestTimeout = options.gateway || options.mcp ? 300_000 : 10_000;
 	server.headersTimeout = 10_000;
 	server.keepAliveTimeout = 5_000;
 	return new Promise((resolve, reject) => {
