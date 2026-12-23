@@ -10,13 +10,13 @@ QA specialist, 2026-12-23. Written on `feat/M3-S9-egress-confinement` at `9f2007
   - Gated Chromium E2E: 92/92 at attempt 1 on both.
 - **M3-AC10 (S9):** PASS on the Pi and on both CI runners at `aef3bb8`: ci `51320423116`, e2e `51320423126`. That run's only x64 contract failure was M3-S1's `ac2-sigterm-syncing`. It is classified as a test-side measurement (`M3-S1.md` Finding F2), with no supervisor defect, so it does not block S9.
 - **Gaps in the record** (§2.1): M3-S2 and M3-S3 signed off with an x64 condition on their final heads, and those rows were never written into their plans. The `3694571` run above meets both conditions. Both plans now say so (G1, G2).
-- **Ties** (the audit of every e2e run from 2026-12-16 to 2026-12-23, §3): **no HARD STOP condition is met.**
+- **Ties** (the audit of every e2e run from 2026-12-16 to 2026-12-23, §3, with the top-ups of §3.3 and §3.6): **no HARD STOP condition is met.**
   - **L20:** 19 occurrences with the top-up, x64 10 and arm64 9. No run had more than one per runner; at most two in a run (50775273915, 51284171398).
   - **L25:** 4 since `m2-done` (x64 3, arm64 1), a total of 10.
   - **L26:** 0.
   - **M2-AC15-02 (outside the tie):** 9 x64 runs with the top-up, none classifiable.
-  - **M3-S1 `ac2-sigterm-syncing` (contract, not a tie):** 2 x64 failures, a test-side tracer measurement (Finding F2; fix proposed).
-  - **FLAKE-1 reopen trigger:** 4 more, all x64.
+  - **M3-S1 `ac2-sigterm-syncing` (contract, not a tie):** 2 x64 failures, a test-side tracer measurement (Finding F2). **The fix has landed** on `main` (`e138819`). It passes on both CI runners (ci 51356045612, e2e 51356045788 on `45eaa0c`) and on every later run (§3.6).
+  - **FLAKE-1 reopen trigger:** 5 more, all x64 (one is nightly 51306718797's 1407 s `unknown` attempt, whose retry the step's budget cut off; r1 C1).
   - **Not recorded before this audit:** 17 of the 18 L20 occurrences, 3 of the 4 L25 occurrences, 6 of the 7 M2-AC15-02 runs and all 4 triggers.
 - **Test ownership:** all 69 commits to `tests/` from `m2-done` to `9f2007d` (merges excluded) carry `Agent: qa-specialist`.
 
@@ -85,6 +85,7 @@ Columns:
 - **Scripts:** M2's `parse.py`, `l20.py` and `summ.py`, unchanged, plus `block.py`, which prints one failure block. They are in `…/m3-closeout/tools/` and ran with `python3 -I` from outside the data directory.
 - **Output:** `…/m3-closeout/out/`: `parsed.txt`, `l20.tsv` and `summ.tsv`.
 - **Counting rules:** M2's (`M2-closeout.md` §1), with the user's decision of 2026-12-16: every run counts, nightlies included, and L20's third-occurrence HARD STOP applies on x64 too.
+- **Sweep step, added after r1 (P3):** for the window, list every failing test of every layer on `main` pushes and nightlies, and read each one. That covers Jest (`ci.yml`), contract and E2E (`e2e.yml`). The tie scripts parse only Playwright blocks, which is how C1, C2 and F2 were missed at first. §3.4 holds the result.
 
 ### 3.1 Counts
 | Tie / item | x64 (`ubuntu-26.04`) | arm64 (`ubuntu-26.04-arm`) | HARD STOP? | Runs |
@@ -105,13 +106,13 @@ Columns:
 - **The FLAKE-1 trigger:** 4 x64 occurrences in 60 (6.7 %), on top of M2's 3. All are x64, and all are the two shapes already known.
 
 ### 3.3 Top-up (QA, 2026-12-23): e2e 51320423126 (S9, `aef3bb8`) and nightly 51306718797 (`main`, `a7447fb`)
-Same method and scripts; the logs are in `…/m3-closeout/logs/`. `main` 51329922362 was still running and is not counted.
+Same method and scripts; the logs are in `…/m3-closeout/logs/`. `main` 51329922362 was still running here; it is counted in §3.6.
 
 | Item | 51320423126 x64 | 51320423126 arm64 | 51306718797 x64 | 51306718797 arm64 |
 |---|---|---|---|---|
-| Gated Chromium | 90 passed, 2 flaky | 92 passed | 96 passed, 1 flaky, 1 did not run | 98 passed |
+| Gated Chromium | 90 passed, 2 flaky | 92 passed | 96 passed, 1 flaky (M2-AC15-02), 1 did not run: M2-AC16-03's retry. The step hit its 3300 s budget (`Timed out waiting 3300s for the test suite to run`, `96 passed (55.0m)`); **the run is red for that** | 98 passed |
 | L20 | **1**: M2-AC19-E02, attempt 1 | 0 | 0 | 0 |
-| L25 / L26 / FLAKE-1 trigger | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| L25 / L26 / FLAKE-1 trigger | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / **1**: M2-AC16-03 attempt 1 failed after **1407 s** with the verdict `unknown` ((i) a reload requested: seen; (ii) the old version redundant and the new one activating or activated: missing; (iii) no main-frame navigation committed within 60 s: seen). The retry never started | 0 / 0 / 0 |
 | M2-AC15-02 cache-fill | **1**, attempt 1; not classifiable (`aef3bb8` predates `5278d18`) | 0 | **1**, attempt 1; not classifiable (`a7447fb` predates it) | 0 |
 | Contract | 196/197: `ac2-sigterm-syncing` (M3-S1 F2) | 197/197 | (not swept) | (not swept) |
 
@@ -120,18 +121,56 @@ Same method and scripts; the logs are in `…/m3-closeout/logs/`. `main` 5132992
 - **L25:** x64 3, arm64 1. No HARD STOP.
 - **L26:** 0.
 - **M2-AC15-02:** x64 9 (14.5 %; 5 on `main`), arm64 0.
-- **FLAKE-1 trigger:** x64 4, arm64 0.
+- **FLAKE-1 trigger:** x64 5, arm64 0. (r1 C1: §3.3 first read the nightly as 0. The `did not run` test was this trigger's retry.)
+- **A new failure shape, for FLAKE-1:** an M2-AC16-03 attempt that lasts 1407 s (23.5 min, against about 160 s normally), then uses up the gated step's 3300 s budget, so the retry can't run. Recorded in `FLAKE-1.md`.
 
 **M3-S1 `ac2-sigterm-syncing`, a contract test, not a tie:** x64 2, in 50783072839 (`main` nightly) and 51320423126; arm64 0. Contract failures were not swept in §3.1, so the earlier contract record covers only the `ac2-sigterm-*` grep made for Finding F2.
 
+### 3.4 Contract and Jest failures on `main` and nightlies (r1 C2; the sweep step of §3.0)
+**Swept:** the 20 `ci.yml` runs on `main` since `m2-done` (`…/m3-closeout/ci-main-runs.tsv`; 18 success, 1 failure, 1 running), and the contract layer of the 19 `main` e2e runs with logs (18 in §3.1, plus nightly 51306718797). This matches the lead's sweep of 136 logs.
+
+| Run | Layer, runner | Test | Classification |
+|---|---|---|---|
+| ci **51313021672** (`main`, `b04266e`, a docs-only commit, 2026-12-23) | Jest integration, arm64 | `tests/integration/m3-s7/snapshots.test.ts` `ac14-i05`, line 393: the "other device" real-CLI batch (`sync`, `use`, `mknote`, `sync` on a fresh profile against the filesystem target) **exited 1** (`otherDevice: 1`, expected 0). The steps before it passed: the documented restore, the old CLI opening the restored profile | **Unclassified.** Neither the job log nor the artifact (`test-results-ci-ubuntu-24.04-arm`, kept in `~/joplin-web-app-work/ci-evidence/51313021672/arm64/`) holds the batch's output, because the assertion carries only the exit code. The next `main` ci (51329922215) passed. The test passed on x64 in the same run, on every other CI run since the M3-S7 merge, and 3 times on the Pi. **Owner: QA.** **Next step:** a test-side diagnostic: on a non-zero exit, `ac14-i05` puts the batch's last output lines (scrubbed) into the failure message. No assertion changes. Then classify the next occurrence. Recorded in `M3-S7.md`. |
+| e2e nightly **50607620717** (`main`, `d903b9c`, 2026-12-20) | contract, x64 | `tests/contract/m3-s4/token-rotation.test.ts` `ac8-restart`, line 84, `clipperAfter[1]` | **The known `log-clipper.txt` write race, already fixed.** It is M3-S5's classification (ii): the CLI writes its request log asynchronously. M3-S5 recorded it on arm64 only (50755855667). The fix `b9180ff` (polling for the line) landed on 2026-12-21, after `d903b9c`. Nothing is open: `3694571` and later pass. Recorded in `M3-S5.md`. |
+| e2e nightly **50783072839** (`main`, `a60e427`, 2026-12-21) | contract, x64 | `tests/contract/m3-s1/shutdown.test.ts` `ac2-sigterm-syncing`, the ppid check | **M3-S1 Finding F2:** a host-tracer read during the child's own release. **Fixed:** merged to `main` as `e138819` (§3.6). |
+
+### 3.6 Top-up 2 (QA, 2026-12-23): the last pending `main` runs and the F2 fix's CI
+Same method and scripts (`summ.py`, `l20.py`, `parse.py`). The logs are in `~/joplin-web-app-work/ci-evidence/m3-closeout/topup2/`. Every run below is at attempt 1 (`run_attempt` 1, every job green, no re-run).
+
+| Run | Head | Gated Chromium x64 / arm64 | L20 / L25 / L26 / FLAKE-1 trigger / M2-AC15-02 | Contract x64 / arm64 | Jest x64 / arm64 |
+|---|---|---|---|---|---|
+| e2e **51329922362** | `main`, `ae25128` | 92/92 / 92/92, no flaky | 0 / 0 / 0 / 0 / 0 | 191/191 / 191/191 | (ci 51329922215: passed, §3.4) |
+| ci **51345148107** | `main`, `169f2d9` | | | | 1504/1504 / 1504/1504 |
+| e2e **51345148500** | `main`, `169f2d9` | 92/92 / 92/92, no flaky | 0 / 0 / 0 / 0 / 0 | 197/197 / 197/197 | |
+| ci **51356045612** | `fix/M3-S1-F2-tracer`, `45eaa0c` | | | | 1514/1514 / 1514/1514 |
+| e2e **51356045788** | `fix/M3-S1-F2-tracer`, `45eaa0c` | 92/92 / 92/92, no flaky | 0 / 0 / 0 / 0 / 0 | 197/197 / 197/197 | |
+
+- **No new occurrence of any tie, of the FLAKE-1 trigger or of M2-AC15-02.** The totals of §3.3 stand over 65 runs (21 on `main`): L20 x64 10 and arm64 9; L25 x64 3 and arm64 1; L26 0; M2-AC15-02 x64 9; FLAKE-1 trigger x64 5. No HARD STOP.
+- **Firefox smoke (M2-AC18, not gating; not swept per run, as in §2):** it failed in all three e2e runs, at the same tests as on `3694571`: M2-AC18-02, and on some runners M2-AC18-01, with `WEB-SQLITE-1` (browser SQLite failures) and `locator.waitFor` timeouts. That is no change from §2's row, and it is not counted.
+- **M3-S1 F2, x64 PASS.** All four `ac2-sigterm-*` and `ac2-init*` tests pass on both runners in all three e2e runs. The x64 traces of 51356045788 (artifact `test-results-e2e-ubuntu-26.04`, kept in `~/joplin-web-app-work/ci-evidence/51356045788/x64/`) now carry the thread count and show F2's shape on CI:
+
+| Case | Child | First `Z` | `Z` with one thread | Gone | Window, old clock / new clock | Reap record |
+|---|---|---|---|---|---|---|
+| `ac2-sigterm-serving` | `server start` | +33.4 ms | +42.7 ms | +45.3 ms | 11.9 ms / 2.6 ms | 117 ≥ 116 |
+| `ac2-sigterm-syncing` | `sync` | +61.5 ms | +68.7 ms | +69.1 ms | 7.6 ms / 0.4 ms | 126 ≥ 124 |
+
+  In both, the leader read `Z` with more than one thread for 7 to 9 ms before it became reapable, and the supervisor reaped it within 3 ms after that. This is the mechanism the lead asked the next trace to show. These windows are far below 100 ms; the two failures recorded earlier were the long tail of the same pre-reapable window.
+
+### 3.5 The Pi clauses of the HARD STOPs (r1 C3)
+- **L25** (ARCHITECTURE §9: M2-AC15-01 `first-visit-claim` on both attempts on one runner, **or a second Pi occurrence**):
+  - the Pi count stays **0**;
+  - the only Pi E2E run of M2-AC15-01 in M3 was QA's FLAKE-1 diagnostic run of 2026-12-23 (`FLAKE-1.md`, "M2-AC15-02 gets the `first-visit` diagnostic"). It passed, with `first-visit: worker-served (documents N N W; controller set; / cached)`.
+- **L26** (any Pi occurrence): no Pi E2E run of M2-AC6 was made in M3. The count stays 0.
+
 ## 4. Open follow-ups (each with an owner)
-1. **QA: top up the audit** with `main` 51329922362, still running at §3.3, and the S9 merge's first `main` run.
+1. **QA: top up the audit** with `main` e2e 51329922362 and the merged head's first CI: ci 51345148107 and e2e 51345148500 on `169f2d9`. **Done** (§3.6): all green, no new occurrence.
 2. **QA: G1 and G2.** Done: the addenda are in `M3-S2.md` and `M3-S3.md` ("x64 condition met").
 3. **G3:** done (S9's x64 rows).
 4. **QA, in M5-S4: M5-AC8's re-run** of `ac10-c1` to `c4` and `c6` against `deploy/compose.yaml` (ADR-0003 A20 §3). It needs a way to start that file's `headless` on the test stack. Lead S9 r1 M1: keep `c1` paired with `c2` and `c6`.
 5. **QA: FLAKE-1's artifacts.**
    - 49009638682 arm64 is now collected (`FLAKE-1.md`, §"M3 close-out audit").
-   - Still to collect: the x64 `sw-settled.json` of the 4 new trigger runs (§3.1). They expire from about 2027-01-17.
+   - Still to collect: the x64 `sw-*.json` of the 5 new trigger runs: the 4 of §3.1 and nightly 51306718797 (§3.3). They expire from about 2027-01-17.
    - FU-F1-6 is still open.
 6. **Pin bumps (QA, per bump):**
    - the A16 `fg10` oracle procedure (`M3-S6.md`);
@@ -142,7 +181,7 @@ Same method and scripts; the logs are in `…/m3-closeout/logs/`. `main` 5132992
 8. **SE / CI, carried from M3-S3:** the arm64 runner's 300 s upstream fetch timeout (`M3-S3.md` §Sign-off). Together with M2-AC28-C02-PROMISOR, the same theme: fetching the upstream cache in CI.
 9. **QA, before the next pin bump: record the 17 L20 and 3 L25 occurrences** that were not recorded before this audit, in the L20 and L25 records. This file is the record for now.
 
-10. **QA, lead review: M3-S1 Finding F2's test-side fix** (`M3-S1.md`): the host tracer reads `num_threads`; the zombie clock starts at `Z` with one thread; a ppid of 0 counts as "being released". The tolerance and both reap proofs stay unchanged. RED and sensitivity are shown first.
+10. **M3-S1 Finding F2's test-side fix: landed** (`main` `e138819`; lead approved in `docs/reviews/M3-S1-F2-r1.md`). The host tracer reads `num_threads`; the zombie clock starts at `Z` with one thread; a ppid of 0 counts as "being released"; the stop-budget backstop is kept. The tolerance and both reap proofs are unchanged. RED, the replay and the negative controls are recorded in `M3-S1.md`. x64: PASS (§3.6).
 
 ## Disputes
 (none)

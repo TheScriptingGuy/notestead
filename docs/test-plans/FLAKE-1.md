@@ -933,6 +933,16 @@ This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` 
     Both heads predate the diagnostic, so neither can be classified. **That makes 9 x64, 0 arm64** since `m2-done` (`M3-closeout.md` §3.3).
   - **Ordinary failures, not counted:** 50528549342 (the M3-F4 branch, both runners). M2-AC6, M2-AC15-01 and M2-AC16-03 failed on both attempts with `fetch failed (ECONNREFUSED)` from the Data API probe, the port defect M3-F4 fixed.
 
+### Correction after the close-out review (`M3-closeout-r1` C1, QA, 2026-12-23): a fifth x64 trigger, and a new shape
+- **Nightly 51306718797** (`main`, `a7447fb`, `ubuntu-26.04`): M2-AC16-03 failed at attempt 1 after **1407 s** (23.5 min) with the verdict `unknown`:
+  - (i) a reload navigation was requested after the line: seen;
+  - (ii) afterwards the old version went redundant and the new one activating or activated: **missing**;
+  - (iii) no main-frame navigation committed within 60 s: seen.
+
+  The gated step then hit its 3300 s budget (`Timed out waiting 3300s for the test suite to run`). So the retry never ran (Playwright: `1 did not run`), and the nightly is red.
+- **Count:** this is a reopen-trigger occurrence (an attempt-1 failure inside the late branch). **x64 since `m2-done`: 5, arm64 0.** The close-out first read this run as 0.
+- **New shape:** an attempt that lasts about 9 times as long as M2-AC16-03's usual run (about 160 s) and so takes the retry's budget with it. The earlier `unknown` occurrence (51019933279) failed inside the normal time. FU-F1-4 and the watch's bound (§"FLAKE-1 reopened", "bound the watch for the uncommitted-reload case") are the open items this belongs to. The artifact of the run (`test-results-e2e-ubuntu-26.04`) holds `sw-*.json`. It expires around 2027-01-21 and is on the collection list in `M3-closeout.md` §4.
+
 ## FLAKE-1 reopened (user decision 2026-12-16, M2 milestone review)
 - **Reopened now, QA owner, alongside M3's first story** (`docs/backlog/STATUS.md`, "User decisions 2026-12-16"). The trigger is the three x64 runs in "M2 close-out record" above.
 - **First, whatever else is scheduled:** collect the artifacts of 49009638682 (the first CI C-stall, `sw-stall.json`, for FU-F1-6) and of 48354783568 and 49264905186 before **2027-01-08**. The x64 copies are already in `~/joplin-web-app-work/ci-evidence/<run>/x64/` (downloaded 2026-12-14); the arm64 artifacts of those runs are not.
