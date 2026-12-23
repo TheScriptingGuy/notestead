@@ -30,7 +30,7 @@ export interface Fixtures {
 export interface Started { web: ExtraWeb; ctx: AppContext; app: JoplinWebApp; origin: string; seedFolder: string; notes: { id: string; title: string; body: string }[]; sw?: Awaited<ReturnType<typeof recordSwTimeline>> }
 
 // A fresh `web` serving bundle A on a free port, a fresh context on its origin, the web app configured and unlocked. With
-// `opts.recordFirstVisit` (default off; FLAKE-1 F-d, M2-AC15-01 only) the context's main-frame documents and the page's CDP timeline are recorded
+// `opts.recordFirstVisit` (default off; FLAKE-1 F-d: M2-AC15-01, and M2-AC15-02 since the user decision of 2026-12-23) the context's main-frame documents and the page's CDP timeline are recorded
 // from before its first navigation, and the recorder is returned as `sw` (the caller stops it).
 export const startUnlocked = async (fx: Fixtures, label: string, opts: { recordFirstVisit?: boolean } = {}): Promise<Started> => {
 	const seedFolder = fx.e2eeAccount.folder;

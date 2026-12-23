@@ -3,7 +3,9 @@
 //               the worker's cache, the seeded notes are readable from the OPFS database, an edit typed offline is stored locally;
 //               the web container is down (and refuses connections) for the whole offline phase, a headless sync does not have the edit; back online the web
 //               sync delivers it, as the exact body, with no conflict copy
-//   M2-AC15-02  NEG: with the worker's cache deleted, the offline reload fails: the offline load of -01 came from Cache Storage `v1`
+//   M2-AC15-02  NEG: with the worker's cache deleted, the offline reload fails: the offline load of -01 came from Cache Storage `v1`.
+//               Its online load records the same FLAKE-1 F-d `first-visit` diagnostic as -01 (user decision 2026-12-23, "Diagnose, then
+//               merge"): a cache-fill failure carries the classification; the diagnostic never decides pass or fail
 // Needs the real upstream bundle: NOTESTEAD_WEB_ARTIFACT=<CI web-bundle artifact dir>.
 import { requireUpstreamBundle } from '../support/bundle.ts';
 import { expect, test } from '../support/fixtures.ts';
@@ -140,12 +142,17 @@ test.describe('M2-S5 offline reload', () => {
 
 	test('M2-AC15-02 NEG without the worker\'s cache the offline reload fails', async ({ stack, e2eeAccount, extraWebs, appContexts, testBundles }) => {
 		await requireUpstreamBundle(stack, 'M2-S5');
-		const s = await startUnlocked({ stack, e2eeAccount, extraWebs, appContexts, testBundles }, 'neg');
+		// FLAKE-1 F-d diagnostic, as in -01 (user decision 2026-12-23): records the first visit so that a cache-fill failure is classified.
+		const s = await startUnlocked({ stack, e2eeAccount, extraWebs, appContexts, testBundles }, 'neg', { recordFirstVisit: true });
 		const { ctx } = s;
 		let down: DownWeb | undefined;
 
 		await test.step('online: the same load, the cache is filled', async () => {
 			await mainScreenAfterOnlineLoad(s);
+			if (s.sw) {
+				test.info().annotations.push({ type: 'first-visit', description: await firstVisitState(s) });
+				await s.sw.stop();
+			}
 		});
 
 		await test.step('the worker\'s cache is deleted, then the web container goes down and the context offline', async () => {
