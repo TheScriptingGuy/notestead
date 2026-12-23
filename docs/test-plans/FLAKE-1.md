@@ -907,6 +907,38 @@ This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` 
   - In this run, M2-AC15-02's first visit was worker-served with one more document than on the Pi (`N N W` against the Pi's `N W`): the worker's self-reload, also seen in M2-AC15-01's `N N W` shapes.
   - There is no M2-AC15-02 occurrence to classify. The count of classified M2-AC15-02 cache-fill failures stays at 0. The two of 51149954918 remain unclassified, since they predate the diagnostic.
 
+### M2-AC15-02: first classified occurrence, both attempts (QA, 2026-12-24)
+- **Run:** e2e `51442099978` (push, `feat/M4-S1a-mcp-skeleton` at `df13159`, `ubuntu-26.04` x64). The branch changes only `packages/headless`, `packages/mcp` and `packages/data-api-client`; the web bundle is the same pinned build.
+- **Evidence:** the x64 artifact `test-results-e2e-ubuntu-26.04` is in `~/joplin-web-app-work/ci-evidence/51442099978/x64-SSGD/a/`, with `MANIFEST-x64.sha256`. It expires on 2027-01-22. Each attempt's `error-context.md`, `browser-console-*.log` and `trace-*.zip` are under `test-results/e2e/output/m2-s5-offline-*`.
+- **Results:**
+  - M2-AC15-02 failed both attempts at "Cache Storage `v1` holds every cacheable path of the online load". Only `/` was missing; the 60 s poll is unchanged.
+  - M2-AC15-01 failed attempt 1 the same way, and its retry passed with `worker-served (documents N W; controller set; / cached)`.
+  - arm64 had no failure in this run.
+
+| Attempt | `first-visit` | Self-reload line after "registered" | Version 0 activated after the reload navigation started |
+|---|---|---|---|
+| M2-AC15-01 attempt 1 | `first-visit-claim (documents N N; controller set; / not cached; last document (the 2. main-frame document) not served by the worker …)` | 0 ms (23:15:32.212, same millisecond) | 6 ms |
+| M2-AC15-02 attempt 1 | the same, `N N` | 5 ms (23:19:29.459 → .464) | 7 ms |
+| M2-AC15-02 attempt 2 (retry) | the same, `N N` | 1 ms (23:21:25.152 → .153) | 4 ms |
+
+**What the diagnostic tells us about the cause:**
+1. **M2-AC15-02's cache-fill failure is L25's mechanism (H-d), not a separate defect.** Every failed attempt, in both tests, has the same shape:
+   - the first `/` comes from the network, with no worker yet;
+   - upstream's COOP/COEP worker registers;
+   - upstream's page reloads at once (`Reloading page to make use of updated COOP/COEP Service Worker.`, 0 to 5 ms after `registered`);
+   - the reload navigation starts **4 to 7 ms before** worker version 0 activates.
+   A navigation is only intercepted by a worker that is active when it starts, so the second `/` is network-served too. The worker never sees a request for `/`, so it never puts `/` into `v1`. It later claims the page (controller set), which is why every other path is cached and the page looks controlled.
+2. **The window is a few milliseconds, and the passing runs sit on the other side of it.** In the passing runs (`N W` or `N N W`), the worker is active before the reload starts and serves the last document.
+3. **Not a cache write, a poll or a harness fault.** No request for `/` reached the worker, so no length of poll could pass. Only another online navigation served by the worker would cache `/`, and R1 keeps that banned. The criterion is unchanged.
+4. **Both attempts on one runner is consistent with chance.** Since `m2-done`, M2-AC15-02 failed at attempt 1 on x64 in 9 runs out of about 65 (§"M3 close-out audit" and its top-up), about 14 %. If the attempts are independent, two in a row is about 2 %, so about 1.4 such runs are expected in about 70. Two have been seen (51149954918 and this one). That is not enough to show the attempts are correlated.
+5. **The x64 skew holds:** arm64 has had 0 M2-AC15-02 cache-fill failures since `m2-done`. This shows only that the race is lost more often on the x64 runners. The diagnostic times the activation; it doesn't say why.
+
+**Status under the decisions:**
+- **M2-AC15-02 (outside the tie):** this is the **first classified occurrence**. That makes 2 both-attempts runs (51149954918, unclassified; 51442099978, `first-visit-claim`) and 10 x64 runs in all since `m2-done` (9 before plus this one), 0 on arm64.
+  - The user's decision of 2026-12-23 holds: the failure is recorded, stays red, is never re-run to green, and there is **no HARD STOP**.
+  - The classification answers the open question in §"M2-AC15-02: the same cache-fill signature, outside the tie". It is the L25 race, so bringing M2-AC15-02 under the L25 tie, or under R3's option 2 for both tests, is now a decision on evidence. That decision is the user's, through the orchestrator.
+- **L25 (M2-AC15-01):** occurrence **11**, qualifying (`first-visit-claim` at the cache-fill poll, attempt 1, retry passed on the same runner). **No HARD STOP:** the HARD STOP needs both attempts on one runner. **The total is now 11: arm64 6, x64 5.**
+
 ### M3 close-out audit (QA, 2026-12-23): artifacts collected, and the FLAKE-1 area since `m2-done`
 - **49009638682 arm64 is collected:** `test-results-e2e-ubuntu-26.04-arm` (698 files, 49 MB; it expires 2027-01-11) is in `~/joplin-web-app-work/ci-evidence/49009638682/arm64/`, with `MANIFEST-arm64.sha256` beside it. It holds M2-AC16-03's `sw-settled.json` and `sw-timeline.json`. Its x64 copy was collected earlier (`…/x64/`). This closes the collection item of §"FLAKE-1 reopened". FU-F1-6 still has to be done.
 - **The audit:** every e2e run from 2026-12-16 to 2026-12-23 was swept. Method and counts are in `docs/test-plans/M3-closeout.md` §3. In short, for this file:

@@ -93,7 +93,7 @@ The unit tests load the packages at run time from these paths and fail with "Mis
 
      An invalid value exits 64 before any CLI start and names the variable (`mo04`).
    - **One budget:** the supervisor creates one `createInFlightBudget(gatewayInFlightBudgetBytes)` from `gatewayBudget.ts` and passes it to the gateway and to MCP (`mo03` counts the budgets created).
-4. **S4.** `packages/headless/package.json` depends on `mcp` and `data-api-client` (`sp03`).
+4. **S4.** `packages/headless/package.json` depends on `mcp` and `data-api-client` (`sp03`). Each new workspace also has at least one in-package `src/*.test.ts` with an `expect(` that runs in `corepack yarn test` (M1-AC1, `M1-S1-T04`; added 2026-12-24 after CI on `df13159`, §"CI on `df13159`").
 
 ## Fixtures
 - **`tests/fixtures/m4-s1a/mcp-client.mjs`:** the official SDK client and raw HTTP, in a `node` container on `back`.
@@ -220,6 +220,56 @@ The unit tests load the packages at run time from these paths and fail with "Mis
 - `headless` depends on `data-api-client` and imports nothing from it yet (`sp03` checks only the direction).
 
 **QA sign-off (arm64):** M4-S1a passes every S1a acceptance-criterion row on the Pi. The sign-off is final once the orchestrator's x64 and CI arm64 regression runs on `df13159` are green; QA appends them here.
+
+## CI on `df13159` (QA triage, 2026-12-24)
+- **Runs:** ci `51442099967` and e2e `51442099978`, both red.
+- **Job logs and the x64 artifacts** are kept outside the repo:
+  - `~/joplin-web-app-work/ci-evidence/m4-s1a/df13159/` holds the four job logs and the x64 `test-results-ci-ubuntu-24.04` artifact;
+  - `~/joplin-web-app-work/ci-evidence/51442099978/x64-SSGD/` holds the x64 `test-results-e2e-ubuntu-26.04` artifact (1040 files, 92 MB, with `MANIFEST-x64.sha256`). It expires on 2027-01-22.
+
+| Job | Failure | Classification | Blocks S1a? |
+|---|---|---|---|
+| ci arm64 (`ubuntu-24.04-arm`) | `M1-S1-T04`: "packages/data-api-client has no *.test.ts file (M1-AC1: every package has at least one real unit test)". `corepack yarn test` itself exited 0 | **A real S1a gap** (below). The senior engineer is fixing it | **yes**, until the fix is green |
+| ci arm64 | `T90` (opt-in build) | **The expected interlock refusal**, not a failure: the step printed `OK: the T90 interlock refused (exit 1)` with the refusal text `Refusing to start the ~43-minute native arm64 web build …`, as on every arm64 run (for example 51356045612) | no |
+| ci x64 (`ubuntu-24.04`) | `M1-S1-T04`: `corepack yarn test` exited 1, failing only on `tests/integration/m3-s2/serve-back.test.ts` › `sb06`. The package check never ran, so x64 has the same gap too | A **pre-existing harness port race** on the runner's loopback (below), not caused by S1a | no; it is recorded and gets a QA harness fix |
+| e2e x64 (`ubuntu-26.04`) | M2-AC15-02 NEG failed on both attempts at the cache-fill poll (`/` missing), with `first-visit-claim` | **The first classified M2-AC15-02 occurrence:** the L25 mechanism. Recorded in `FLAKE-1.md` | no (the user's decision of 2026-12-23: diagnose; no HARD STOP). The web bundle is unchanged by S1a |
+| e2e x64 | M2-AC15-01 failed at attempt 1 and passed on retry, with `first-visit-claim` | **L25 occurrence 11** (qualifying). No HARD STOP: the retry on the same runner passed | no |
+| e2e x64 and arm64 | the Firefox smoke (non-gating): M2-AC18-01 on x64 (both attempts), M2-AC18-02 on arm64 (both attempts; M2-AC18-01 flaky) | WEB-SQLITE-1 (`browser SQLite failures in this test`), as on the earlier runs | no |
+| e2e arm64 (`ubuntu-26.04-arm`) | none: the gated Chromium step had 92 passed; the contract layer had 42 of 42 suites | green | |
+
+**1. The `M1-S1-T04` gap (an S1a miss; QA's share).**
+- M1-AC1 requires every workspace to have at least one in-package `*.test.ts` that has an `expect(` and runs in `corepack yarn test`.
+- S1a created two workspaces, `packages/data-api-client` and `packages/mcp`. Their tests live in `tests/unit/m4-s1a/`, which the rule doesn't count.
+- **The plan missed it twice:** the RED seams (S1, S2) did not ask for in-package tests, and VERIFY ran `corepack yarn test` but not `corepack yarn test:acceptance` (T04's own check).
+- **Changes:**
+  - seam S4 now includes the rule;
+  - QA's VERIFY for any story that adds a workspace runs `node --test --test-reporter=spec --test-name-pattern 'M1-S1-T04' tests/acceptance/m1-s1/ac1-scaffold.test.mts` (the flag must come before the file: appended to `corepack yarn test:acceptance` it is silently ignored) (now a rule in `docs/testing/strategy.md`).
+- **Status:** M1-AC1 is FAIL at `df13159` on both runners and will be rechecked on the fix's head.
+
+**2. `sb06`: EADDRINUSE on the fixture's Data API port (x64).**
+- **What happened:**
+  - The test takes a port with `freePort()` (bind port 0, read the number, close) in `beforeEach`. In this run the number was 41123.
+  - The fixture `joplin server start` of the first boot then got `listen EADDRINUSE 127.0.0.1:41123`.
+  - It crashed 5 times within 120 s, and the supervisor went `degraded`. The 30 s wait for `serving` timed out.
+- **Mechanism:** this is a check-then-use race, the host-side twin of M3-F4.
+  - 41123 lies inside Linux's default ephemeral range (32768–60999).
+  - Between `freePort()` closing its probe and the fixture's `listen()`, the port can be taken by two kinds of socket:
+    - another Jest worker's `listen(0)`, since `corepack yarn test` runs the default `cores - 1` workers in parallel on the runner's one loopback;
+    - any loopback client's source port. A closed client socket then holds it for 60 s in TIME_WAIT. M3-F4 §"Finding", points 3 and 6, showed this blocks `listen()`.
+  - Five crashes inside the 30 s wait fit either holder. The host has no port-evidence capture, so the two can't be told apart.
+- **Not caused by S1a's production code:** `serve-back` runs without `mcp_token`, so MCP is off. The supervisor's only changes on that path are one in-memory budget and one log line; it opens no new socket.
+- **S1a's tests can at most raise the odds.** Its new unit files open many short loopback connections, each a fresh source port and a TIME_WAIT. So do the m3-s6 gateway files and every other HTTP unit file, so S1a adds one share among many and is not a cause.
+- **Has `sb06` failed before?** Not in any CI log QA has kept: 9 earlier job logs list the suite, and all passed. This is the first occurrence.
+- **Fix (QA harness, follow-up M4-H2):** the integration fixtures that start a fixture `server start` (`tests/integration/m3-s2/serve-back.test.ts` and the other `freePort()` users under `tests/integration/`) take their Data API port **below the ephemeral range**. That is the A12 remedy applied to the host. A per-worker block (`20000 + 100 × JEST_WORKER_ID + n`, checked free) keeps parallel workers apart, and a port outside 32768–60999 is never handed out by `listen(0)` or as a source port.
+  - The fix is RED first, with a unit row that refuses an ephemeral-range port.
+  - It is test-only and does not block S1a.
+
+**3. M2-AC15-02 on both attempts, now with the diagnostic.** The analysis is in `FLAKE-1.md` §"M2-AC15-02: first classified occurrence". In short:
+- every failed attempt in this run (M2-AC15-02 twice, M2-AC15-01 once) shows the L25 race. Upstream's COOP/COEP self-reload navigation starts 4 to 7 ms **before** the worker's version 0 activates.
+- So the reloaded `/` is fetched from the network, the worker never sees it, and `/` never enters `v1`. The worker then claims the page (controller set), but no later navigation caches `/`.
+- No poll can recover it; only another worker-served navigation could, and R1 bans that.
+
+**Sign-off status:** arm64 on the Pi is unchanged. The x64 and CI sign-off waits for the `M1-S1-T04` fix and a green ci run on its head. `sb06` and the M2-AC15 occurrences do not hold it up: they are recorded above and are pre-existing.
 
 ## Questions
 All four were answered by the architect in ADR-0004 R-S1a (2026-12-23), confirming QA's defaults. The answers are copied here; R-S1a is the source.
