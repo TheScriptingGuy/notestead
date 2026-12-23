@@ -1,7 +1,7 @@
 # ADR-0004: MCP server: our own endpoint over the REST Data API, with an allow-listed passthrough to upstream `/mcp`
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; open question O20). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
 
 ## Context
 - **Upstream's MCP (3.7, beta) is served at `POST /mcp`** on the Data API port.
@@ -108,7 +108,7 @@
 ## Amendment R-M4 (2026-12-23, M4 readiness, given M3 as built)
 Before QA writes M4-S1's failing tests, this checks ADR-0004, ADR-0008 and `docs/backlog/M4.md` against what M3 actually built. That is the supervisor (`packages/headless`), its `withApi` gate (`apiQueue.ts`), the token rotation (ADR-0003 A7/A8, M3-AC8), cycles (A6–A8), `/status` (A13), the gateway (A14–A18, A20) and L34 (A19). Upstream was read at `cli-v3.7.1`.
 
-These are architect rulings. They change no CLAUDE.md rule. One default changes, and it is listed under §6 with the reason: `attach_file`'s cap drops from 25 MiB to 7 MiB, because 25 MiB never fitted ADR-0008's 10 MiB body cap. One question is for the user: **O20**, whether `https:` *links* are allowed by default (§7).
+These are architect rulings. They change no CLAUDE.md rule. One default changes, and it is listed under §6 with the reason: `attach_file`'s cap drops from 25 MiB to 7 MiB, because 25 MiB never fitted ADR-0008's 10 MiB body cap. One question was for the user: **O20**, whether `https:` *links* are allowed by default (§7). The user decided B on 2026-12-23.
 
 **1. The MCP server runs in the supervisor's process. It never holds a token, and it gets the current one per call.**
 - **In process.** `packages/mcp` is a library, `createMcpServer({ dataApi, sync?, config, log })`, plus a stdio `bin`. The supervisor mounts its streamable-HTTP handler at `/mcp` on the existing `:8090` server, beside `/healthz`, `/status` and the opt-in `/api` gateway.
@@ -182,7 +182,7 @@ These are architect rulings. They change no CLAUDE.md rule. One default changes,
   - `web`'s `/mcp` route sets `Cache-Control: no-store, no-transform`, strips `Cookie` and the Cloudflare Access headers as the gateway's route does, and has no response-header timeout of 90 s or less (A6 §4).
 - **O17 (M4-AC22)** is unchanged. Its probe runs inside the tool's one `fn` (§1).
 
-**7. A question for the user: O20, whether `https:` links are allowed by default.** The rule from gate 1 (ADR-0008, M4-AC7) refuses `https:` in Markdown and HTML *links* as well as in images, unless `MCP_ALLOW_REMOTE_LINKS=true`.
+**7. O20, whether `https:` links are allowed by default. Decided by the user on 2026-12-23: B.** Ordinary `https:` links are allowed by default. Remote images and embeds stay behind `MCP_ALLOW_REMOTE_LINKS=true`, and `http:` stays refused. M4-AC7 has the must-accept link rows, and the still-refused `https:` image and embed rows as its negative control. The rule from gate 1 (ADR-0008, M4-AC7) refuses `https:` in Markdown and HTML *links* as well as in images, unless `MCP_ALLOW_REMOTE_LINKS=true`.
 - **The cost.** An AI client can't save a note that cites its source ("from https://…") without the flag. That is a common use.
 - **The difference in risk.**
   - A link is fetched only when the user clicks it. Its risk is a misleading link, the same as any text the AI writes.
@@ -192,7 +192,7 @@ These are architect rulings. They change no CLAUDE.md rule. One default changes,
   - **B:** allow `https:` links by default, and keep `https:` images and embeds behind `MCP_ALLOW_REMOTE_LINKS`;
   - **C:** allow both by default.
 - **Recommendation: B.**
-- Recorded as O20 in ARCHITECTURE §14.2. M4-AC7 is written so that only the `https:` link rows depend on the answer, and QA writes them after the decision.
+- Recorded as O20 in ARCHITECTURE §14.3 (decided).
 
 **8. Story order, sizes and dependencies (M4.md updated).**
 - **M4-S1 splits.** As written it was L: two new packages, the in-process mount, auth, rate limits, the `web` route, the exposure gate, stdio and ASCII bodies. The split:
@@ -216,7 +216,7 @@ These are architect rulings. They change no CLAUDE.md rule. One default changes,
 **Consequences.**
 - M4.md: S1 splits into S1a/S1b, M4-H1 is added, M4-AC1, M4-AC2, M4-AC7, M4-AC12, M4-AC14, M4-AC18, M4-AC19, M4-AC20 and M4-AC21 are amended, M4-AC23 is new, and the order changes.
 - ADR-0008's MCP section records the in-process rule, the shared budget, the 7 MiB attachment cap and the front-proxied definition.
-- ARCHITECTURE: L34 is reworded, L35 is new, and O20 is open.
+- ARCHITECTURE: L34 is reworded, L35 is new, and O20 is decided (B, 2026-12-23).
 - ADR-0003 gains nothing new: §2's `cycle` counter is additive, and §4 restates `apiQueue.ts`.
 
 **Upgrade impact.** Unchanged from ADR-0004: `mcp-upstream` snapshots, plus M4-AC23's use of `include_conflicts`, which is documented in `rest_api.md`.
