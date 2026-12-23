@@ -1,7 +1,7 @@
 # ADR-0004: MCP server: our own endpoint over the REST Data API, with an allow-listed passthrough to upstream `/mcp`
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; open question O20). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
 
 ## Context
 - **Upstream's MCP (3.7, beta) is served at `POST /mcp`** on the Data API port.
@@ -104,3 +104,121 @@
 - **`sync_now {wait:true}` is capped at 90 s** (`MCP_SYNC_WAIT_MAX`), then reports the cycle as running; clients poll `sync_status`. Reason: the Cloudflare Tunnel front answers 524 after 125 s without response headers (ADR-0006, S6). Test: M4-AC14.
 - With the tunnel, the `Origin` allow-list (`MCP_ALLOWED_ORIGINS`) contains the tunnel hostname, and Cloudflare Access with a service token can optionally sit in front of `/mcp` (ADR-0006/0008). The bearer token stays mandatory.
 - Package names: npm `notestead-mcp`, MCP Registry `io.github.thescriptingguy/notestead`.
+
+## Amendment R-M4 (2026-12-23, M4 readiness, given M3 as built)
+Before QA writes M4-S1's failing tests, this checks ADR-0004, ADR-0008 and `docs/backlog/M4.md` against what M3 actually built. That is the supervisor (`packages/headless`), its `withApi` gate (`apiQueue.ts`), the token rotation (ADR-0003 A7/A8, M3-AC8), cycles (A6–A8), `/status` (A13), the gateway (A14–A18, A20) and L34 (A19). Upstream was read at `cli-v3.7.1`.
+
+These are architect rulings. They change no CLAUDE.md rule. One default changes, and it is listed under §6 with the reason: `attach_file`'s cap drops from 25 MiB to 7 MiB, because 25 MiB never fitted ADR-0008's 10 MiB body cap. One question is for the user: **O20**, whether `https:` *links* are allowed by default (§7).
+
+**1. The MCP server runs in the supervisor's process. It never holds a token, and it gets the current one per call.**
+- **In process.** `packages/mcp` is a library, `createMcpServer({ dataApi, sync?, config, log })`, plus a stdio `bin`. The supervisor mounts its streamable-HTTP handler at `/mcp` on the existing `:8090` server, beside `/healthz`, `/status` and the opt-in `/api` gateway.
+  - It is not a separate process or container. A second process would need the rotating `api.token` handed across a process boundary at every `server start` (a file, a pipe or an environment variable), and every one of those is a new place for the token to leak. CLAUDE.md requires that the token never leaves the container, and ADR-0008 says MCP "re-reads it from the supervisor, not from disk".
+  - **Dependency direction:** `packages/headless` depends on `packages/mcp` and `packages/data-api-client`. Neither of those depends on `packages/headless`.
+- **The token, per call.** `dataApi` is the strategy's `withApi(fn, options)`. `fn` receives `{ baseUrl, token }` (`ApiAccess`), valid for that call. `packages/data-api-client` takes the `ApiAccess` as a parameter of each request. It never caches a token or a URL beyond the call.
+  - The `?token=` query and the passthrough's `…/mcp?token=` URL are built inside `fn` and never logged: the client's own log lines have no query, as A14 §9 requires.
+- **One tool call is one `withApi` call.** Every Data API request a tool makes runs inside one `fn`:
+  - `create_todo`'s `POST`, `PUT` and tag calls;
+  - M4-AC22's `encryption_applied` probe;
+  - the passthrough's JSON-RPC forward.
+  - **Why.** The drain (ADR-0003 A7 §2) waits for calls in flight before it stops `server start`. So a tool can't be cut in half by a cycle, and the token it holds stays valid to its end.
+  - **What a call sets:**
+    - a tool that changes data passes `write: true`;
+    - `search_notes` and the REST fallback's search pass `search: true` (M4-AC21);
+    - a tool that reads an attachment's bytes passes `resource: <id>` (M4-AC12).
+- **stdio mode** (`bin`) gets a fixed `ApiAccess` from its configuration: a base URL, and a token from a file or the environment. It has no queue.
+  - It sends the token as `?token=`, which desktop Joplin needs until U4, and which our gateway also accepts.
+  - `sync_now` and `sync_status` are **absent** from its `tools/list`, because there is no supervisor and desktop Joplin syncs on its own.
+  - Against our gateway, upstream `/mcp` is not forwarded (A14 §4), so the passthrough is unavailable and the REST fallback serves those names (Decision 2). The gateway is LAN only (A15 §1), so stdio against Notestead works from the LAN.
+- **Verification:** M4-AC1, plus a new unit row in M4-AC19: `data-api-client` keeps no token between calls. The same client object, called with two `ApiAccess` values, sends each call's own token. **NEG:** a client that caches the first token fails the row.
+
+**2. Cycles: M4-AC20 matches A6 §4, A7, A8 and A13, with three clarifications.**
+- **The refusal text.** A refused call (`SyncingError`, after `CYCLE_QUEUE_TIMEOUT`, or after a search or attachment hold) becomes an `isError` tool result (HTTP 200, a JSON-RPC result). Its text is the error's own text, the same string as the gateway's 503 `error`, followed by ` Nothing was changed.` For example: `Notestead is syncing with the Joplin Server; retry in 12 s. Nothing was changed.` The search hold and the attachment hold use their own first part (`apiQueue.ts`). M4-AC20, M4-AC21 and M4-AC12 all point here.
+  - A `ShuttingDownError` gives `Notestead is shutting down. Nothing was changed.`
+  - Any other error from the gate gives a fixed `Internal error`, as the gateway does. Upstream's or the CLI's error text is never relayed to an MCP client unless a tool's ruling says so.
+- **`tools/list` before the first capture.** A6 §4 serves upstream's list as captured at the last successful `server start`. Until the first capture, `tools/list` serves the REST fallback's descriptors for the allow-listed names, so it answers at once even while the state is `starting`.
+  - The capture is a `withApi` call that the strategy's "serving" hook triggers. It is not a request-time fetch.
+  - A capture that fails keeps the previous list.
+- **`sync_status` and `sync_now` need a cycle number.** M4-AC14 talks about "cycle N" and "the counter increments by 1", and `/status` (A13) has no such counter. The strategy gains a monotonic `cycle`, the number of the last cycle started since the supervisor started, beginning at 0. It is added to `/status` (an additive key, still internal per O18) and to `sync_status`.
+  - `sync_now` returns the number of the cycle it ran or joined.
+  - `sync_status` returns `/status`'s fields, `cycle` included, with the same names and values.
+
+**3. L34: MCP reports the headless service's conflict copies with a new read-only tool, `list_conflicts`, in M4-S5 (M4-AC23).** This is decided here, not by the user: it adds one read-only gap tool in ADR-0004's style, and no default or guard changes.
+- **What it does.** It pages `GET /notes?include_conflicts=1&fields=id,title,is_conflict,conflict_original_id,updated_time,parent_id` and returns the items with `is_conflict = 1`. It doesn't return their bodies, and it is paginated with a `limit`. `read_note` on a conflict copy's id reads it, and `delete_note` moves it to the trash, as upstream does.
+- **Why a tool and not a `sync_status` field.** Counting conflicts means paging every note, which is too slow for a status call made often. A tool makes that cost explicit. It also lets an AI client tell the user, after a lost edit, where the losing text is.
+- **What it doesn't do.** It doesn't detect which conflict a particular `sync_now` created. That would mean parsing the CLI's sync output, which is internal (ADR-0003 rejected signals).
+- **L34** is reworded to name the tool.
+
+**4. The open M3-S2 minor (`apiQueue.ts`, "a failed write still arms the write debounce"): kept as built, and stated as the rule.**
+- **The rule.** A `write` call arms the debounce when its `fn` has **run**, whatever its outcome. A call that never ran never arms it: refused after `CYCLE_QUEUE_TIMEOUT`, refused by a hold, or refused at shutdown. That is how `ApiGate.run` already behaves, because `onWrite` is called in its `finally` only.
+- **Why.** A call that ran may have changed data even when it reports failure: `create_todo`'s `POST` succeeded and its `PUT` failed, a 500 after a partial save, or a client gone mid-forward. An extra cycle costs one outage of a few seconds, and the debounce coalesces several. A missed cycle leaves a change unsynced until the timer.
+- **For MCP:** checks that refuse before `withApi` arm nothing. Those are schema validation, the sanitizer (M4-AC7), `MCP_READ_ONLY`, the rate limit and the permanent-delete flag. M4-AC22's refusal runs inside a write `fn`, so it does arm the debounce. That is accepted: it is one harmless extra cycle, and keeping one `fn` per tool (§1) matters more.
+- **Verification:** a unit row in M4-S1a: a write tool refused by the sanitizer leaves the debounce unarmed. **Control:** the same tool with a safe body arms it.
+
+**5. Where the C1-R6 harness gap lands: M4-S1a, as QA's harness prerequisite.**
+- **The gap.** The test harness registers a Data API token with the log scrubber only at teardown. A token rotated mid-test (every cycle, M3-AC8) can therefore reach a saved log unredacted.
+- **The fix.** Before the RED commit of M4-S1a, QA's harness registers every Data API token the moment a test reads it. The M1-S7 fix already does this for restarts the harness causes; this extends it to cycles. The existing leak scan proves it.
+- It is a harness item, not an acceptance criterion. M4.md names it under M4-S1a as **M4-H1**.
+
+**6. Which path MCP's writes take, and where the guards sit.**
+- **MCP never goes through the gateway.** It is in process and calls the CLI on `127.0.0.1:8091` inside `withApi` (§1).
+  - The gateway's `file:` guard (A14 §7, A16), its caps and its LAN-only rule (A15 §1, A17) don't apply to MCP.
+  - MCP has its own guards, and they sit earlier: M4-AC8 makes `POST /notes` with `body`, `body_html`, `image_data_url` or `base_url` impossible from the client, so upstream's download path can't be reached from MCP at all.
+  - Upstream's `create_note` and `update_note` use `Note.save`, which never downloads (S4). The `file:`/`http(s):` download risk the gateway guards against therefore doesn't exist on the MCP path.
+- **The sanitizer (M4-S7) guards rendering, not downloading.**
+  - Its job is to stop text written by an AI from making the user's apps load something when they render the note: a `file:` or remote image or embed, which can act as a tracking or exfiltration beacon, or a `javascript:` target.
+  - Its parser must not be the weak spot that A16 found in the gateway. Before it extracts targets, it normalises the text with the A16 §2 normaliser, imported from one shared module and not copied. It then checks every target it finds, in Markdown (inline, reference-style, autolinks) and in HTML (`img`, `a`, `source`, `embed`, `iframe`, `object`, `video`, `audio`, `link`, and `srcset`).
+  - M4-AC7's rows gain A16's three classes (backslash escapes, whitespace and invisible characters inside the scheme, double HTML encoding) as rows that must be refused.
+- **ASCII bodies (M4-AC19).** Every JSON body MCP sends goes through `toAsciiJson` in `data-api-client`. The gateway's `escapeJsonBody` (A14 §6) is a different job: it re-escapes raw bytes it received, and doesn't encode objects. It stays in `packages/headless`. M4-AC19's "single path" check covers `packages/mcp` and `packages/data-api-client`.
+- **Memory: MCP shares the gateway's in-flight budget.** The supervisor creates **one** `createInFlightBudget(gatewayInFlightBudgetBytes)` and passes it to both the gateway and MCP (A18 §5's seam, now one per supervisor instead of one per `createGateway`).
+  - An MCP request reserves 4 × its `Content-Length`, or 4 × 10 MiB when chunked, after authentication and before its body is read.
+  - When the budget is short, MCP answers HTTP 503 with `Retry-After: 5`. This is not a tool result: the body hasn't been read, so there is no JSON-RPC id to answer.
+  - The release is A18 §4's rule.
+- **The attachment cap is 7 MiB (`MCP_MAX_ATTACHMENT_BYTES`, default and maximum 7 340 032 decoded bytes),** instead of the table's 25 MiB. Base64 turns 7 MiB into about 9.3 MiB, which fits ADR-0008's 10 MiB request cap with room for the JSON-RPC envelope. 25 MiB never fitted. Larger files go through the user's apps, or through the LAN gateway (100 MiB). This is stated in L35.
+- **Exposure (M4-AC18) uses A15 §1's definition and A17's mechanism.**
+  - "Through the tunnel" means front-proxied: the TCP peer is in `TRUSTED_PROXIES`, judged by Caddy's `remote_ip` and never by a header.
+  - With `MCP_PUBLIC=false`, a front-proxied `/mcp` request never enters the `/mcp` route (`not remote_ip {$TRUSTED_PROXIES}` in its matcher). It gets the static handler's 404, the same in every header except `Date` as with MCP routed off.
+  - A peer that is not front-proxied reaches `/mcp`: that is the host with the default `127.0.0.1:8080` publish, or the LAN when the operator publishes on the LAN, as with the gateway.
+  - `MCP_PUBLIC=true` removes that matcher condition.
+  - `web`'s `/mcp` route sets `Cache-Control: no-store, no-transform`, strips `Cookie` and the Cloudflare Access headers as the gateway's route does, and has no response-header timeout of 90 s or less (A6 §4).
+- **O17 (M4-AC22)** is unchanged. Its probe runs inside the tool's one `fn` (§1).
+
+**7. A question for the user: O20, whether `https:` links are allowed by default.** The rule from gate 1 (ADR-0008, M4-AC7) refuses `https:` in Markdown and HTML *links* as well as in images, unless `MCP_ALLOW_REMOTE_LINKS=true`.
+- **The cost.** An AI client can't save a note that cites its source ("from https://…") without the flag. That is a common use.
+- **The difference in risk.**
+  - A link is fetched only when the user clicks it. Its risk is a misleading link, the same as any text the AI writes.
+  - An image or embed is fetched when the note is rendered, with no click. That makes it a beacon that can carry note content to a third party in its URL.
+- **Options:**
+  - **A:** keep gate 1 (links and images refused by default);
+  - **B:** allow `https:` links by default, and keep `https:` images and embeds behind `MCP_ALLOW_REMOTE_LINKS`;
+  - **C:** allow both by default.
+- **Recommendation: B.**
+- Recorded as O20 in ARCHITECTURE §14.2. M4-AC7 is written so that only the `https:` link rows depend on the answer, and QA writes them after the decision.
+
+**8. Story order, sizes and dependencies (M4.md updated).**
+- **M4-S1 splits.** As written it was L: two new packages, the in-process mount, auth, rate limits, the `web` route, the exposure gate, stdio and ASCII bodies. The split:
+  - **M4-S1a (M):** `packages/data-api-client` and `packages/mcp`, the in-process mount at `:8090/mcp`, auth, Origin, rate limit, read-only mode, the shared budget, M4-H1.
+    - Criteria: M4-AC1's HTTP part, M4-AC2 and M4-AC19.
+    - Contract tests reach `headless:8090/mcp` on the backend network.
+  - **M4-S1b (S):** `web`'s `/mcp` route and the exposure gate (M4-AC18), and the stdio `bin` (M4-AC1's stdio part).
+- **M4-S6 moves before M4-S7, and depends on M4-S2.** M4-AC20 needs passthrough tools to call, and its NEG uses M4-AC4's fallback setup. Every later write tool reports `synced` and `next_sync_eta`, which M4-S6 defines.
+- **The new order:** S1a → S1b → S2 → S6 → S7 → S3 → S4 → S5 → S8 → S9. The walking skeleton (an MCP client reading a note through `web`) runs after S1b plus S2's first tool.
+- **M4-S9** depends on S1a to S7, S6 included.
+- **No size changes otherwise.** S5 gains M4-AC23 and stays M.
+
+**Alternatives considered.**
+- **Reuse upstream as-is (MCP clients call the CLI's `/mcp` directly).** Rejected at gate 1. M3 adds a reason: the token rotates at every cycle.
+- **MCP as a separate process or container** fed the token by file, pipe or environment. Rejected (§1).
+- **MCP through the gateway.** Rejected. It would put MCP behind the LAN-only rule, give it the gateway's guard instead of its own stricter ones, and forward `/mcp`, which A14 §4 forbids.
+- **Report conflicts in `sync_status`.** Rejected (§3).
+- **Arm the debounce only on success.** Rejected (§4).
+- **Raise MCP's body cap to carry 25 MiB attachments.** Rejected. A 34 MiB JSON-RPC body held in memory four times over would take most of the shared budget for one call.
+
+**Consequences.**
+- M4.md: S1 splits into S1a/S1b, M4-H1 is added, M4-AC1, M4-AC2, M4-AC7, M4-AC12, M4-AC14, M4-AC18, M4-AC19, M4-AC20 and M4-AC21 are amended, M4-AC23 is new, and the order changes.
+- ADR-0008's MCP section records the in-process rule, the shared budget, the 7 MiB attachment cap and the front-proxied definition.
+- ARCHITECTURE: L34 is reworded, L35 is new, and O20 is open.
+- ADR-0003 gains nothing new: §2's `cycle` counter is additive, and §4 restates `apiQueue.ts`.
+
+**Upgrade impact.** Unchanged from ADR-0004: `mcp-upstream` snapshots, plus M4-AC23's use of `include_conflicts`, which is documented in `rest_api.md`.
+
+**Verification:** the amended and new criteria in `docs/backlog/M4.md`.
