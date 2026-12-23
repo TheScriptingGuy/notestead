@@ -902,6 +902,27 @@ This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` 
   - In this run, M2-AC15-02's first visit was worker-served with one more document than on the Pi (`N N W` against the Pi's `N W`): the worker's self-reload, also seen in M2-AC15-01's `N N W` shapes.
   - There is no M2-AC15-02 occurrence to classify. The count of classified M2-AC15-02 cache-fill failures stays at 0. The two of 51149954918 remain unclassified, since they predate the diagnostic.
 
+### M3 close-out audit (QA, 2026-12-23): artifacts collected, and the FLAKE-1 area since `m2-done`
+- **49009638682 arm64 is collected:** `test-results-e2e-ubuntu-26.04-arm` (698 files, 49 MB; it expires 2027-01-11) is in `~/joplin-web-app-work/ci-evidence/49009638682/arm64/`, with `MANIFEST-arm64.sha256` beside it. It holds M2-AC16-03's `sw-settled.json` and `sw-timeline.json`. Its x64 copy was collected earlier (`…/x64/`). This closes the collection item of §"FLAKE-1 reopened". FU-F1-6 still has to be done.
+- **The audit:** every e2e run from 2026-12-16 to 2026-12-23 was swept. Method and counts are in `docs/test-plans/M3-closeout.md` §3. In short, for this file:
+  - **L25 (M2-AC15-01 `first-visit-claim`):** 3 occurrences that were not recorded, all x64 and at attempt 1 with the retry passing:
+    - 49843179065 (the M3-S1 branch);
+    - 50537473329 (the M3-F4 branch);
+    - 51284171398 (`main`).
+
+    All three read `documents N N; controller set; / not cached`. With occurrence 7 (50810881928, arm64, attempt 1), that is 4 since `m2-done`. **The total is now 10: arm64 6, x64 4.** No run failed `first-visit-claim` on both attempts, so there is **no HARD STOP**. 50810881928's retry failed on L20 only; its block was re-read.
+  - **M2-AC15-02's cache-fill failure (outside the tie):** 7 x64 runs, 0 on arm64:
+    - at attempt 1 with the retry passing: 50329773869 and 50556492166 (branches), and 50775273915, 51032920513 (nightly), 51084933917 and 51145139569 (`main`);
+    - on both attempts: 51149954918 (already recorded).
+
+    All are before the diagnostic (`5278d18`), so none can be classified. That is 7 of 60 x64 first attempts (11.7 %).
+  - **The reopen trigger (M2-AC16-03 at attempt 1, retry passing):** 4 more, all x64:
+    - 50410070894, 50782762890 and 51284171398: `the local profile opens` timed out at 60 s on `Add title` after the worker update, the 48354783568 shape (item 4);
+    - 51019933279: the worker update verdict was `unknown` (the reload was requested, but no main-frame navigation committed within 60 s), the 49264905186 shape.
+
+    Their `sw-settled.json` files are in each run's x64 artifact. They expire from about 2027-01-17; collecting them is a follow-up (`M3-closeout.md` §4).
+  - **Ordinary failures, not counted:** 50528549342 (the M3-F4 branch, both runners). M2-AC6, M2-AC15-01 and M2-AC16-03 failed on both attempts with `fetch failed (ECONNREFUSED)` from the Data API probe, the port defect M3-F4 fixed.
+
 ## FLAKE-1 reopened (user decision 2026-12-16, M2 milestone review)
 - **Reopened now, QA owner, alongside M3's first story** (`docs/backlog/STATUS.md`, "User decisions 2026-12-16"). The trigger is the three x64 runs in "M2 close-out record" above.
 - **First, whatever else is scheduled:** collect the artifacts of 49009638682 (the first CI C-stall, `sw-stall.json`, for FU-F1-6) and of 48354783568 and 49264905186 before **2027-01-08**. The x64 copies are already in `~/joplin-web-app-work/ci-evidence/<run>/x64/` (downloaded 2026-12-14); the arm64 artifacts of those runs are not.
