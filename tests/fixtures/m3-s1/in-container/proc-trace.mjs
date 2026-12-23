@@ -2,7 +2,10 @@
 // (`podman exec -i <c> node /opt/notestead-m3s1/proc-trace.mjs`, this directory mounted read-only), samples /proc every
 // `intervalMs` and STREAMS events, one JSON line each, so that what it saw survives the container's end (a pipe write
 // is synchronous on Linux):
-//   {"e":"P","t","pid","ppid","state","argv"}  a process seen for the first time, or its state or parent changed;
+//   {"e":"P","t","pid","ppid","state","threads","argv"}  a process seen for the first time, or its state or parent changed,
+//                                               or, while it is a zombie, its thread count (finding F2: a thread-group
+//                                               leader reads Z while its other threads still exit; it is reapable once
+//                                               `threads` is 1);
 //   {"e":"G","t","pid"}                         a process seen before is gone;
 //   {"e":"S","t","n"}                           every 100th sample (liveness of the tracer itself).
 // argv has `token=` values redacted. stdin line 1: {"readyFile": "<path>"|null, "intervalMs": 10}. After its first
@@ -37,10 +40,12 @@ const sample = () => {
 		const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
 		const state = fields[0];
 		const ppid = Number(fields[1]);
+		// field 20 of proc(5), num_threads
+		const threads = Number(fields[17]);
 		const key = `${pid}:${fields[19]}`;
 		seen.add(key);
 		const before = known.get(key);
-		if (before && before.state === state && before.ppid === ppid) continue;
+		if (before && before.state === state && before.ppid === ppid && (state !== 'Z' || before.threads === threads)) continue;
 		let argv = before?.argv ?? [];
 		try {
 			const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter((a, i, all) => i < all.length - 1 || a !== '');
@@ -48,8 +53,8 @@ const sample = () => {
 		} catch {
 			// a zombie has no cmdline; keep the last one
 		}
-		known.set(key, { pid, state, ppid, argv });
-		emit({ e: 'P', t, pid, ppid, state, argv });
+		known.set(key, { pid, state, ppid, threads, argv });
+		emit({ e: 'P', t, pid, ppid, state, threads, argv });
 	}
 	for (const [key, record] of known) {
 		if (seen.has(key)) continue;
