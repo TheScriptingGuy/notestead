@@ -885,6 +885,23 @@ All three are M2-AC16-03 at attempt 1, with the retry passing, on heads that con
 - **L22 counts for the architect:** shape (b) has one handled x64 occurrence (49009638682). Shape (a) has its first x64 occurrence (49264905186).
 
 
+## M2-AC15-02 `first-visit` diagnostic: first CI record (QA, 2026-12-23)
+This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` in `5278d18`). It is placed here, not at the end of the file, so that this branch merges cleanly with that section.
+- **Runs:** CI on the diagnostic branch's head `ee5e38b`, before the merge: ci `51289103325` and e2e `51289111226`, both green.
+- **Source:** each runner's `test-results/e2e/junit.xml` in the `test-results-e2e-ubuntu-26.04[-arm]` artifact. They are kept in `~/joplin-web-app-work/ci-evidence/51289111226/` (outside the repo).
+
+| Runner | Test | Attempts | Duration | `first-visit` | Other annotations |
+|---|---|---|---|---|---|
+| `ubuntu-26.04` (x64) | M2-AC15-02 NEG | 1, passed (no retry, no failure) | 50.3 s | `worker-served (documents N N W; controller set; / cached)` | `offline-reload-error: page.reload: net::ERR_FAILED`; self-reload committed 4538 ms after the load; SW settled at 7215 ms |
+| `ubuntu-26.04-arm` (arm64) | M2-AC15-02 NEG | 1, passed (no retry, no failure) | 49.4 s | `worker-served (documents N N W; controller set; / cached)` | `offline-reload-error: page.reload: net::ERR_FAILED`; self-reload committed 5363 ms after the load; SW settled at 8275 ms |
+| `ubuntu-26.04` (x64) | M2-AC15-01 (context) | 1, passed | 98.8 s | `worker-served (documents N W; controller set; / cached)` | |
+| `ubuntu-26.04-arm` (arm64) | M2-AC15-01 (context) | 1, passed | 102.8 s | `worker-served (documents N N W; controller set; / cached)` | |
+
+- **Reading:**
+  - Both CI runners recorded the annotation, so the diagnostic works in CI.
+  - In this run, M2-AC15-02's first visit was worker-served with one more document than on the Pi (`N N W` against the Pi's `N W`): the worker's self-reload, also seen in M2-AC15-01's `N N W` shapes.
+  - There is no M2-AC15-02 occurrence to classify. The count of classified M2-AC15-02 cache-fill failures stays at 0. The two of 51149954918 remain unclassified, since they predate the diagnostic.
+
 ## FLAKE-1 reopened (user decision 2026-12-16, M2 milestone review)
 - **Reopened now, QA owner, alongside M3's first story** (`docs/backlog/STATUS.md`, "User decisions 2026-12-16"). The trigger is the three x64 runs in "M2 close-out record" above.
 - **First, whatever else is scheduled:** collect the artifacts of 49009638682 (the first CI C-stall, `sw-stall.json`, for FU-F1-6) and of 48354783568 and 49264905186 before **2027-01-08**. The x64 copies are already in `~/joplin-web-app-work/ci-evidence/<run>/x64/` (downloaded 2026-12-14); the arm64 artifacts of those runs are not.
