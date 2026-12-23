@@ -139,7 +139,10 @@ process starts, because the first start of a newer CLI may migrate the profile o
 readable record. A first install (no database) takes no snapshot. The record is written after the snapshot, so a crash-looping image
 snapshots once. The three newest snapshots are kept (by the timestamp in the name; the one just written is never deleted); other files in
 the directory are left alone. The archive holds `profile/` without the top-level `log*.txt` (`log-clipper.txt` holds the Data API token) and
-`tmp/`; it is as sensitive as the profile. `/healthz` reads `starting` while it is written. If it can't be written (disk full, `tar` or
+`tmp/`.
+**A snapshot holds the sync password and every note and attachment in plaintext** (the profile stores them unencrypted, ADR-0008), so
+it is as secret as the data volume: copying it off the volume makes the copy a secret to protect. The Data API token inside it is stale
+and harmless, because it is rotated at every start. `/healthz` reads `starting` while it is written. If it can't be written (disk full, `tar` or
 `zstd` fails), the start is refused with exit 73 and one line, `cannot write the profile snapshot (<reason>); free space on the data volume,
 or move /data/profile away to re-sync from the server`. Each snapshot costs about the profile's compressed size on the data volume.
 
@@ -166,6 +169,7 @@ old=${old%-????????T??????Z*}
 mkdir -m 0700 "$DATA/restore.tmp"
 trap 'rm -rf "$DATA/restore.tmp"' EXIT
 tar --zstd -xpf "$SNAPSHOT" -C "$DATA/restore.tmp"
+[ -d "$DATA/restore.tmp/profile" ] && [ ! -L "$DATA/restore.tmp/profile" ] || { echo "the archive holds no profile/ directory; nothing was changed" >&2; exit 1; }
 if [ -e "$DATA/profile" ] || [ -L "$DATA/profile" ]; then
 	mv "$DATA/profile" "$DATA/profile.before-restore-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
