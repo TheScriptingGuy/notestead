@@ -509,6 +509,10 @@ const headlessReady: ComposeReady = (containers, composeExit, note) => {
 
 // One compose project (compose.headless.yaml) for `account`, healthy (its /healthz is 200: initial sync and decryption
 // done). Secrets are files in a 0700 dir, mounted by compose as /run/secrets/*.
+// SYNC_INTERVAL of the test stack's headless services: 3600 s (no timer cycle inside a test, compose.headless.yaml), except in a
+// self-test run (NST_SELFTEST_OUT set) that asks for another value with NST_SELFTEST_SYNC_INTERVAL (M4-H1's rotation self-test).
+export const headlessSyncInterval = (): string => (process.env.NST_SELFTEST_OUT && process.env.NST_SELFTEST_SYNC_INTERVAL) || '3600';
+
 export const upHeadless = async (state: StackState, account: Account, label: string, timeoutMs = 10 * 60_000): Promise<HeadlessService> => {
 	const project = `${state.project}-hl-${label}`;
 	const secretsDir = join(state.workDir, `secrets-${label}`);
@@ -519,7 +523,7 @@ export const upHeadless = async (state: StackState, account: Account, label: str
 	const service: HeadlessService = { label, project, container: '', secretsDir, email: account.email };
 	state.headless.push(service);
 	const containers = await composeUp(state, `up-headless-${label}`, project, ['compose.headless.yaml'], ['headless'],
-		{ NST_JOPLIN_USERNAME: account.email, NST_SECRETS_DIR: secretsDir }, timeoutMs, headlessReady);
+		{ NST_JOPLIN_USERNAME: account.email, NST_SECRETS_DIR: secretsDir, NST_SYNC_INTERVAL: headlessSyncInterval() }, timeoutMs, headlessReady);
 	service.container = containers.headless;
 	registerToken(service);
 	if (state.owned) saveDescriptor(state);
@@ -734,7 +738,7 @@ export const downHeadless = (state: StackState, service: HeadlessService | undef
 	if (!service) return;
 	const secrets = secretsFor(state);
 	if (service.container) writeFileSync(join(state.logsDir, `${service.container}.log`), containerLog(state, service.container, undefined, secrets));
-	composeDown(state, `down-headless-${service.label}`, service.project, ['compose.headless.yaml'], { NST_JOPLIN_USERNAME: service.email, NST_SECRETS_DIR: service.secretsDir });
+	composeDown(state, `down-headless-${service.label}`, service.project, ['compose.headless.yaml'], { NST_JOPLIN_USERNAME: service.email, NST_SECRETS_DIR: service.secretsDir, NST_SYNC_INTERVAL: headlessSyncInterval() });
 	rmSync(service.secretsDir, { recursive: true, force: true });
 	state.headless = state.headless.filter(h => h !== service);
 	if (state.owned) saveDescriptor(state);
