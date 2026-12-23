@@ -908,3 +908,24 @@ All three are M2-AC16-03 at attempt 1, with the retry passing, on heads that con
 - **Duration watch:** 13.5 to 16 min on the Pi against a 25-min timeout.
   - A CI run over 12.5 min is a QA review item.
   - Over 20 min is a hard stop: QA rules on N before the next nightly.
+
+## M2-AC15-02 gets the `first-visit` diagnostic (user decision 2026-12-23, "Diagnose, then merge")
+- **The decision:** after e2e 51149954918 (M2-AC15-02 failed its cache-fill poll on both x64 attempts; §"M2-AC15-02: the same cache-fill signature, outside the tie"), the user chose on 2026-12-23 to **add L25's first-visit diagnostic to M2-AC15-02 now (test-only)** and to merge M3-S6d (`5b7a0df`). **No HARD STOP.**
+- **Unchanged:** the L25 tie (it still qualifies M2-AC15-01 only), and M2-AC15-02 is not brought under it. A future M2-AC15-02 cache-fill failure is recorded here with its classification, stays visible as red or flaky, and is never re-run to green.
+- **The change** (branch `fix/FLAKE-1-ac15-02-diagnostic`; `tests/e2e/m2-s5/offline.spec.ts` and a comment in `tests/e2e/support/upgradeFlows.ts`):
+  - M2-AC15-02 starts with `startUnlocked(…, 'neg', { recordFirstVisit: true })`, as M2-AC15-01 does. That records the context's main-frame documents and the page's CDP service-worker timeline.
+  - A cache-fill failure in `waitForCacheFilled` is rethrown with ` | first-visit: <outcome> (<parts>)` and a `first-visit` annotation. This is the existing WO-F2c wrapper, unchanged, which applies whenever the recorder is on.
+  - After a successful online step, the `first-visit` annotation is recorded and the recorder is stopped before the cache is deleted, exactly as in M2-AC15-01's online step.
+  - **It never decides pass or fail:**
+    - no assertion was added, changed or weakened;
+    - the poll's timeout, paths and step order are the same;
+    - R1's bans hold (no extra online reload, no longer or repeated poll, no dropped path).
+- **Run on the Pi** (arm64, 1 worker, the pinned v3.7.21 bundle from `e2e` 51149954918's `web-bundle` artifact, checked against `SHA256SUMS`):
+  - command: `NOTESTEAD_WEB_ARTIFACT=… corepack yarn playwright test tests/e2e/m2-s5/offline.spec.ts --workers=1`;
+  - result: 2 passed in 16.7 min (`test-results/flake1-ac1502-qa/offline.log`, gitignored);
+  - M2-AC15-01 passed (5.4 min), with `first-visit: worker-served (documents N N W; controller set; / cached)`;
+  - M2-AC15-02 passed (1.9 min), with `first-visit: worker-served (documents N W; controller set; / cached)` and `offline-reload-error: page.reload: net::ERR_FAILED`.
+- **Not exercised on the Pi:** the failure branch (a real cache-fill miss), which is rare on the Pi. It is the same code path M2-AC15-01 has used in CI since 47693369621, and it classified occurrences 2 to 7.
+- **Lint:** exit 0.
+- **Next:** CI runs of this branch and of `main` record M2-AC15-02's `first-visit` annotation on both runners. QA adds classified M2-AC15-02 occurrences to the list above.
+
