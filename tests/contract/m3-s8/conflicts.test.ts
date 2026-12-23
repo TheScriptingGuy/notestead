@@ -12,9 +12,9 @@
 //   ac15-c2  The device edit loses: the device edits offline, the headless edits through REST and its cycle uploads first; the
 //            device's sync then keeps its own text as a conflict copy (is_conflict 1, conflict_original_id = the note) and
 //            takes the headless text as the note's body; after the next headless cycle both sides show the headless text.
-// "On both sides" (the AC's wording): upstream never uploads a conflict copy (@joplin/lib 3.7.1 models/BaseItem.ts:755,
-// itemsThatNeedSync: `is_conflict = 0`), so the copy exists only on the side whose edit lost. The rows assert where each text
-// is; whether the AC means more is Q-S8-1 in the plan. Where the copy is NOT (the winning side) is logged, not asserted.
+// M3-AC15 as reworded by ADR-0003 A19 §1 (limitation L34): upstream never uploads a conflict copy (@joplin/lib 3.7.1
+// models/BaseItem.ts:755, itemsThatNeedSync: `is_conflict = 0`), so the copy exists only on the side whose edit lost. Each row
+// also asserts the characterisation: the winning side has no conflict copy of the note (fails if a pin bump starts syncing them).
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -107,7 +107,7 @@ describe('M3-S8 conflicts between the headless Data API and another device (M3-A
 		writeFileSync(join(logsDir(), `${name}.json`), JSON.stringify(value, null, 1));
 	};
 
-	test('ac15-c1 the headless edit loses: the device text wins on both sides; the headless text is a conflict copy on the headless (include_conflicts=1). Control: an uncontested edit makes no copy', async () => {
+	test('ac15-c1 the headless edit loses: the device text wins on both sides; the headless text is a conflict copy on the headless (include_conflicts=1), none on the device. Control: an uncontested edit makes no copy', async () => {
 		const { seed, r, dev } = await setUp('c1');
 		const noteId = seed.note.id;
 		const t = tag();
@@ -133,13 +133,16 @@ describe('M3-S8 conflicts between the headless Data API and another device (M3-A
 		const headless = sideOf(await headlessRows(r), noteId);
 		const device = sideOf(await noteRows(dev.profileDir), noteId);
 		record('ac15-c1', { headless, device });
-		// The device's copies are recorded above, not asserted (Q-S8-1).
-		expect({ headless, deviceMain: device.main }).toEqual({ headless: { main: deviceText, conflicts: [{ body: headlessText, original: noteId }] }, deviceMain: deviceText });
+		// Characterisation (M3-AC15 as reworded by ADR-0003 A19 §1): the winning side, the device, has no conflict copy.
+		expect({ headless, device }).toEqual({
+			headless: { main: deviceText, conflicts: [{ body: headlessText, original: noteId }] },
+			device: { main: deviceText, conflicts: [] },
+		});
 		// The copy is a conflict: GET /notes without include_conflicts=1 does not serve it.
 		expect(await headlessWithoutConflicts(r, noteId)).toEqual([noteId]);
 	}, 40 * minute);
 
-	test('ac15-c2 the device edit loses: the headless text wins on both sides; the device text is a conflict copy on the device', async () => {
+	test('ac15-c2 the device edit loses: the headless text wins on both sides; the device text is a conflict copy on the device, none on the headless', async () => {
 		const { seed, r, dev } = await setUp('c2');
 		const noteId = seed.note.id;
 		const t = tag();
@@ -155,7 +158,10 @@ describe('M3-S8 conflicts between the headless Data API and another device (M3-A
 		const headless = sideOf(await headlessRows(r), noteId);
 		const device = sideOf(await noteRows(dev.profileDir), noteId);
 		record('ac15-c2', { headless, device });
-		// The headless's copies are recorded above, not asserted (Q-S8-1).
-		expect({ headlessMain: headless.main, device }).toEqual({ headlessMain: headlessText, device: { main: headlessText, conflicts: [{ body: deviceText, original: noteId }] } });
+		// Characterisation (ADR-0003 A19 §1): the winning side, the headless, has no conflict copy (Data API, include_conflicts=1).
+		expect({ headless, device }).toEqual({
+			headless: { main: headlessText, conflicts: [] },
+			device: { main: headlessText, conflicts: [{ body: deviceText, original: noteId }] },
+		});
 	}, 40 * minute);
 });
