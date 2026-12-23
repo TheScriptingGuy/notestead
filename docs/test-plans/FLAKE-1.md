@@ -921,6 +921,11 @@ This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` 
     - 51019933279: the worker update verdict was `unknown` (the reload was requested, but no main-frame navigation committed within 60 s), the 49264905186 shape.
 
     Their `sw-settled.json` files are in each run's x64 artifact. They expire from about 2027-01-17; collecting them is a follow-up (`M3-closeout.md` §4).
+  - **Top-up (same day):** two more M2-AC15-02 cache-fill failures on x64 at attempt 1, with the retry passing:
+    - 51320423126 (the M3-S9 branch, `aef3bb8`);
+    - 51306718797 (the `main` nightly, `a7447fb`).
+
+    Both heads predate the diagnostic, so neither can be classified. **That makes 9 x64, 0 arm64** since `m2-done` (`M3-closeout.md` §3.3).
   - **Ordinary failures, not counted:** 50528549342 (the M3-F4 branch, both runners). M2-AC6, M2-AC15-01 and M2-AC16-03 failed on both attempts with `fetch failed (ECONNREFUSED)` from the Data API probe, the port defect M3-F4 fixed.
 
 ## FLAKE-1 reopened (user decision 2026-12-16, M2 milestone review)

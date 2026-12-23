@@ -1,20 +1,21 @@
 # M3 close-out: acceptance matrix and milestone-review data (DRAFT)
 
-QA specialist, 2026-12-23. Written on `feat/M3-S9-egress-confinement` at `9f2007d`: every M3 story through S8 is merged to `main` (`3b37698`), and S9 is lead-approved (`docs/reviews/M3-S9-r1.md`) but not merged. This is docs-only; no test run was made for it. **Draft:** S9's x64 cell is pending (CI on `aef3bb8` is running). The tie audit of §3 is done.
+QA specialist, 2026-12-23. Written on `feat/M3-S9-egress-confinement` at `9f2007d`: every M3 story through S8 is merged to `main` (`3b37698`), and S9 is lead-approved (`docs/reviews/M3-S9-r1.md`) but not merged. This is docs-only; no test run was made for it. S9's x64 rows are in (CI on `aef3bb8`). The tie audit of §3 is done and topped up (§3.3), except `main` 51329922362, which was still running.
 
 ## 0. Summary
 - **Product:** every M3 acceptance criterion (M3-AC1 to M3-AC25) passes on arm64.
-- **x64:** every criterion except M3-AC10 passes on x64, in one CI run on `3694571`, a head that contains every M3 story through S8: ci `51307135817` and e2e `51307135783`.
+- **x64:** every criterion except M3-AC10 passes on x64 in one CI run on `3694571`, a head that contains every M3 story through S8: ci `51307135817` and e2e `51307135783`. M3-AC10 passes on x64 in CI on `aef3bb8` (below).
   - The M3 Jest suites (unit and integration) pass on both runners: 175 suites, 1504 tests each.
   - Every M3 contract suite passes on both runners: 40 suites, 191 tests each.
   - Gated Chromium E2E: 92/92 at attempt 1 on both.
-- **M3-AC10 (S9):** PASS on the Pi at `aef3bb8`. x64 is pending CI.
+- **M3-AC10 (S9):** PASS on the Pi and on both CI runners at `aef3bb8`: ci `51320423116`, e2e `51320423126`. That run's only x64 contract failure was M3-S1's `ac2-sigterm-syncing`. It is classified as a test-side measurement (`M3-S1.md` Finding F2), with no supervisor defect, so it does not block S9.
 - **Gaps in the record** (§2.1): M3-S2 and M3-S3 signed off with an x64 condition on their final heads, and those rows were never written into their plans. The `3694571` run above meets both conditions. Both plans now say so (G1, G2).
 - **Ties** (the audit of every e2e run from 2026-12-16 to 2026-12-23, §3): **no HARD STOP condition is met.**
-  - **L20:** 18 occurrences, x64 9 and arm64 9. No run had more than one per runner; at most two in a run (50775273915, 51284171398).
+  - **L20:** 19 occurrences with the top-up, x64 10 and arm64 9. No run had more than one per runner; at most two in a run (50775273915, 51284171398).
   - **L25:** 4 since `m2-done` (x64 3, arm64 1), a total of 10.
   - **L26:** 0.
-  - **M2-AC15-02 (outside the tie):** 7 x64 runs, none classifiable.
+  - **M2-AC15-02 (outside the tie):** 9 x64 runs with the top-up, none classifiable.
+  - **M3-S1 `ac2-sigterm-syncing` (contract, not a tie):** 2 x64 failures, a test-side tracer measurement (Finding F2; fix proposed).
   - **FLAKE-1 reopen trigger:** 4 more, all x64.
   - **Not recorded before this audit:** 17 of the 18 L20 occurrences, 3 of the 4 L25 occurrences, 6 of the 7 M2-AC15-02 runs and all 4 triggers.
 - **Test ownership:** all 69 commits to `tests/` from `m2-done` to `9f2007d` (merges excluded) carry `Agent: qa-specialist`.
@@ -67,12 +68,12 @@ Columns:
 | M3-AC14 profile snapshots | S7 | `integration/m3-s7/snapshots`; `contract/m3-s7/snapshot-image` | PASS (Pi `315318e`) | ci 51291234436, e2e 51291234247 on `315318e` | PASS | yes (`cabf7df`, this branch) |
 | M3-AC15 conflicts (A19 wording) | S8 | `contract/m3-s8/conflicts` | PASS (Pi `3694571`; mutation run `ae076d2`) | ci 51307135817, e2e 51307135783 on `3694571` | PASS | yes (`26ebe2f`, this branch) |
 | M3-AC16 settings integrity, NEG | S8 | `contract/m3-s8/settings-integrity` | PASS | as above | PASS | yes (`26ebe2f`) |
-| M3-AC10 egress confinement (A20 wording) | S9 | `contract/m3-s9/egress` | PASS (Pi `aef3bb8`, 6/6, 418 s) | **PENDING**: CI on `aef3bb8` running | not in `3694571` | **PENDING** |
+| M3-AC10 egress confinement (A20 wording) | S9 | `contract/m3-s9/egress` | PASS (Pi `aef3bb8`, 6/6, 418 s) | ci 51320423116, e2e 51320423126 on `aef3bb8`: PASS on x64 (30.8 s) and arm64 (23.4 s) | PASS (`aef3bb8`) | yes, `M3-S9.md` §"Results on x64" |
 
 ### 2.1 Gaps found (with owners)
 - **G1 (QA): M3-S2's final head.** `M3-S2.md` signs off "conditional on CI x64 and arm64 passing on `02e4ee0`". That row was never written. The suites are unchanged in substance since then and pass on both runners at `3694571` (Current column). **Done:** `M3-S2.md` §"x64 condition met".
 - **G2 (QA): M3-S3's Jest layer on x64.** `M3-S3.md` asks for "one CI run on the pushed `6ff91d4` or later" for the Jest layer. `3694571` is later and is green on both runners (175/175 suites). **Done:** `M3-S3.md` §"x64 condition met".
-- **G3 (orchestrator, then QA): S9's x64 rows.** CI on `aef3bb8` is running. QA records the rows in `M3-S9.md` and here.
+- **G3: S9's x64 rows.** Done: `M3-S9.md` §"Results on x64", and the matrix row above.
 
 ## 3. Milestone-review data for the standing ties
 ### 3.0 Method
@@ -103,10 +104,30 @@ Columns:
 - **M2-AC15-02 fails at attempt 1 on x64 in 7 of 60 runs** (11.7 %, one on both attempts), and 0 on arm64. The diagnostic is now in place. The next x64 failure will say whether it is L25's `first-visit-claim`.
 - **The FLAKE-1 trigger:** 4 x64 occurrences in 60 (6.7 %), on top of M2's 3. All are x64, and all are the two shapes already known.
 
+### 3.3 Top-up (QA, 2026-12-23): e2e 51320423126 (S9, `aef3bb8`) and nightly 51306718797 (`main`, `a7447fb`)
+Same method and scripts; the logs are in `…/m3-closeout/logs/`. `main` 51329922362 was still running and is not counted.
+
+| Item | 51320423126 x64 | 51320423126 arm64 | 51306718797 x64 | 51306718797 arm64 |
+|---|---|---|---|---|
+| Gated Chromium | 90 passed, 2 flaky | 92 passed | 96 passed, 1 flaky, 1 did not run | 98 passed |
+| L20 | **1**: M2-AC19-E02, attempt 1 | 0 | 0 | 0 |
+| L25 / L26 / FLAKE-1 trigger | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| M2-AC15-02 cache-fill | **1**, attempt 1; not classifiable (`aef3bb8` predates `5278d18`) | 0 | **1**, attempt 1; not classifiable (`a7447fb` predates it) | 0 |
+| Contract | 196/197: `ac2-sigterm-syncing` (M3-S1 F2) | 197/197 | (not swept) | (not swept) |
+
+**Totals with the top-up** (62 runs, 62 first attempts per runner, 19 of them on `main`):
+- **L20:** x64 10, arm64 9. No HARD STOP.
+- **L25:** x64 3, arm64 1. No HARD STOP.
+- **L26:** 0.
+- **M2-AC15-02:** x64 9 (14.5 %; 5 on `main`), arm64 0.
+- **FLAKE-1 trigger:** x64 4, arm64 0.
+
+**M3-S1 `ac2-sigterm-syncing`, a contract test, not a tie:** x64 2, in 50783072839 (`main` nightly) and 51320423126; arm64 0. Contract failures were not swept in §3.1, so the earlier contract record covers only the `ac2-sigterm-*` grep made for Finding F2.
+
 ## 4. Open follow-ups (each with an owner)
-1. **QA: top up the audit** (§3) with the runs that were still going: 51320423126 (S9), 51329922362 (`main`), nightly 51306718797, and the S9 merge's first `main` run.
+1. **QA: top up the audit** with `main` 51329922362, still running at §3.3, and the S9 merge's first `main` run.
 2. **QA: G1 and G2.** Done: the addenda are in `M3-S2.md` and `M3-S3.md` ("x64 condition met").
-3. **Orchestrator, then QA: G3,** S9's x64 rows once CI on `aef3bb8` finishes, and the first `main` run after the S9 merge.
+3. **G3:** done (S9's x64 rows).
 4. **QA, in M5-S4: M5-AC8's re-run** of `ac10-c1` to `c4` and `c6` against `deploy/compose.yaml` (ADR-0003 A20 §3). It needs a way to start that file's `headless` on the test stack. Lead S9 r1 M1: keep `c1` paired with `c2` and `c6`.
 5. **QA: FLAKE-1's artifacts.**
    - 49009638682 arm64 is now collected (`FLAKE-1.md`, §"M3 close-out audit").
@@ -120,6 +141,8 @@ Columns:
 7. **Architect, carried from M3-S3:** a note on M3-AC20 pointing to the A9 §4 exception (`M3-S3.md` §Sign-off). Check it is done.
 8. **SE / CI, carried from M3-S3:** the arm64 runner's 300 s upstream fetch timeout (`M3-S3.md` §Sign-off). Together with M2-AC28-C02-PROMISOR, the same theme: fetching the upstream cache in CI.
 9. **QA, before the next pin bump: record the 17 L20 and 3 L25 occurrences** that were not recorded before this audit, in the L20 and L25 records. This file is the record for now.
+
+10. **QA, lead review: M3-S1 Finding F2's test-side fix** (`M3-S1.md`): the host tracer reads `num_threads`; the zombie clock starts at `Z` with one thread; a ppid of 0 counts as "being released". The tolerance and both reap proofs stay unchanged. RED and sensitivity are shown first.
 
 ## Disputes
 (none)
