@@ -132,6 +132,52 @@ symlink even to a directory) the supervisor logs `cannot create the CLI temp dir
 child starts. An entry that can't be removed is logged with its error code and the number left, never its name. The path is
 `cli-tmp` next to the profile directory; the image doesn't set it.
 
+## Profile snapshots and rollback (ADR-0005 R-S7)
+When the installed CLI's version differs from the one recorded in `/data/profile-version.json` (`{"cliVersion":"<v>"}`, mode `0600`), the
+supervisor writes `/data/snapshots/profile-<old>-<UTC YYYYMMDDTHHMMSSZ>.tar.zst` (mode `0600`, in a `0700` directory) before the first CLI
+process starts, because the first start of a newer CLI may migrate the profile one way. `<old>` is `unknown` when there is a database but no
+readable record. A first install (no database) takes no snapshot. The record is written after the snapshot, so a crash-looping image
+snapshots once. The three newest snapshots are kept (by the timestamp in the name; the one just written is never deleted); other files in
+the directory are left alone. The archive holds `profile/` without the top-level `log*.txt` (`log-clipper.txt` holds the Data API token) and
+`tmp/`.
+**A snapshot holds the sync password and every note and attachment in plaintext** (the profile stores them unencrypted, ADR-0008), so
+it is as secret as the data volume: copying it off the volume makes the copy a secret to protect. The Data API token inside it is stale
+and harmless, because it is rotated at every start. `/healthz` reads `starting` while it is written. If it can't be written (disk full, `tar` or
+`zstd` fails), the start is refused with exit 73 and one line, `cannot write the profile snapshot (<reason>); free space on the data volume,
+or move /data/profile away to re-sync from the server`. Each snapshot costs about the profile's compressed size on the data volume.
+
+**Restore** (to roll back to the older image): stop the stack, then run this block in a one-off container of the image you roll back to, with
+the volume mounted, for example
+`podman run --rm -v <volume>:/data -e DATA=/data -e SNAPSHOT=/data/snapshots/<file> --entrypoint sh <image> -eu -c '<the block>'`.
+It extracts into `restore.tmp`, moves the current profile aside to `profile.before-restore-<time>` (it is never deleted: remove it yourself once
+the restored profile works, it takes disk space), puts the snapshot's profile in place and rewrites the record with the snapshot's version.
+
+```sh restore-snapshot
+name=${SNAPSHOT##*/}
+case $name in
+	profile-*-????????T??????Z.tar.zst | profile-*-????????T??????Z-[0-9]*.tar.zst) ;;
+	*) echo "SNAPSHOT must be a file named profile-<old>-<time>.tar.zst" >&2; exit 1 ;;
+esac
+[ -f "$SNAPSHOT" ] || { echo "SNAPSHOT is not a regular file" >&2; exit 1; }
+if [ -e "$DATA/restore.tmp" ] || [ -L "$DATA/restore.tmp" ]; then
+	echo "$DATA/restore.tmp exists: remove it first" >&2
+	exit 1
+fi
+old=${name#profile-}
+old=${old%.tar.zst}
+old=${old%-????????T??????Z*}
+mkdir -m 0700 "$DATA/restore.tmp"
+trap 'rm -rf "$DATA/restore.tmp"' EXIT
+tar --zstd -xpf "$SNAPSHOT" -C "$DATA/restore.tmp"
+[ -d "$DATA/restore.tmp/profile" ] && [ ! -L "$DATA/restore.tmp/profile" ] || { echo "the archive holds no profile/ directory; nothing was changed" >&2; exit 1; }
+if [ -e "$DATA/profile" ] || [ -L "$DATA/profile" ]; then
+	mv "$DATA/profile" "$DATA/profile.before-restore-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
+mv "$DATA/restore.tmp/profile" "$DATA/profile"
+(umask 077; printf '{"cliVersion":"%s"}\n' "$old" > "$DATA/profile-version.json.tmp")
+mv "$DATA/profile-version.json.tmp" "$DATA/profile-version.json"
+```
+
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses
 connections. The supervisor therefore requires all of: the target's public `GET /api/ping` answers

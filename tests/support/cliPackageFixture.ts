@@ -27,10 +27,11 @@ export const settingJsWith = (lines: string[]): string => [
 	'',
 ].join('\n');
 
-export const makeCliPackage = (root: string, opts: { settingJs?: string | null; lib?: boolean } = {}): CliPackageFixture => {
+// `version`: the `joplin` manifest's version (default 3.7.1, the pin), what the supervisor records and compares (M3-AC14).
+export const makeCliPackage = (root: string, opts: { settingJs?: string | null; lib?: boolean; version?: string } = {}): CliPackageFixture => {
 	const dir = join(root, 'joplin');
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'joplin', version: '3.7.1', bin: { joplin: './main.js' } }, null, '\t')}\n`);
+	writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'joplin', version: opts.version ?? '3.7.1', bin: { joplin: './main.js' } }, null, '\t')}\n`);
 	const libDir = join(dir, 'node_modules', '@joplin', 'lib');
 	const settingJs = join(libDir, 'models', 'Setting.js');
 	if (opts.lib === false) return { dir, settingJs };
