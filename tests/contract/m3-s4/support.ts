@@ -16,6 +16,7 @@ import { execIn, runLogged, sessionFor } from '../support/headless.ts';
 import type { Headless, Secret, User } from '../support/headless.ts';
 import { podman, redact, repoRoot, runId, runLabel, testLabel } from '../support/podman.ts';
 import { dataApiPortExecArgs } from '../../support/dataApiPort.ts';
+import { registerDataApiToken } from '../../support/dataApiTokens.ts';
 
 export const m3s4InContainer = join(repoRoot, 'tests', 'fixtures', 'm3-s4', 'in-container');
 export const m3s4Mount = '/opt/notestead-m3s4';
@@ -51,7 +52,8 @@ export const readApiToken = (h: Headless): string => {
 	if (r.code !== 0) throw new Error(`cannot read ${settingsFile} in ${h.name} (exit ${r.code}): ${redact(r.stderr).slice(-500)}`);
 	const token = (JSON.parse(r.stdout) as Record<string, unknown>)['api.token'];
 	if (typeof token !== 'string' || token === '') throw new Error(`no api.token in ${settingsFile}`);
-	return token;
+	// M4-H1: registered for redaction the moment it is read.
+	return registerDataApiToken(token, h.name);
 };
 
 export interface TokenCheck {

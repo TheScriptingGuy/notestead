@@ -23,6 +23,7 @@ import { waitFor } from '../support/poll.ts';
 import { redactText } from '../support/redact.ts';
 import type { KnownSecret } from '../support/redact.ts';
 import { findRepoRoot } from '../support/repoRoot.ts';
+import { registerDataApiToken } from '../support/dataApiTokens.ts';
 import { registerSecrets } from '../support/secrets.ts';
 import { descriptorDir, descriptorPath, ensureDescriptorDir, readDescriptorFile } from './descriptors.ts';
 import { checkServerUrl, projectLabel, roleLabel, runLabel, testLabel } from './guard.ts';
@@ -537,10 +538,11 @@ export const upDefault = async (state: StackState): Promise<void> => {
 	if (state.owned) saveDescriptor(state);
 };
 
-// The Data API token of a running headless container (read from its profile, never printed), for redaction.
+// The Data API token of a running headless container (read from its profile, never printed). M4-H1: every token read is registered
+// for redaction at once, so a token a timer cycle rotated mid-test (M3-AC8) is known before the test can write it anywhere.
 export const dataApiToken = (container: string): string | undefined => {
 	const r = podmanSync(['exec', container, 'node', '-e', "process.stdout.write(String(JSON.parse(require('fs').readFileSync('/data/profile/settings.json','utf8'))['api.token']||''))"], { allowFail: true });
-	return r.code === 0 && r.stdout.length >= 16 ? r.stdout : undefined;
+	return r.code === 0 && r.stdout.length >= 16 ? registerDataApiToken(r.stdout, container) : undefined;
 };
 
 // Registers the service's current Data API token (the CLI rotates it on every start, M1-S5), for redaction (M1-S6a C1).
