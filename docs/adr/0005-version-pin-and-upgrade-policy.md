@@ -126,6 +126,7 @@ This rules on QA's Q-S7-1 to Q-S7-10 in `docs/test-plans/M3-S7.md`. It makes Dec
 - **Name:** `profile-<old>-<ts>.tar.zst`.
   - `<ts>` is UTC `YYYYMMDDTHHMMSSZ`, fixed width, at one-second resolution. With fixed width, sorting the names as text sorts them by time.
   - `<old>` is the recorded CLI version as written in the record, or `unknown` (§4).
+    - *(added 2026-12-23, ADR-0003 A20 §4, the M3-S7 build)* A recorded version that doesn't match `^[0-9A-Za-z][0-9A-Za-z._+-]*$` is also named `unknown`, so the name never carries `/`, spaces or shell characters.
 - **Collision:** if the name already exists, `-2`, `-3`, … is appended to `<ts>`. An existing snapshot is never overwritten. It can only happen when two version changes fall within one second.
 - **"The last 3" is ordered by `<ts>` in the name** (then by the suffix), not by mtime, which a copy or a restore changes.
   - Retention runs only after the new snapshot is complete (§6). It keeps the new snapshot plus the two newest others, and **never deletes the snapshot it has just written**.
