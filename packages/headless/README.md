@@ -116,7 +116,21 @@ With `DATA_API_GATEWAY=true` the same endpoint serves `/api` and `/api/*`, and `
   `Profile: x`, `file :`, `fi le:`, `file\:`, `file&amp;colon;`, `file%3A`. `http(s):` image URLs are accepted (L32, ADR-0003 A15): confine
   the container's egress if that matters. The gateway is for the LAN only (O19 = B); S6c enforces it, so until then don't publish `/api`
   through a tunnel or a public front.
+- **Memory budget (A15 §4):** the bodies the gateway holds at once share a budget of 160 MiB (167 772 160 bytes). A request reserves its
+  size before its body is read (`Content-Length`, or the cap for a chunked body): 4 x for a re-escaped JSON `POST`/`PUT`, 1 x for any other
+  body, nothing without a body. If it doesn't fit, the answer is `503` with `Retry-After: 5` and
+  `{"error":"The gateway is busy with other large requests; retry in 5 s"}` before any of the body is read; nothing is forwarded or armed.
+  A single request at either cap always fits. The reservation is returned when the exchange has ended.
 - **Log:** one line per request, `gateway <METHOD> <path> <status> <ms> ms`, no query.
+
+## The CLI's temp directory (A15 §4, A18)
+Upstream's `server start` writes every multipart upload to its temp directory and never deletes it, and `/tmp` in the container is memory.
+The supervisor therefore creates `/data/cli-tmp` (mode `0700`; an existing one is set to `0700`) and starts every CLI child with
+`TMPDIR=/data/cli-tmp`; its own `TMPDIR` is unchanged. Before any CLI process starts while none is running (at start, and in each cycle after
+the server has stopped) every entry in it is removed: a symlink is unlinked, never followed. If the path is not a real directory (a file, or a
+symlink even to a directory) the supervisor logs `cannot create the CLI temp directory <path> (not a directory)` and exits 73 before any CLI
+child starts. An entry that can't be removed is logged with its error code and the number left, never its name. The path is
+`cli-tmp` next to the profile directory; the image doesn't set it.
 
 ## How a successful sync is recognised
 `joplin sync` (CLI 3.7.1) exits 0 even when the sync failed, and prints no error at all when the target refuses

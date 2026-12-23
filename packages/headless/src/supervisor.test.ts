@@ -93,7 +93,7 @@ describe('runSupervisor', () => {
 		const calls = readFileSync(join(profileDir, 'calls.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
 		expect(calls.map(c => c.command.join(' '))).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(calls[0].stdin).toMatch(/^(fifo|socket)$/);
-		for (const c of calls) expect(c.env).toEqual(['PATH']);
+		for (const c of calls) expect(c.env).toEqual(['PATH', 'TMPDIR']);
 
 		const log = lines.join('\n');
 		for (const secret of [syncPassword, masterPassword, imported['api.token']]) expect(log.includes(secret)).toBe(false);

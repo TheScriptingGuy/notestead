@@ -1,12 +1,13 @@
 // The headless supervisor (ADR-0003): configuration → health endpoint → SyncStrategy. It owns one CLI profile and
 // runs the CLI only as its direct children. Every log line passes the Redactor (ADR-0008).
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Server } from 'node:http';
 import { CliRunner } from './cliRunner.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import type { SupervisorConfig } from './config.ts';
 import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
+import { emptyCliTmpDir, prepareCliTmpDir } from './cliTmp.ts';
 import { createGateway } from './gateway.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
@@ -56,6 +57,8 @@ export interface SupervisorOptions {
 	nodePath?: string;
 	secretsDir?: string;
 	profileDir?: string;
+	// The CLI children's TMPDIR (ADR-0003 A15 §4, A18 §2): default `cli-tmp` next to the profile, i.e. /data/cli-tmp in the image.
+	cliTmpDir?: string;
 	healthHost?: string;
 	healthPort?: number;
 	dataApiPort?: number;
@@ -128,7 +131,18 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		return null;
 	}
 
-	const cli = options.cli ?? new CliRunner({ nodePath: options.nodePath ?? process.execPath, binPath: options.cliBinPath, profileDir, redactor, log, env: options.env });
+	const cliTmpDir = options.cliTmpDir ?? join(dirname(profileDir), 'cli-tmp');
+	const prepared = prepareCliTmpDir(cliTmpDir);
+	if (!prepared.ok) {
+		log(`cannot create the CLI temp directory ${cliTmpDir} (${prepared.reason})`);
+		options.exit(exitCodes.cantCreate);
+		return null;
+	}
+	// Nothing runs yet: whatever an earlier run left is removed (every cycle does the same before a CLI child starts).
+	const emptyCliTmp = (): void => emptyCliTmpDir(cliTmpDir, log);
+	emptyCliTmp();
+
+	const cli = options.cli ?? new CliRunner({ nodePath: options.nodePath ?? process.execPath, binPath: options.cliBinPath, profileDir, redactor, log, env: { ...options.env, TMPDIR: cliTmpDir } });
 	let shuttingDown: Promise<void> | null = null;
 	let health: Server | null = null;
 	const shutdown = (code = 0): Promise<void> => {
@@ -169,6 +183,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		probeResource: options.probeResource,
 		stallAfterMs: config.healthStallAfterS * 1000,
 		onWrite: () => triggers.noteWrite(),
+		beforeCli: emptyCliTmp,
 	});
 	const triggers = new Triggers({ strategy, intervalMs: config.syncIntervalS * 1000, debounceMs: config.writeDebounceS * 1000 });
 
