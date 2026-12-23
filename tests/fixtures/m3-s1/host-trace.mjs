@@ -7,7 +7,10 @@
 // It follows the container's init (`rootPid`, the host PID from `podman inspect {{.State.Pid}}`) and every descendant,
 // and keeps following a process it has seen once until that process is gone, even after the process is re-parented
 // out of the tree. Events are streamed, one JSON line each, with HOST PIDs:
-//   {"e":"P","t","pid","ppid","state","argv"}  a process seen for the first time, or its state or parent changed;
+//   {"e":"P","t","pid","ppid","state","threads","argv"}  a process seen for the first time, or its state or parent changed,
+//                                               or, while it is a zombie, its thread count (finding F2: a thread-group
+//                                               leader reads Z while its other threads still exit; it is reapable once
+//                                               `threads` is 1);
 //   {"e":"G","t","pid","lastAlive","cpu","ccpu","ccpuAtFast","lastRead"}
 //                                               a process seen before is gone (or its PID now names another process);
 //                                               lastAlive is the time of the last read that found it running (not a
@@ -56,7 +59,7 @@ lines.on('close', () => {
 const emit = event => process.stdout.write(`${JSON.stringify(event)}\n`);
 const now = () => performance.timeOrigin + performance.now();
 
-// /proc/<pid>/stat → { state, ppid, starttime } or null when the process is gone.
+// /proc/<pid>/stat → { state, ppid, threads, starttime, cpu, ccpu } or null when the process is gone.
 const readStat = pid => {
 	let stat;
 	try {
@@ -65,9 +68,9 @@ const readStat = pid => {
 		return null;
 	}
 	const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-	// fields[k] is stat field k + 3 (proc(5)): 14 utime, 15 stime, 16 cutime, 17 cstime, 22 starttime.
+	// fields[k] is stat field k + 3 (proc(5)): 14 utime, 15 stime, 16 cutime, 17 cstime, 20 num_threads, 22 starttime.
 	const ccpu = Number(fields[13]) + Number(fields[14]);
-	return { state: fields[0], ppid: Number(fields[1]), starttime: fields[19], cpu: Number(fields[11]) + Number(fields[12]) + ccpu, ccpu };
+	return { state: fields[0], ppid: Number(fields[1]), threads: Number(fields[17]), starttime: fields[19], cpu: Number(fields[11]) + Number(fields[12]) + ccpu, ccpu };
 };
 
 const readArgv = pid => {
@@ -101,7 +104,7 @@ const observe = (t, pid, stat) => {
 		return observe(t, pid, stat);
 	}
 	const lastAlive = stat.state === 'Z' ? before?.lastAlive : t;
-	if (before && before.state === stat.state && before.ppid === stat.ppid) {
+	if (before && before.state === stat.state && before.ppid === stat.ppid && (stat.state !== 'Z' || before.threads === stat.threads)) {
 		Object.assign(before, { lastAlive, cpu: stat.cpu, ccpu: stat.ccpu, lastRead: t });
 		if (fast && before.ccpuAtFast === undefined) before.ccpuAtFast = stat.ccpu;
 		return;
@@ -109,8 +112,8 @@ const observe = (t, pid, stat) => {
 	const fresh = readArgv(pid);
 	const argv = fresh.length > 0 ? fresh : (before?.argv ?? []); // a zombie has no cmdline; keep the last one
 	const ccpuAtFast = before?.ccpuAtFast ?? (fast ? stat.ccpu : undefined);
-	known.set(pid, { starttime: stat.starttime, state: stat.state, ppid: stat.ppid, argv, lastAlive, cpu: stat.cpu, ccpu: stat.ccpu, lastRead: t, ccpuAtFast });
-	emit({ e: 'P', t, pid, ppid: stat.ppid, state: stat.state, argv });
+	known.set(pid, { starttime: stat.starttime, state: stat.state, ppid: stat.ppid, threads: stat.threads, argv, lastAlive, cpu: stat.cpu, ccpu: stat.ccpu, lastRead: t, ccpuAtFast });
+	emit({ e: 'P', t, pid, ppid: stat.ppid, state: stat.state, threads: stat.threads, argv });
 };
 
 // Depth in the known tree (the init is 0); deeper processes are re-read first.

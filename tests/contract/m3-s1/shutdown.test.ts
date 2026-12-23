@@ -25,6 +25,8 @@ import {
 import type { Back, Headless, HeadlessStack, Secret, User, WatchedProcess } from '../support/headless.ts';
 import { containerLogs, containerName, createStack, freeSubnetPrefix, nodeImage, podman, redact, repoRoot, runId, runLabel, teardownStack, testLabel, waitFor } from '../support/podman.ts';
 import type { Stack } from '../support/podman.ts';
+import { lifetimes, shutdownFindings } from '../../support/shutdownTrace.ts';
+import type { Lifetime, TraceEvent } from '../../support/shutdownTrace.ts';
 
 const m3Fixtures = join(repoRoot, 'tests', 'fixtures', 'm3-s1', 'in-container');
 const m3Mount = '/opt/notestead-m3s1';
@@ -38,22 +40,6 @@ const zombieToleranceMs = 100;
 const envFor = (user: User, serverUrl = 'http://web:8089/joplin-server'): Record<string, string> => ({ JOPLIN_SERVER_URL: serverUrl, JOPLIN_USERNAME: user.email });
 
 // ---- the tracer ----
-
-interface TraceEvent {
-	e: 'P' | 'G' | 'S' | 'E' | 'F';
-	t: number;
-	pid: number;
-	ppid?: number;
-	state?: string;
-	argv?: string[];
-	// host tracer, on "G": the last read that found the process running (not a zombie)
-	lastAlive?: number;
-	// host tracer, on "G", from the process's last read (CPU ticks): its own and its reaped children's (cpu), its reaped
-	// children's only (ccpu), and ccpu when the shutdown mode began (ccpuAtFast)
-	cpu?: number;
-	ccpu?: number;
-	ccpuAtFast?: number;
-}
 
 interface Trace {
 	events: () => TraceEvent[];
@@ -145,48 +131,6 @@ const startHostTrace = async (container: string): Promise<HostTrace> => {
 			await waitFor('the host tracer in its shutdown mode', async () => (events().some(ev => ev.e === 'F') ? true : undefined), { timeoutMs: 10_000, intervalMs: 5 });
 		},
 	};
-};
-
-interface Lifetime {
-	pid: number;
-	argv: string[];
-	ppids: number[];
-	first: number;
-	gone?: number;
-	zombieFrom?: number;
-	lastAlive?: number;
-	cpu?: number;
-	ccpu?: number;
-	ccpuAtFast?: number;
-}
-
-const lifetimes = (events: TraceEvent[]): Lifetime[] => {
-	const all: Lifetime[] = [];
-	const live = new Map<number, Lifetime>();
-	for (const ev of events) {
-		if (ev.e === 'P') {
-			let l = live.get(ev.pid);
-			if (!l) {
-				l = { pid: ev.pid, argv: ev.argv ?? [], ppids: [], first: ev.t };
-				live.set(ev.pid, l);
-				all.push(l);
-			}
-			if ((ev.argv ?? []).length > 0) l.argv = ev.argv ?? l.argv;
-			if (ev.ppid !== undefined && !l.ppids.includes(ev.ppid)) l.ppids.push(ev.ppid);
-			if (ev.state === 'Z' && l.zombieFrom === undefined) l.zombieFrom = ev.t;
-		} else if (ev.e === 'G') {
-			const l = live.get(ev.pid);
-			if (l) {
-				l.gone = ev.t;
-				l.lastAlive = ev.lastAlive;
-				l.cpu = ev.cpu;
-				l.ccpu = ev.ccpu;
-				l.ccpuAtFast = ev.ccpuAtFast;
-				live.delete(ev.pid);
-			}
-		}
-	}
-	return all;
 };
 
 const asWatched = (l: Lifetime): WatchedProcess => ({ pid: l.pid, starttime: '', argv: l.argv, firstSeen: l.first, lastSeen: l.gone ?? l.first, states: [] });
@@ -297,16 +241,23 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			const report = {
 				signalledAt: t0, finishedAtMs, exitCode, stopMs: finishedAtMs - t0, observer: 'host', initPid: tr.rootPid, supervisorPid: sup?.pid, supervisorLastAlive: supLastAlive, supervisorGone: supEnd, initGone: initEnd,
 				supervisorReapedTicks: supReapedTicks, runningAtSignalTicks: childTicks,
-				cli: cli.map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids, first: l.first, gone: l.gone, zombieFrom: l.zombieFrom, cpu: l.cpu })),
+				cli: cli.map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids, first: l.first, gone: l.gone, zombieFrom: l.zombieFrom, reapableFrom: l.reapableFrom, releasedAt: l.releasedAt, cpu: l.cpu })),
 			};
 			writeJson(hs, `${label}-trace`, report, [user.password, master]);
 
 			expect(exitCode).toBe(0);
 			expect(finishedAtMs - t0).toBeLessThan(shutdownBudgetMs);
+			// The three shutdown checks (tests/support/shutdownTrace.ts; finding F2 in the test plan):
+			const findings = shutdownFindings(cli, { supervisorPid: sup?.pid, signalledAt: t0, zombieToleranceMs, shutdownBudgetMs });
+			const named = <T extends { pid: number }>(rows: T[]) => rows.map(r => ({ ...r, command: commandOf(cli.find(l => l.pid === r.pid) as Lifetime) }));
 			// Every CLI process was a direct child of the supervisor (no orphan re-parented to PID 1) …
-			expect(cli.filter(l => l.ppids.some(p => p !== sup?.pid)).map(l => ({ pid: l.pid, command: commandOf(l), ppids: l.ppids }))).toEqual([]);
+			expect(named(findings.foreignParents)).toEqual([]);
 			// … none was left a zombie …
-			expect(cli.filter(l => l.zombieFrom !== undefined && (l.gone ?? Number.POSITIVE_INFINITY) - l.zombieFrom > zombieToleranceMs).map(l => ({ pid: l.pid, command: commandOf(l), zombieFrom: l.zombieFrom, gone: l.gone }))).toEqual([]);
+			expect(named(findings.unreapedZombies)).toEqual([]);
+			// … and each was gone within the stop budget (the backstop: it also catches a child that never became a reapable zombie).
+			expect(named(findings.notGoneInBudget)).toEqual([]);
+			// The tracer gave a thread count with every zombie read (F2); without it the zombie clock could not start.
+			expect(findings.zombieThreadsMissing).toEqual([]);
 			// … and the supervisor reaped every one; the init and the namespace's end did not. Two sound proofs, either suffices
 			// (finding F1 and its follow-up in the test plan):
 			//   order: every child was read as gone, then the supervisor was read as running (not a zombie): a child can only
@@ -381,6 +332,7 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			writeJson(hs, 'ac2-init-orphan', orphan, []);
 			expect(orphan.reparentedTo).toBe(1);
 			expect(orphan.gone).toBe(true);
+			expect(orphan.threadsMissing).toBe(false);
 			expect(orphan.zombieMs).toBeLessThanOrEqual(500);
 		} finally {
 			stopHeadless(hs, h);
@@ -399,14 +351,19 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			writeJson(hs, 'ac2-init-control-orphan', orphan, []);
 			expect(orphan.reparentedTo).toBe(1);
 			expect(orphan.gone).toBe(false);
+			expect(orphan.threadsMissing).toBe(false);
 			expect(orphan.zombieMs).toBeGreaterThanOrEqual(2_000);
+			// Negative control for F2's clock: the never-reaped orphan reads `Z` with one thread, so the SIGTERM cases'
+			// zombie check flags it.
+			expect(orphan.flaggedAsUnreaped).toBe(true);
 		} finally {
 			stopContainer(hs, name);
 		}
 	}, 5 * 60_000);
 
 	// Makes an orphan that lives 300 ms, then watches it for 3 s after it should have exited.
-	const reapCheck = async (container: string, trace: Trace): Promise<{ pid: number; reparentedTo?: number; gone: boolean; zombieMs: number }> => {
+	// zombieMs counts from the first one-thread `Z` read (finding F2); flaggedAsUnreaped is the SIGTERM cases' zombie check on it.
+	const reapCheck = async (container: string, trace: Trace): Promise<{ pid: number; reparentedTo?: number; gone: boolean; zombieMs: number; threadsMissing: boolean; flaggedAsUnreaped: boolean }> => {
 		const r = execIn(container, ['node', `${m3Mount}/orphan.mjs`, '300']);
 		const pid = Number(/ORPHAN (\d+)/.exec(r.stdout)?.[1] ?? Number.NaN);
 		if (!Number.isFinite(pid)) throw new Error(`orphan.mjs printed no pid (exit ${r.code}): ${r.stdout}${r.stderr}`);
@@ -418,7 +375,9 @@ describe('M3-S1 supervisor process management (containers)', () => {
 			pid,
 			reparentedTo: l?.ppids[l.ppids.length - 1],
 			gone: l?.gone !== undefined,
-			zombieMs: l?.zombieFrom === undefined ? 0 : (l.gone ?? last) - l.zombieFrom,
+			zombieMs: l?.reapableFrom === undefined ? 0 : (l.gone ?? last) - l.reapableFrom,
+			threadsMissing: l?.zombieThreadsMissing === true,
+			flaggedAsUnreaped: l === undefined ? false : shutdownFindings([l], { supervisorPid: undefined, signalledAt: l.first, zombieToleranceMs, shutdownBudgetMs }).unreapedZombies.length > 0,
 		};
 	};
 
