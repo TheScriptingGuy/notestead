@@ -44,7 +44,26 @@ describe('config', () => {
 			gatewayEnabled: false,
 			gatewayToken: '',
 			gatewayAllowFileUrls: false,
+			mcpEnabled: false,
+			mcpToken: '',
+			mcpAllowedOrigins: [],
+			mcpReadOnly: false,
+			mcpRateLimitCalls: 60,
+			mcpRateLimitWrites: 10,
 		});
+	});
+
+	test('MCP: the mcp_token secret turns it on; its settings are validated', () => {
+		writeSecrets();
+		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u' };
+		const token = 'a'.repeat(32);
+		writeFileSync(join(dir, 'mcp_token'), `${token}\n`);
+		expect(loadConfig({ ...env, MCP_ALLOWED_ORIGINS: 'https://a.example,http://localhost:8080', MCP_READ_ONLY: 'true', MCP_RATE_LIMIT_CALLS: '5' }, dir)).toMatchObject({
+			mcpEnabled: true, mcpToken: token, mcpAllowedOrigins: ['https://a.example', 'http://localhost:8080'], mcpReadOnly: true, mcpRateLimitCalls: 5, mcpRateLimitWrites: 10,
+		});
+		for (const bad of [{ MCP_ALLOWED_ORIGINS: 'https://A.example/' }, { MCP_RATE_LIMIT_WRITES: '0' }, { MCP_RATE_LIMIT_CALLS: '' }, { MCP_READ_ONLY: 'yes' }]) expect(() => loadConfig({ ...env, ...bad }, dir)).toThrow(ConfigError);
+		writeFileSync(join(dir, 'mcp_token'), 'short\n');
+		expect(() => loadConfig(env, dir)).toThrow(/mcp_token/);
 	});
 
 	test('the gateway: exact flag values; with it on, the gateway_token secret must match the token format', () => {
