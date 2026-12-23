@@ -1,0 +1,37 @@
+{
+ "signalledAt": 1798025776752,
+ "finishedAtMs": 1798025776983,
+ "exitCode": 0,
+ "stopMs": 231,
+ "observer": "host",
+ "initPid": 21134,
+ "supervisorPid": 21136,
+ "supervisorLastAlive": 1798025776978.0378,
+ "supervisorGone": 1798025776984.031,
+ "initGone": 1798025776984.3765,
+ "supervisorReapedTicks": 114,
+ "runningAtSignalTicks": 113,
+ "cli": [
+  {
+   "pid": 21197,
+   "command": "config",
+   "ppids": [
+    21136
+   ],
+   "first": 1798025774032.245,
+   "gone": 1798025775608.646,
+   "cpu": 136
+  },
+  {
+   "pid": 21215,
+   "command": "sync",
+   "ppids": [
+    21136
+   ],
+   "first": 1798025775721.357,
+   "gone": 1798025776974.6162,
+   "zombieFrom": 1798025776795.161,
+   "cpu": 113
+  }
+ ]
+}
