@@ -59,6 +59,8 @@ interface Fetched {
 }
 
 describe('M3-S9 headless egress confinement (M3-AC10)', () => {
+	// Order-dependent by design (lead r1 M2): ac10-c6 stops the confined pair and reuses its fixed `back` addresses, so it must
+	// stay last, and this file must not be split or run in parallel.
 	let stack: Stack | undefined;
 	let back: Back | undefined;
 	let dir: string | undefined;
