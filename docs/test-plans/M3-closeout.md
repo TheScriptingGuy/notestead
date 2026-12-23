@@ -1,6 +1,6 @@
 # M3 close-out: acceptance matrix and milestone-review data (DRAFT)
 
-QA specialist, 2026-12-23. Written on `feat/M3-S9-egress-confinement` at `9f2007d`: every M3 story through S8 is merged to `main` (`3b37698`), and S9 is lead-approved (`docs/reviews/M3-S9-r1.md`) but not merged. This is docs-only; no test run was made for it. **Draft:** S9's x64 cell is pending (CI on `aef3bb8` is running), and the tie audit of §3 is not done yet (§4, item 1).
+QA specialist, 2026-12-23. Written on `feat/M3-S9-egress-confinement` at `9f2007d`: every M3 story through S8 is merged to `main` (`3b37698`), and S9 is lead-approved (`docs/reviews/M3-S9-r1.md`) but not merged. This is docs-only; no test run was made for it. **Draft:** S9's x64 cell is pending (CI on `aef3bb8` is running). The tie audit of §3 is done.
 
 ## 0. Summary
 - **Product:** every M3 acceptance criterion (M3-AC1 to M3-AC25) passes on arm64.
@@ -9,8 +9,14 @@ QA specialist, 2026-12-23. Written on `feat/M3-S9-egress-confinement` at `9f2007
   - Every M3 contract suite passes on both runners: 40 suites, 191 tests each.
   - Gated Chromium E2E: 92/92 at attempt 1 on both.
 - **M3-AC10 (S9):** PASS on the Pi at `aef3bb8`. x64 is pending CI.
-- **Gaps in the record** (§2.1): M3-S2 and M3-S3 signed off with an x64 condition on their final heads, and those rows were never written into their plans. The `3694571` run above meets both conditions, and this matrix records it.
-- **Ties:** in the `3694571` run, no gated Chromium test needed a retry on either runner, so it has no L20, L25 or L26 occurrence. The e2e runs since `m2-done` (2026-12-16) have **not** been audited per tie, so the counts in §3 are only what was recorded per story.
+- **Gaps in the record** (§2.1): M3-S2 and M3-S3 signed off with an x64 condition on their final heads, and those rows were never written into their plans. The `3694571` run above meets both conditions. Both plans now say so (G1, G2).
+- **Ties** (the audit of every e2e run from 2026-12-16 to 2026-12-23, §3): **no HARD STOP condition is met.**
+  - **L20:** 18 occurrences, x64 9 and arm64 9. No run had more than one per runner; at most two in a run (50775273915, 51284171398).
+  - **L25:** 4 since `m2-done` (x64 3, arm64 1), a total of 10.
+  - **L26:** 0.
+  - **M2-AC15-02 (outside the tie):** 7 x64 runs, none classifiable.
+  - **FLAKE-1 reopen trigger:** 4 more, all x64.
+  - **Not recorded before this audit:** 17 of the 18 L20 occurrences, 3 of the 4 L25 occurrences, 6 of the 7 M2-AC15-02 runs and all 4 triggers.
 - **Test ownership:** all 69 commits to `tests/` from `m2-done` to `9f2007d` (merges excluded) carry `Agent: qa-specialist`.
 
 ## 1. Sources and method
@@ -38,13 +44,13 @@ Columns:
 |---|---|---|---|---|---|---|
 | M3-AC1 state machine | S1 | `unit/m3-s1/supervisor-lifecycle` (unit) | PASS (Pi `3020b89`) | e2e 49843179065, ci on `e1faa47`; F1 test fix after 49859218560 | PASS | yes, `M3-S1.md` §Results |
 | M3-AC2 SIGTERM, no zombie | S1 | `integration/m3-s1/*`, `contract/m3-s1/shutdown` | PASS | as above | PASS | yes |
-| M3-AC3 cycle order | S2 | `unit/m3-s2/cycle-order`, `config-and-check`; `contract/m3-s2/cycle-real-cli`, `cycles-container` | PASS (Pi `02e4ee0`) | e2e on `0794e10`, ci on `9957b37` (not the final head) | PASS | **no** for the final head (**G1**) |
-| M3-AC4 queueing, 503 `Retry-After` | S2 | `unit/m3-s2/queue`, `triggers`, `rate-limited`; contract as above | PASS | as above | PASS | **no** (**G1**) |
-| M3-AC19 `/healthz` during cycles | S2 | `unit/m3-s2/healthz`; contract `cycles-container` | PASS | as above | PASS | **no** (**G1**) |
-| M3-AC20 serve-back (A8) | S2 | `unit/m3-s2/serve-only`; `integration/m3-s2/serve-back`, `probe-log-and-429` | PASS | as above | PASS | **no** (**G1**) |
-| M3-AC5 decrypted after one cycle | S3 | `unit/m3-s3/resource-hold`; `contract/m3-s3/e2ee-decrypt` | PASS (Pi `2080173`) | e2e 50426863539, ci 50426863554 on `5ee82e1` (contract and E2E on the final product code; Jest before the D1–D3 test fixes) | PASS | **partly** (**G2**) |
-| M3-AC6 search freshness | S3 | `unit/m3-s3/search-ready`, `search-probe`; `contract/m3-s3/search-freshness` | PASS | as above | PASS | **partly** (**G2**) |
-| M3-AC21 no-E2EE accounts, E2EE errors | S3 | `unit/m3-s3/e2ee-classify`; `contract/m3-s3/e2ee-config` | PASS | as above | PASS | **partly** (**G2**) |
+| M3-AC3 cycle order | S2 | `unit/m3-s2/cycle-order`, `config-and-check`; `contract/m3-s2/cycle-real-cli`, `cycles-container` | PASS (Pi `02e4ee0`) | e2e on `0794e10`, ci on `9957b37` (not the final head) | PASS | yes, now: `M3-S2.md` "x64 condition met" (**G1**) |
+| M3-AC4 queueing, 503 `Retry-After` | S2 | `unit/m3-s2/queue`, `triggers`, `rate-limited`; contract as above | PASS | as above | PASS | yes, now (**G1**) |
+| M3-AC19 `/healthz` during cycles | S2 | `unit/m3-s2/healthz`; contract `cycles-container` | PASS | as above | PASS | yes, now (**G1**) |
+| M3-AC20 serve-back (A8) | S2 | `unit/m3-s2/serve-only`; `integration/m3-s2/serve-back`, `probe-log-and-429` | PASS | as above | PASS | yes, now (**G1**) |
+| M3-AC5 decrypted after one cycle | S3 | `unit/m3-s3/resource-hold`; `contract/m3-s3/e2ee-decrypt` | PASS (Pi `2080173`) | e2e 50426863539, ci 50426863554 on `5ee82e1` (contract and E2E on the final product code; Jest before the D1–D3 test fixes) | PASS | yes, now: `M3-S3.md` "x64 condition met" (**G2**) |
+| M3-AC6 search freshness | S3 | `unit/m3-s3/search-ready`, `search-probe`; `contract/m3-s3/search-freshness` | PASS | as above | PASS | yes, now: `M3-S3.md` "x64 condition met" (**G2**) |
+| M3-AC21 no-E2EE accounts, E2EE errors | S3 | `unit/m3-s3/e2ee-classify`; `contract/m3-s3/e2ee-config` | PASS | as above | PASS | yes, now: `M3-S3.md` "x64 condition met" (**G2**) |
 | M3-AC7 secrets via stdin | S4 | `unit/m3-s4/token-secrets`; `contract/m3-s4/secrets-container` | PASS | ci 50498295871, e2e 50498295859 on `a1a77e6` | PASS | yes, `M3-S4.md` §Results |
 | M3-AC8 fresh token per start | S4 | `contract/m3-s4/token-rotation`; `integration/m3-s4/relay-and-clipper` | PASS | as above | PASS | yes |
 | M3-AC18 `sync-auth` | S4 | `unit/m3-s4/sync-auth`, `session-probe-shape`; `integration/m3-s4/sync-auth`; `contract/m3-s4/sync-auth` | PASS | as above (the arm64 failure there was F4, fixed in M3-F4) | PASS | yes |
@@ -64,29 +70,48 @@ Columns:
 | M3-AC10 egress confinement (A20 wording) | S9 | `contract/m3-s9/egress` | PASS (Pi `aef3bb8`, 6/6, 418 s) | **PENDING**: CI on `aef3bb8` running | not in `3694571` | **PENDING** |
 
 ### 2.1 Gaps found (with owners)
-- **G1 (QA): M3-S2's final head.** `M3-S2.md` signs off "conditional on CI x64 and arm64 passing on `02e4ee0`". That row was never written. The suites are unchanged in substance since then and pass on both runners at `3694571` (Current column). **Proposed:** a one-paragraph addendum in `M3-S2.md` that points to this run.
-- **G2 (QA): M3-S3's Jest layer on x64.** `M3-S3.md` asks for "one CI run on the pushed `6ff91d4` or later" for the Jest layer. `3694571` is later and is green on both runners (175/175 suites). **Proposed:** the same kind of addendum in `M3-S3.md`.
+- **G1 (QA): M3-S2's final head.** `M3-S2.md` signs off "conditional on CI x64 and arm64 passing on `02e4ee0`". That row was never written. The suites are unchanged in substance since then and pass on both runners at `3694571` (Current column). **Done:** `M3-S2.md` §"x64 condition met".
+- **G2 (QA): M3-S3's Jest layer on x64.** `M3-S3.md` asks for "one CI run on the pushed `6ff91d4` or later" for the Jest layer. `3694571` is later and is green on both runners (175/175 suites). **Done:** `M3-S3.md` §"x64 condition met".
 - **G3 (orchestrator, then QA): S9's x64 rows.** CI on `aef3bb8` is running. QA records the rows in `M3-S9.md` and here.
 
 ## 3. Milestone-review data for the standing ties
-**Not audited yet** (§4, item 1). The e2e runs since `m2-done` have not been swept per tie the way M2's close-out did (§1 there: every run, `parse.py`/`l20.py`). What follows is only what the story plans recorded.
+### 3.0 Method
+- **Runs:** every `e2e.yml` run created from 2026-12-16 (the `m2-done` tag, 06:38Z) to 2026-12-23. That is 70 runs, listed in `~/joplin-web-app-work/ci-evidence/m3-closeout/all-runs.tsv` and `runs.tsv`.
+  - **Not counted:** 7 cancelled runs that started no job (`total_count` 0 from the jobs API), and 3 runs still going (51320423126 S9, 51329922362 `main`, and nightly 51306718797).
+  - **Counted:** 60 runs, 120 runner jobs: 42 branch pushes, 11 `main` pushes and 7 nightlies. Every job ran the full gated Chromium set, so there are **60 first attempts per runner, 18 of them on `main`**.
+  - **Overlap with M2:** M2's close-out ended at 49264905186, and its round 2 added 49278873188, 49372849270 and 49672125360. No other run fell between them and 2026-12-16.
+- **Logs:** `gh run view <id> --log`, in `…/m3-closeout/logs/`, covered by `MANIFEST.sha256`.
+- **Scripts:** M2's `parse.py`, `l20.py` and `summ.py`, unchanged, plus `block.py`, which prints one failure block. They are in `…/m3-closeout/tools/` and ran with `python3 -I` from outside the data directory.
+- **Output:** `…/m3-closeout/out/`: `parsed.txt`, `l20.tsv` and `summ.tsv`.
+- **Counting rules:** M2's (`M2-closeout.md` §1), with the user's decision of 2026-12-16: every run counts, nightlies included, and L20's third-occurrence HARD STOP applies on x64 too.
 
-| Tie / item | Recorded since `m2-done` | Source |
-|---|---|---|
-| **L20** (web SQLite) | 1 recorded: the retry of 50810881928 (arm64, the S6 branch) failed on L20 only. No run is recorded with three on one runner, so no HARD STOP is recorded. | `FLAKE-1.md` L25 list, row 7 |
-| **L25** (first visit not cached; M2-AC15-01) | Occurrence 7: 50810881928, `ubuntu-26.04-arm`, `first-visit-claim`, attempt 1 only. No HARD STOP. The total is 7 (arm64 6, x64 1), but runs between 2026-12-16 and 2026-12-21 are not audited. | `FLAKE-1.md` |
-| **M2-AC15-02** (outside the tie; diagnostic added by the user's decision of 2026-12-23) | 51149954918 x64: failed **both** attempts, L25-shaped, not classifiable (before the diagnostic). Since the diagnostic, e2e 51289111226: attempt 1 on both runners, `worker-served (documents N N W; …)`. Classified M2-AC15-02 cache-fill failures: 0. | `FLAKE-1.md` (`eeadb9b`, `f5cd4c1`) |
-| **L26** (web search) | none recorded | — |
-| **FLAKE-1 reopen** (user decision 2026-12-16) | open: classify the three x64 M2-AC16-03 runs, FU-F1-4/5/6. Artifacts expire **2027-01-08 to 2027-01-13**. | `FLAKE-1.md` §"FLAKE-1 reopened" |
-| **Firefox smoke** (M2-AC18, not gating) | `3694571`: x64 1 failed (M2-AC18-01); arm64 1 failed and 1 flaky (M2-AC18-02) | e2e 51307135783 job logs |
-| **QA flake queue** | M2-AC28-C02-PROMISOR (x64, 50371647700), NET01-OPFS-WALK (arm64), M2-AC20-E03, H-COI-02 | STATUS on `main` |
+### 3.1 Counts
+| Tie / item | x64 (`ubuntu-26.04`) | arm64 (`ubuntu-26.04-arm`) | HARD STOP? | Runs |
+|---|---|---|---|---|
+| **L20** (a gated Chromium attempt with `browser SQLite failures in this test`) | **9** of 60 first attempts (15 %; 4 on `main`) | **9** occurrences: 8 at attempt 1, plus 50810881928's retry (2 on `main`) | **No.** The most in one run is 2, one per runner (50775273915 and 51284171398, both `main`). No runner had two in one run. | x64: 50026033199 (nightly, NET02), 50295165496, 50307687741, 50755855667, 50775273915, 50820829093, 51045235639, 51097339486 (H-COI-02, startup), 51284171398. arm64: 50371647700, 50437287910 (M2-AC8, startup), 50447243513, 50498295859, 50528549342, 50775273915, 50810881928 (retry), 51111317128, 51284171398 |
+| **L25** (M2-AC15-01 `first-visit-claim`) | **3**, all at attempt 1 with the retry passing; 1 on `main` (1 in 18) | **1** (occurrence 7, attempt 1); 0 on `main` | **No.** No run failed `first-visit-claim` on both attempts. | x64: 49843179065, 50537473329, 51284171398. arm64: 50810881928. **Total since the diagnostic: 10 (arm64 6, x64 4).** |
+| **L26** (an M2-AC6 search-poll `overlap` failure) | 0 | 0 | **No.** No qualifying failure; no Pi E2E run of M2-AC6 in M3. | The only M2-AC6 failures were in 50528549342 (both runners, both attempts). Those were the Data API probe's `ECONNREFUSED`, the M3-F4 port defect, so they are ordinary failures. Passes with `overlap` were not counted: that needs the artifacts' timelines. |
+| **M2-AC15-02** cache-fill failure (outside the tie) | **7**: 6 at attempt 1 with the retry passing, 1 on both attempts (51149954918, recorded); 4 on `main`, one of them a nightly | 0 | n/a (the user's decision of 2026-12-23: diagnose; no HARD STOP) | 50329773869, 50556492166, 50775273915, 51032920513, 51084933917, 51145139569, 51149954918. All are before the diagnostic (`5278d18`), so none can be classified. Since then: 51289111226, `worker-served` on both runners |
+| **FLAKE-1 reopen trigger** (M2-AC16-03 at attempt 1) | **4**, all with the retry passing; 1 on `main` | 0 | n/a (FLAKE-1 is already reopened) | 50410070894, 50782762890 and 51284171398: `Add title` timed out after the worker update (the 48354783568 shape). 51019933279: the worker update verdict was `unknown`, with no navigation committed (the 49264905186 shape). 50528549342 is the M3-F4 `ECONNREFUSED`, ordinary. |
+| **Firefox smoke** (M2-AC18, not gating) | not swept per run | not swept per run | n/a | `3694571`: x64 1 failed; arm64 1 failed and 1 flaky |
+
+### 3.2 Reading (for the milestone review; the decisions are the user's)
+- **L20 is more frequent than in M2.**
+  - M2's close-out counted 14 in 122 jobs (about 11 %). M3 has 18 in 120 jobs (15 %), with x64 equal to arm64.
+  - Two of the 18 failed at startup (`openDatabase`).
+- **L25 on x64:** 3 in 60 x64 first attempts (5 %), against 1 in 19 in M2's window. On `main`, 1 in 18 on x64 and 0 in 18 on arm64, below the tie's review line of about 1 in 10.
+- **M2-AC15-02 fails at attempt 1 on x64 in 7 of 60 runs** (11.7 %, one on both attempts), and 0 on arm64. The diagnostic is now in place. The next x64 failure will say whether it is L25's `first-visit-claim`.
+- **The FLAKE-1 trigger:** 4 x64 occurrences in 60 (6.7 %), on top of M2's 3. All are x64, and all are the two shapes already known.
 
 ## 4. Open follow-ups (each with an owner)
-1. **QA: tie audit before `m3-done`.** Sweep every e2e run from 2026-12-16 to the M3 merge head, both runners, as M2's §1 did. Count L20, L25, L26, M2-AC15-02 and the FLAKE-1 trigger; fill §3; give the rates against the review lines.
-2. **QA: G1 and G2,** the addenda in `M3-S2.md` and `M3-S3.md`.
+1. **QA: top up the audit** (§3) with the runs that were still going: 51320423126 (S9), 51329922362 (`main`), nightly 51306718797, and the S9 merge's first `main` run.
+2. **QA: G1 and G2.** Done: the addenda are in `M3-S2.md` and `M3-S3.md` ("x64 condition met").
 3. **Orchestrator, then QA: G3,** S9's x64 rows once CI on `aef3bb8` finishes, and the first `main` run after the S9 merge.
 4. **QA, in M5-S4: M5-AC8's re-run** of `ac10-c1` to `c4` and `c6` against `deploy/compose.yaml` (ADR-0003 A20 §3). It needs a way to start that file's `headless` on the test stack. Lead S9 r1 M1: keep `c1` paired with `c2` and `c6`.
-5. **QA, by 2027-01-08: FLAKE-1's artifacts** (49009638682 arm64 is not collected yet; FU-F1-6).
+5. **QA: FLAKE-1's artifacts.**
+   - 49009638682 arm64 is now collected (`FLAKE-1.md`, §"M3 close-out audit").
+   - Still to collect: the x64 `sw-settled.json` of the 4 new trigger runs (§3.1). They expire from about 2027-01-17.
+   - FU-F1-6 is still open.
 6. **Pin bumps (QA, per bump):**
    - the A16 `fg10` oracle procedure (`M3-S6.md`);
    - the O-S6c-1 `git grep`;
@@ -94,6 +119,7 @@ Columns:
    - the A20 markup-language extraction (`M3-S9.md`, Q-S9-1).
 7. **Architect, carried from M3-S3:** a note on M3-AC20 pointing to the A9 §4 exception (`M3-S3.md` §Sign-off). Check it is done.
 8. **SE / CI, carried from M3-S3:** the arm64 runner's 300 s upstream fetch timeout (`M3-S3.md` §Sign-off). Together with M2-AC28-C02-PROMISOR, the same theme: fetching the upstream cache in CI.
+9. **QA, before the next pin bump: record the 17 L20 and 3 L25 occurrences** that were not recorded before this audit, in the L20 and L25 records. This file is the record for now.
 
 ## Disputes
 (none)
