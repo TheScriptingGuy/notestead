@@ -8,6 +8,10 @@
 //        still answered.
 //   rl04 a refused call never ran: it made no withApi call, so the write debounce is not armed (R-M4 §4: checks that refuse before
 //        withApi arm nothing). Control: the accepted write calls each made one withApi call with { write: true }.
+//   rl05 (ADR-0004 R-S1a §3) a call refused with 429 is not counted, and the minute slides: with callsPerMinute 3, calls at
+//        +0, +1 and +2 s are answered, calls at +30 and +59 s get 429; at +60.5 s the +0 call has left the minute, so a call is
+//        answered (were the 429s counted, the minute would hold +1, +2, +30 and +59 and it would be refused), and the next at
+//        +60.6 s gets 429 again (+1, +2 and +60.5 fill the minute). At +61.5 s the +1 call has left too, so one more is answered.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { callTool, initializeParams, mcpHeaders, notification, post, rpc, startMcp } from './support.ts';
 import type { McpUnderTest } from './support.ts';
@@ -74,5 +78,17 @@ describe('M4-AC2 rate limits (library)', () => {
 		expect((await callTool(m, 'nst_write', { text: 'accepted' })).status).toBe(200);
 		expect((await callTool(m, 'nst_write', { text: 'refused' })).status).toBe(429);
 		expect({ calls: m.calls.map(c => c.options?.write === true), runs: m.runs.map(r => r.args.text) }).toEqual({ calls: [true], runs: ['accepted'] });
+	});
+
+	test('rl05 a 429 is not counted and the minute slides: after the oldest call leaves the minute, one call is answered again', async () => {
+		const m = await start({ tools: 'test', config: { callsPerMinute: 3, writesPerMinute: 3 } });
+		const at = async (ms: number): Promise<string> => {
+			m.setNow(t0 + ms);
+			return `+${ms} ${(await callTool(m, 'nst_read', { text: String(ms) })).status}`;
+		};
+		const seen: string[] = [];
+		for (const ms of [0, 1000, 2000, 30_000, 59_000, 60_500, 60_600, 61_500]) seen.push(await at(ms));
+		expect(seen).toEqual(['+0 200', '+1000 200', '+2000 200', '+30000 429', '+59000 429', '+60500 200', '+60600 429', '+61500 200']);
+		expect(m.runs.length).toBe(5);
 	});
 });

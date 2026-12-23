@@ -8,7 +8,11 @@
 //        like an allowed one, and `Origin: null`.
 //   au04 control: the allow-listed Origin and no Origin are accepted with the correct token (200).
 //   au05 every 401 and 403 is decided before the body is read: a POST that announces 1 MiB and has sent 1 KiB is answered.
+//   au06 (ADR-0004 R-S1a §4, I3) a valid Bearer with a `token` query parameter is accepted (the parameter is ignored, the call runs),
+//        whether the parameter holds the token or another value; no log line holds the query (a probe parameter), the token or
+//        `token=`. Control for au01's query row: the same query without the Bearer is 401.
 import { afterEach, describe, expect, test } from '@jest/globals';
+import { randomBytes } from 'node:crypto';
 import { allowedOrigin, callTool, evilOrigin, initializeParams, mcpHeaders, newToken, post, rpc, rpcResult, sameLengthWrong, startMcp } from './support.ts';
 import type { McpUnderTest } from './support.ts';
 
@@ -83,5 +87,17 @@ describe('M4-AC2 bearer token and Origin (library)', () => {
 		const unauth = await post(m, body, withoutAuth({ 'Content-Length': String(body.length) }), { partial: 1024 });
 		const foreign = await post(m, body, mcpHeaders(m.token, { Origin: evilOrigin, 'Content-Length': String(body.length) }), { partial: 1024 });
 		expect([unauth.status, foreign.status]).toEqual([401, 403]);
+	});
+
+	test('au06 a valid Bearer with ?token= is accepted (the query ignored, the call runs); no log line holds the query; without the Bearer → 401', async () => {
+		const m = await start({ tools: 'test' });
+		const probe = `nstprobe${randomBytes(6).toString('hex')}`;
+		const statuses: number[] = [];
+		for (const value of [m.token, 'not-a-token']) {
+			statuses.push((await post(m, rpc('tools/call', { name: 'nst_read', arguments: { text: 'q' } }), mcpHeaders(m.token), { path: `/mcp?token=${value}&${probe}=1` })).status);
+		}
+		statuses.push((await post(m, rpc('tools/list'), mcpHeaders(null), { path: `/mcp?token=${m.token}&${probe}=1` })).status);
+		expect({ statuses, runs: m.runs.length }).toEqual({ statuses: [200, 200, 401], runs: 2 });
+		expect(m.lines.filter(l => l.includes(probe) || l.includes(m.token) || l.includes('token=') || l.includes('not-a-token'))).toEqual([]);
 	});
 });

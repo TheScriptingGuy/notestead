@@ -11,7 +11,10 @@
 //        is never called.
 //   bu05 a client that goes away mid-body: the reservation is released exactly once.
 //   bu06 (QA interpretation I6, ADR-0008 "Request bodies are capped at 10 MiB") a Content-Length above 10 MiB → 413 before the
-//        body is read, and nothing is reserved.
+//        body is read, with `Connection: close` (R-S1a §4), and nothing is reserved.
+//   bu07 (ADR-0004 R-S1a §4, A14 §6, A18 §4) a chunked body that passes 10 MiB → 413 as soon as it does; the 4 × 10 MiB reserved
+//        after authentication is released exactly once with the same bytes, inFlight() is back to 0, and nothing reached withApi.
+//        Control: a chunked body under the cap is answered 200 (bu02).
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { request as httpRequest } from 'node:http';
 import type { ClientRequest, IncomingMessage } from 'node:http';
@@ -112,10 +115,21 @@ describe('M4-AC1 MCP reserves from the in-flight budget (library, R-M4 §6)', ()
 		expect({ released: m.budget.release.mock.calls.filter(c => c[0] === reserveFactor * body.length).length, inFlight: m.budget.inFlight() }).toEqual({ released: 1, inFlight: 0 });
 	});
 
-	test('bu06 a Content-Length above 10 MiB → 413 before the body is read; nothing reserved', async () => {
+	test('bu06 a Content-Length above 10 MiB → 413 with Connection: close before the body is read; nothing reserved', async () => {
 		const m = await start();
 		const body = Buffer.alloc(mcpMaxBodyBytes + 1, 0x20);
 		const r = await post(m, body, mcpHeaders(m.token, { 'Content-Length': String(body.length) }), { partial: MiB });
-		expect({ status: r.status, reserveCalls: m.budget.tryReserve.mock.calls.filter(c => c[0] > 0).length }).toEqual({ status: 413, reserveCalls: 0 });
+		expect({ status: r.status, connection: r.headers.connection, reserveCalls: m.budget.tryReserve.mock.calls.filter(c => c[0] > 0).length }).toEqual({ status: 413, connection: 'close', reserveCalls: 0 });
+	});
+
+	test('bu07 a chunked body over 10 MiB → 413; the 4 × 10 MiB reservation is released once; inFlight 0; no withApi call', async () => {
+		const m = await start();
+		const body = padded(mcpMaxBodyBytes + MiB);
+		const r = await post(m, body, mcpHeaders(m.token), { chunked: true });
+		const reserved = reserveFactor * mcpMaxBodyBytes;
+		expect({ status: r.status, reserved: m.budget.tryReserve.mock.calls.filter(c => c[0] === reserved).length }).toEqual({ status: 413, reserved: 1 });
+		await waitFor('the release after the 413', async () => (m.budget.release.mock.calls.length > 0 ? true : undefined), { timeoutMs: 10_000, intervalMs: 10 });
+		await post(m, rpc('ping'), mcpHeaders(m.token));
+		expect({ released: m.budget.release.mock.calls.filter(c => c[0] === reserved).length, inFlight: m.budget.inFlight(), dataApi: m.calls }).toEqual({ released: 1, inFlight: 0, dataApi: [] });
 	});
 });

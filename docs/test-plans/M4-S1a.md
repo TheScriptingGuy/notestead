@@ -1,11 +1,16 @@
 # M4-S1a test plan: MCP server skeleton in the supervisor, HTTP transport and auth
 
 - **Story:** M4-S1a (`docs/backlog/M4.md`), branch `feat/M4-S1a-mcp-skeleton`, cut from `main` `0b881cf`.
-- **ADRs:** 0004 (Decision 1, R-M4 §1, §2, §4, §5, §6), 0008 (MCP exposure), 0013 (ASCII bodies), 0003 A14 §9, A15 §4, A18 §4.
+- **ADRs:** 0004 (Decision 1, R-M4 §1, §2, §4, §5, §6, R-S1a), 0008 (MCP exposure), 0013 (ASCII bodies), 0003 A14 §9, A15 §4, A18 §4.
 - **Criteria in S1a** (M4.md, R-M4 §8):
   - M4-AC1: the streamable-HTTP part at `headless:8090/mcp`, and the in-flight budget row (unit);
-  - M4-AC2: all of it (contract and unit; the read-only row and the writes limit are unit rows here, see I5);
-  - M4-AC19: all of it, except the `create_note` half of its contract row (M4-S2, see I5);
+  - M4-AC2: all of it, with R-S1a §2–§4's start-time checks. The read-only row and the writes limit are unit rows here (I5).
+  - M4-AC19: all of it, except the `create_note` half of its contract row (I5).
+- **Moved to M4-S2** (R-S1a §1, Q1), the first story with real tools:
+  - the contract rows for `MCP_READ_ONLY`;
+  - the contract row for the writes limit;
+  - M4-AC19's `create_note` half.
+  The unit rows `ro01`–`ro03` and `rl03` stay here.
   - harness item **M4-H1** (C1-R6), due before this RED commit.
 - **Not in S1a:** M4-AC1's stdio and through-`web` parts and M4-AC18 (M4-S1b); M4-AC1's token-rotation `read_note` row (M4-S2); M4-AC1's debounce row for the sanitizer and schema refusals (M4-S7). S1a's own refusals before `withApi` (read-only, rate limit) get their debounce rows here (rl04, ro02).
 
@@ -25,24 +30,34 @@
 | **M4-AC2** no or wrong bearer → 401 | `au01`, `au05`; `mo01`; `ac2-auth` | unit, contract | `mcp_token` | the control: correct token without `Origin` → 200 (`au02`, `ac2-auth`) | no `withApi` call and no tool run for any 401 |
 | M4-AC2 `Origin: https://evil.example` → 403; none or allow-listed → accepted | `au03`, `au04`, `au05`; `mo05`; `ac2-origin` | unit, contract | `MCP_ALLOWED_ORIGINS` | allow-listed `Origin` and no `Origin` → 200 | no `withApi` call for any 403 |
 | M4-AC2 more than the configured calls per minute → 429 with `Retry-After` | `rl01`, `rl02`, `rl03`, `rl04`; `mo05`; `ac2-rate` | unit, contract | injected clock (`now`); `MCP_RATE_LIMIT_CALLS=3` container | a call under the limit → 200 (`rl01`, `ac2-rate`); after the minute → 200 again | `rl04`: a refused call made no `withApi` call (debounce unarmed); the accepted write made one with `{ write: true }` |
-| M4-AC2 `MCP_READ_ONLY=true`: write tools absent from `tools/list`; calling one → tool error | `ro01`, `ro02`, `ro03`; `mo04` (config) | unit (contract with real write tools in M4-S2, I5) | injected test registry | `ro03`: without read-only, both tools listed and the call runs | `ro02`: HTTP 200, `isError: true`, no tool run, no `withApi` call |
+| M4-AC2 (R-S1a §2) one start line in both states | `mo06` | unit | supervisor harness | without `mcp_token`, the line says `off` | the line's text; no token in any line |
+| M4-AC2 (R-S1a §2) `mcp_token` must match `^[A-Za-z0-9._~-]{32,512}$` after one trailing newline is stripped; it must differ from `gateway_token` | `mo04`, `mo07`, `mo08` | unit | supervisor harness | 32 and 512 characters, and two different tokens, serve | exit 64 with no CLI start; the line names `mcp_token`, the rule and both secrets, and never a value |
+| M4-AC2 (R-S1a §3) `MCP_RATE_LIMIT_*` are whole numbers in 1..10000 | `mo04`, `mo09` | unit | supervisor harness | `1` and `10000` serve | exit 64 with no CLI start; the line names the variable and the range |
+| M4-AC2 (R-S1a §3) a call refused with 429 is not counted; a sliding minute | `rl05` | unit | injected clock | +60.5 s answered (it would be refused if 429s counted); +60.6 s refused (it would be answered with a fixed window) | the status sequence; 5 tool runs |
+| M4-AC2 (R-S1a §4) a valid Bearer with `?token=` is accepted; the query is never logged | `au06` | unit | log lines | the same query without the Bearer → 401 | the call ran; no log line holds the probe parameter, the token or `token=` |
+| M4-AC2 (R-S1a §4) a 413 `Content-Length` has `Connection: close`; a chunked body over 10 MiB → 413 with its reservation released | `bu06`, `bu07` | unit | budget spy | a chunked body under the cap → 200 (`bu02`) | one reservation of 4 × 10 MiB and one release; `inFlight()` 0; no `withApi` call |
+| M4-AC2 (R-S1a §4) each `MCP_ALLOWED_ORIGINS` entry is an origin as WHATWG `URL` serialises it | `mo10` | unit | supervisor harness | valid entries serve and are accepted | exit 64 with no CLI start; the line names the variable and the entry's position |
+| M4-AC2 `MCP_READ_ONLY=true`: write tools absent from `tools/list`; calling one → tool error | `ro01`, `ro02`, `ro03`; `mo04` (config) | unit (the contract row moved to M4-S2, R-S1a §1) | injected test registry | `ro03`: without read-only, both tools listed and the call runs | `ro02`: HTTP 200, `isError: true`, no tool run, no `withApi` call |
 | **M4-AC19** encoder: only bytes below 0x80, `JSON.parse` equals input | `aj01`–`aj11`, `aj-neg` | unit | table rows | `aj-neg`: plain `JSON.stringify` fails the byte check on every non-ASCII row | `JSON.parse(out)` deep-equals the input |
 | M4-AC19 send path: every JSON `POST`/`PUT`, REST and the `/mcp` envelope, `application/json`, ASCII bytes; multipart unchanged | `cs01`–`cs04`, `cs06` | unit | mocked `fetch` | the NEG sensitivity run (below): `JSON.stringify` substituted in the client fails `cs01` | the exact bytes the client would send; the token is the call's, once |
 | M4-AC19 single path (static) | `sp01`–`sp04` | unit | source scan of `packages/mcp`, `packages/data-api-client` | `sp01` control: the pattern catches planted senders | dependency direction from the package manifests |
 | M4-AC19 no stored token (R-M4 §1) | `cs05` | unit | mocked `fetch` | NEG: a client that caches the first `ApiAccess` fails the row (3 mismatches) | each request's base URL and `token` |
 | M4-AC19 contract: 1 MiB non-ASCII body through the client (`POST` metadata, `PUT` body) reads back with an equal sha256 | `ac19-client` | contract (real CLI) | `client-write.mjs` in the headless container, `largeBody` | the NEG sensitivity run (below): with `JSON.stringify` substituted, the read-back sha256 differs | sha256, bytes and lines of the stored body, read directly from the CLI |
-| M4-AC19 the `create_note` half of the contract row | (M4-S2) | contract | | | |
+| M4-AC19 the `create_note` half of the contract row | moved to M4-S2 (R-S1a §1) | contract | | | |
 | **M4-H1** a token a test reads is registered the moment it is read, rotated-by-cycle tokens included | `c1-ran`, `c1-planted`, `c1-redacted-*`, `c1-neg` (extended); `dt01`, `dt02`; `ac2-scan` | contract (self-test), unit | `NST_SELFTEST_SYNC_INTERVAL=30` (timer cycles in the inner run) | `c1-neg`: secret feed off, the rotated token shows in every channel; `dt01` NEG: an unregistered token survives `scrub` | the leak scan over every channel and file the inner run wrote |
 
 **NEG sensitivity run (M4-AC19, run once by QA at VERIFY and recorded here):** substitute plain `JSON.stringify` for `toAsciiJson` in the client's send path, then run `cs01` and `ac19-client`. Expected: `cs01` fails on the non-ASCII rows, and `ac19-client`'s sha256 differs (the upstream defect of M2-AC40's raw half). Revert, and record both outputs.
 
 ## Interpretations (QA decisions the tests encode)
 1. **I1. "Stateless, JSON responses"** means: every POST is answered on its own (no session), with `Content-Type: application/json` and no `Mcp-Session-Id` header. A `tools/list` without an earlier `initialize` is answered (`ht02`).
-2. **I2. "Allow-listed origin"** is an exact match of the serialised origin (scheme, host and port) against `MCP_ALLOWED_ORIGINS` (comma-separated). `Origin: null`, another scheme and a look-alike prefix are foreign (`au03`).
-3. **I3. Bearer only.** The token in the query (`?token=`) is not a credential (401). The MCP specification forbids access tokens in the URI, and the query reaches access logs. `Basic` is not a credential either (`au01`, `ac2-auth`).
-4. **I4. What the rate limit counts.** Every `tools/call` request, for a known or an unknown tool, counts toward `MCP_RATE_LIMIT_CALLS` (default 60). A write tool's call counts toward `MCP_RATE_LIMIT_WRITES` (default 10) as well. `initialize`, `tools/list`, `ping` and notifications don't count (`rl02`). One bearer token exists, so "per token" is the server-wide count. The window is a minute; `Retry-After` is whole seconds in [1, 60].
-5. **I5. No real tools in S1a.** The passthrough and the REST fallback arrive in M4-S2, so the server's registry is empty in the image. The read-only row and the writes limit are proven at the library level with an injected registry of one read tool and one write tool. The contract versions of those rows, and M4-AC19's `create_note` half, are M4-S2's. Q1 asks the architect to confirm.
-6. **I6. The 10 MiB body cap** (ADR-0008) is enforced on MCP requests: a `Content-Length` above it gets 413 before the body is read, and nothing is reserved (`bu06`).
+2. **I2. "Allow-listed origin"** is an exact match of the serialised origin (scheme, host and port) against `MCP_ALLOWED_ORIGINS` (comma-separated). `Origin: null`, another scheme and a look-alike prefix are foreign (`au03`). Confirmed by R-S1a §4, which adds that each configured entry is validated at start (`mo10`).
+3. **I3. Bearer only.** The token in the query (`?token=`) is not a credential (401). The MCP specification forbids access tokens in the URI, and the query reaches access logs. `Basic` is not a credential either (`au01`, `ac2-auth`). Confirmed by R-S1a §4: when a valid Bearer is present, a `token` query parameter is ignored, not refused, and MCP's log line never holds the query (`au06`).
+4. **I4. What the rate limit counts.** Every `tools/call` request, for a known or an unknown tool, counts toward `MCP_RATE_LIMIT_CALLS` (default 60). A write tool's call counts toward `MCP_RATE_LIMIT_WRITES` (default 10) as well. `initialize`, `tools/list`, `ping` and notifications don't count (`rl02`). One bearer token exists, so "per token" is the server-wide count. The window is a minute; `Retry-After` is whole seconds in [1, 60]. Confirmed by R-S1a §3, which adds:
+   - the minute slides;
+   - a call refused with 429 is not counted (`rl05`), nor is a request refused before the limit (401, 403, 413, the budget's 503);
+   - in a JSON-RPC batch, each `tools/call` counts. There is no S1a row: the MCP specification's 2025-06-18 revision, which the tests speak, removed JSON-RPC batching. QA adds a row if the engineer's transport accepts batches.
+5. **I5. No real tools in S1a.** The passthrough and the REST fallback arrive in M4-S2, so the server's registry is empty in the image. The read-only row and the writes limit are proven at the library level with an injected registry of one read tool and one write tool. The contract versions of those rows, and M4-AC19's `create_note` half, are M4-S2's. Confirmed by R-S1a §1.
+6. **I6. The 10 MiB body cap** (ADR-0008) is enforced on MCP requests: a `Content-Length` above it gets 413 with `Connection: close` before the body is read, and nothing is reserved (`bu06`). Confirmed by R-S1a §4, which adds that a chunked body gets 413 as soon as it passes the cap, and its reservation is released (`bu07`).
 7. **I7. Order of checks.** Authentication and the `Origin` check come first and answer before the body is read (`au05`). The reservation comes after authentication (`bu04`, R-M4 §6). The rate limit applies to the parsed `tools/call`.
 
 ## Seams (brief for the senior engineer)
@@ -66,13 +81,16 @@ The unit tests load the packages at run time from these paths and fail with "Mis
      - `now` is the rate limiter's clock, defaulting to `Date.now`.
    - Errors are tool results or JSON-RPC errors as the tests state.
 3. **S3. The supervisor.**
-   - **Turning MCP on:** the secret file `mcp_token` mounts the handler at `/mcp` on the existing `:8090` server, so `/mcp` is 404 without it (Q2). The token follows the gateway token's rule: 32 to 512 URL-unreserved characters. A malformed one exits 64 before any CLI start, naming `mcp_token` and never echoing it.
+   - **Turning MCP on:** the secret file `mcp_token` mounts the handler at `/mcp` on the existing `:8090` server, so `/mcp` is 404 without it (Q2, R-S1a §2).
+     - **The token:** it must match `^[A-Za-z0-9._~-]{32,512}$` after one trailing newline is stripped. A malformed one exits 64 before any CLI start. The line names `mcp_token` and the rule (its bounds 32 and 512), never the value (`mo04`, `mo07`).
+     - **Separate from `gateway_token`:** an `mcp_token` equal to it exits 64, naming both secrets and echoing neither (`mo08`).
+     - **One start line in both states:** exactly one log line contains `MCP endpoint` (`mo06`). With the secret it says `on` and `/mcp`, for example `MCP endpoint on /mcp`. Without it, it says `off` and names `mcp_token`, for example `MCP endpoint off (no mcp_token secret)`.
    - **Env:**
-     - `MCP_ALLOWED_ORIGINS`: comma-separated, default empty;
+     - `MCP_ALLOWED_ORIGINS`: comma-separated, default empty. Each entry must equal its WHATWG `URL` origin serialisation (lowercase, no default port, no path, no trailing `/`). Otherwise exit 64, with the line naming the variable and the entry's 1-based position (`mo10`).
      - `MCP_READ_ONLY`: `true` or `false`;
-     - `MCP_RATE_LIMIT_CALLS` and `MCP_RATE_LIMIT_WRITES`: positive integers, defaults 60 and 10.
+     - `MCP_RATE_LIMIT_CALLS` and `MCP_RATE_LIMIT_WRITES`: whole numbers from 1 to 10000 in plain digits, defaults 60 and 10. Anything else (empty, `0`, `10001`, `1e3`, a sign, spaces) exits 64, with the line naming the variable and the range `1`..`10000` (`mo09`).
 
-     An invalid value exits 64 and names the variable (`mo04`).
+     An invalid value exits 64 before any CLI start and names the variable (`mo04`).
    - **One budget:** the supervisor creates one `createInFlightBudget(gatewayInFlightBudgetBytes)` from `gatewayBudget.ts` and passes it to the gateway and to MCP (`mo03` counts the budgets created).
 4. **S4.** `packages/headless/package.json` depends on `mcp` and `data-api-client` (`sp03`).
 
@@ -123,6 +141,11 @@ The unit tests load the packages at run time from these paths and fail with "Mis
     - `aj-neg` passes: it is the oracle's control, so plain `JSON.stringify` fails the byte check.
   - Full `corepack yarn test`: only the 9 M4-S1a suites fail (49 tests; 1518 pass). `corepack yarn lint` is clean.
   - Logs: `test-results/m4s1a-qa/red-unit.log`, `red-yarn-test.log`, `red-lint.log`.
+- **R-S1a rows** (added after the rulings). Command: `corepack yarn jest --verbose tests/unit/m4-s1a`. Result: 57 failed and 2 passed (`mo02`, `aj-neg`, as before).
+  - `mo06` fails on `count: 0`: there is no `MCP endpoint` start line.
+  - `mo07`, `mo08`, `mo09` and `mo10` fail on `exits: []` with the CLI started: none of the start-time checks exists.
+  - `rl05`, `au06`, `bu06` and `bu07` fail on "Missing seam … S2: packages/mcp/src/index.ts does not exist".
+  - Log: `test-results/m4s1a-qa/red2-unit.log`.
 - **Contract**
   - Command: `corepack yarn test:contract --verbose tests/contract/m4-s1a`. Result: 5 failed and 1 passed in 345 s.
     - `ac1-http`, `ac2-auth`, `ac2-origin` and `ac2-rate` fail on "Missing feature (ADR-0004 R-M4 §1, M4-AC1): headless:8090 answers /mcp with the supervisor's own 404 although the mcp_token secret is mounted".
@@ -131,11 +154,31 @@ The unit tests load the packages at run time from these paths and fail with "Mis
   - Log: `test-results/m4s1a-qa/red-contract.log`; per-container logs are in `test-results/contract/m4-s1a/`.
 
 ## Questions
-None of these blocks the RED commit: each has a QA default (the Interpretations above), encoded in the named rows only.
-- **Q1 (architect).** Which tools does the server serve in S1a? QA reads R-M4 §2 and §8 as "none until M4-S2". The read-only row, the writes limit and M4-AC19's `create_note` half then move to M4-S2 on the contract layer, and S1a proves them at the library level (I5). Please confirm, or name a tool S1a should ship.
-- **Q2 (architect).** What turns `/mcp` on in the supervisor? QA's default is the presence of the `mcp_token` secret (S3; `mo02` encodes it). The alternative is always on, refusing to start without the secret.
-- **Q3 (architect).** What does the rate limit count, and what are the variables called? QA's default (I4): every `tools/call`, known or unknown tool, in `MCP_RATE_LIMIT_CALLS` and `MCP_RATE_LIMIT_WRITES`. ADR-0008 gives only the defaults.
-- **Q4 (architect).** Are I3 (no `?token=` for MCP), I6 (413 above 10 MiB) and I2 (exact `Origin` match, `null` refused) right? Each is in one or two rows.
+All four were answered by the architect in ADR-0004 R-S1a (2026-12-23), confirming QA's defaults. The answers are copied here; R-S1a is the source.
+- **Q1. Which tools does the server serve in S1a?**
+  - **Answer (R-S1a §1):** none. The image's registry is empty until M4-S2. S1a proves the read-only rule and the writes limit at the library level, with an injected registry of one read tool and one write tool.
+  - **Moved to M4-S2:** the contract rows for `MCP_READ_ONLY`, the contract row for the writes limit, and M4-AC19's `create_note` half. The client half of M4-AC19 stays in S1a.
+  - A placeholder tool would be product surface written only to be removed.
+- **Q2. What turns `/mcp` on?**
+  - **Answer (R-S1a §2):** the presence of the `mcp_token` secret; there is no separate flag.
+  - **Additions:**
+    - one start line in both states (`mo06`);
+    - a present but invalid secret (A14 §3's rule, after one trailing newline is stripped) exits 64, naming `mcp_token` and the rule, never the value (`mo07`);
+    - an `mcp_token` equal to the `gateway_token` exits 64, because ADR-0008 requires separate credentials (`mo08`).
+- **Q3. What does the rate limit count, and what are the variables called?**
+  - **Answer (R-S1a §3):** `MCP_RATE_LIMIT_CALLS` (default 60) and `MCP_RATE_LIMIT_WRITES` (default 10).
+  - **Values:** whole numbers from 1 to 10000 in plain digits. Anything else exits 64, naming the variable and the range (`mo09`).
+  - **What counts:** every authenticated `tools/call` that passes the limit, known or unknown tool.
+    - A 429'd call is not counted (`rl05`).
+    - Requests refused before the limit (401, 403, 413, 503) are not counted.
+    - `initialize`, `tools/list`, `ping` and notifications are not counted (`rl02`).
+    - In a batch, each `tools/call` counts.
+  - **Window:** a sliding minute, with `Retry-After` in whole seconds from 1 to 60.
+- **Q4. Are I2, I3 and I6 right?**
+  - **Answer (R-S1a §4):** yes, with two precisions.
+  - **I3:** a token only in `?token=` gets 401. A `token` query parameter next to a valid Bearer is ignored, not refused, and MCP's log line never holds the query (`au06`).
+  - **I6:** 413 above 10 485 760 bytes of `Content-Length`, before the body, with `Connection: close` (`bu06`). A chunked body gets 413 as soon as it passes the cap, and its reservation is released (`bu07`).
+  - **I2:** an exact match, with `Origin: null` refused (`au03`). Each `MCP_ALLOWED_ORIGINS` entry is validated at start, and a bad one exits 64 naming its position (`mo10`).
 
 ## Disputes
 (none)
