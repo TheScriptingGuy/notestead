@@ -53,7 +53,7 @@ describe('config', () => {
 		});
 	});
 
-	test('MCP: the mcp_token secret turns it on; its settings are validated', () => {
+	test('the MCP endpoint: the mcp_token secret turns it on; its settings are validated', () => {
 		writeSecrets();
 		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u' };
 		const token = 'a'.repeat(32);
