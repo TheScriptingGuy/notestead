@@ -12,6 +12,11 @@
 //        +0, +1 and +2 s are answered, calls at +30 and +59 s get 429; at +60.5 s the +0 call has left the minute, so a call is
 //        answered (were the 429s counted, the minute would hold +1, +2, +30 and +59 and it would be refused), and the next at
 //        +60.6 s gets 429 again (+1, +2 and +60.5 fill the minute). At +61.5 s the +1 call has left too, so one more is answered.
+//   rl06 (R-S1a §3 "in a JSON-RPC batch, each tools/call counts"; the SDK 1.32.2 transport accepts batches, VERIFY 2026-12-23)
+//        with callsPerMinute 3: a batch of two tools/call is answered (both run) and uses two of the three; a second batch of two
+//        no longer fits and gets 429 with neither run; a single call then fits (the refused batch was not counted) and the next
+//        single call gets 429. A batch of tools/list and ping uses nothing. Writes in a batch count toward
+//        writesPerMinute too: with writesPerMinute 1, a batch of two write calls gets 429.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { callTool, initializeParams, mcpHeaders, notification, post, rpc, startMcp } from './support.ts';
 import type { McpUnderTest } from './support.ts';
@@ -90,5 +95,25 @@ describe('M4-AC2 rate limits (library)', () => {
 		for (const ms of [0, 1000, 2000, 30_000, 59_000, 60_500, 60_600, 61_500]) seen.push(await at(ms));
 		expect(seen).toEqual(['+0 200', '+1000 200', '+2000 200', '+30000 429', '+59000 429', '+60500 200', '+60600 429', '+61500 200']);
 		expect(m.runs.length).toBe(5);
+	});
+
+	test('rl06 each tools/call in a JSON-RPC batch counts; a batch that no longer fits is refused whole and counts nothing', async () => {
+		const m = await start({ tools: 'test', config: { callsPerMinute: 3, writesPerMinute: 1 } });
+		m.setNow(t0);
+		const toolCall = (name: string, text: string): unknown => JSON.parse(rpc('tools/call', { name, arguments: { text } }));
+		const batch = (...items: unknown[]): string => `[${items.map(i => JSON.stringify(i)).join(',')}]`;
+		const others = await post(m, batch(JSON.parse(rpc('tools/list')), JSON.parse(rpc('ping'))), mcpHeaders(m.token));
+		const first = await post(m, batch(toolCall('nst_read', 'a'), toolCall('nst_read', 'b')), mcpHeaders(m.token));
+		const firstAnswers = (JSON.parse(first.text) as unknown[]).length;
+		const second = await post(m, batch(toolCall('nst_read', 'c'), toolCall('nst_read', 'd')), mcpHeaders(m.token));
+		const runsAfterSecond = m.runs.length;
+		const single = await callTool(m, 'nst_read', { text: 'e' });
+		const over = await callTool(m, 'nst_read', { text: 'f' });
+		expect({ others: others.status, first: first.status, firstAnswers, second: second.status, runsAfterSecond, single: single.status, over: over.status })
+			.toEqual({ others: 200, first: 200, firstAnswers: 2, second: 429, runsAfterSecond: 2, single: 200, over: 429 });
+		const w = await start({ tools: 'test', config: { callsPerMinute: 60, writesPerMinute: 1 } });
+		w.setNow(t0);
+		const writes = await post(w, batch(toolCall('nst_write', 'x'), toolCall('nst_write', 'y')), mcpHeaders(w.token));
+		expect({ status: writes.status, runs: w.runs.length, dataApi: w.calls.length }).toEqual({ status: 429, runs: 0, dataApi: 0 });
 	});
 });

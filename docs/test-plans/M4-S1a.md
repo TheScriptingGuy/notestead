@@ -34,6 +34,7 @@
 | M4-AC2 (R-S1a §2) `mcp_token` must match `^[A-Za-z0-9._~-]{32,512}$` after one trailing newline is stripped; it must differ from `gateway_token` | `mo04`, `mo07`, `mo08` | unit | supervisor harness | 32 and 512 characters, and two different tokens, serve | exit 64 with no CLI start; the line names `mcp_token`, the rule and both secrets, and never a value |
 | M4-AC2 (R-S1a §3) `MCP_RATE_LIMIT_*` are whole numbers in 1..10000 | `mo04`, `mo09` | unit | supervisor harness | `1` and `10000` serve | exit 64 with no CLI start; the line names the variable and the range |
 | M4-AC2 (R-S1a §3) a call refused with 429 is not counted; a sliding minute | `rl05` | unit | injected clock | +60.5 s answered (it would be refused if 429s counted); +60.6 s refused (it would be answered with a fixed window) | the status sequence; 5 tool runs |
+| M4-AC2 (R-S1a §3) in a JSON-RPC batch, each `tools/call` counts (added at VERIFY) | `rl06` | unit | injected clock | a batch of `tools/list` and `ping` uses nothing; after the refused batch a single call fits | the statuses; tool runs (2, not 4); no `withApi` call for a refused write batch |
 | M4-AC2 (R-S1a §4) a valid Bearer with `?token=` is accepted; the query is never logged | `au06` | unit | log lines | the same query without the Bearer → 401 | the call ran; no log line holds the probe parameter, the token or `token=` |
 | M4-AC2 (R-S1a §4) a 413 `Content-Length` has `Connection: close`; a chunked body over 10 MiB → 413 with its reservation released | `bu06`, `bu07` | unit | budget spy | a chunked body under the cap → 200 (`bu02`) | one reservation of 4 × 10 MiB and one release; `inFlight()` 0; no `withApi` call |
 | M4-AC2 (R-S1a §4) each `MCP_ALLOWED_ORIGINS` entry is an origin as WHATWG `URL` serialises it | `mo10` | unit | supervisor harness | valid entries serve and are accepted | exit 64 with no CLI start; the line names the variable and the entry's position |
@@ -55,7 +56,7 @@
 4. **I4. What the rate limit counts.** Every `tools/call` request, for a known or an unknown tool, counts toward `MCP_RATE_LIMIT_CALLS` (default 60). A write tool's call counts toward `MCP_RATE_LIMIT_WRITES` (default 10) as well. `initialize`, `tools/list`, `ping` and notifications don't count (`rl02`). One bearer token exists, so "per token" is the server-wide count. The window is a minute; `Retry-After` is whole seconds in [1, 60]. Confirmed by R-S1a §3, which adds:
    - the minute slides;
    - a call refused with 429 is not counted (`rl05`), nor is a request refused before the limit (401, 403, 413, the budget's 503);
-   - in a JSON-RPC batch, each `tools/call` counts. There is no S1a row: the MCP specification's 2025-06-18 revision, which the tests speak, removed JSON-RPC batching. QA adds a row if the engineer's transport accepts batches.
+   - in a JSON-RPC batch, each `tools/call` counts. The MCP specification's 2025-06-18 revision, which the tests speak, removed JSON-RPC batching, but the SDK 1.32.2 transport still accepts batches (QA probe at VERIFY). So `rl06` was added: each call in a batch counts, and a batch that no longer fits is refused whole and counts nothing.
 5. **I5. No real tools in S1a.** The passthrough and the REST fallback arrive in M4-S2, so the server's registry is empty in the image. The read-only row and the writes limit are proven at the library level with an injected registry of one read tool and one write tool. The contract versions of those rows, and M4-AC19's `create_note` half, are M4-S2's. Confirmed by R-S1a §1.
 6. **I6. The 10 MiB body cap** (ADR-0008) is enforced on MCP requests: a `Content-Length` above it gets 413 with `Connection: close` before the body is read, and nothing is reserved (`bu06`). Confirmed by R-S1a §4, which adds that a chunked body gets 413 as soon as it passes the cap, and its reservation is released (`bu07`).
 7. **I7. Order of checks.** Authentication and the `Origin` check come first and answer before the body is read (`au05`). The reservation comes after authentication (`bu04`, R-M4 §6). The rate limit applies to the parsed `tools/call`.
@@ -152,6 +153,73 @@ The unit tests load the packages at run time from these paths and fail with "Mis
     - `ac19-client` fails on "Missing seam (M4-S1a §Seams S1): /app/packages/data-api-client/src/index.ts could not be loaded in the image".
     - `ac2-scan` passes: it is a guard, and it now runs on an image without MCP.
   - Log: `test-results/m4s1a-qa/red-contract.log`; per-container logs are in `test-results/contract/m4-s1a/`.
+
+## Results (VERIFY, arm64, the Pi, 2026-12-23)
+- **Head:** `df13159` (the senior engineer's implementation), plus QA's `rl06`.
+- **Logs:** `test-results/m4s1a-qa/verify/` (gitignored); per-container logs are in `test-results/contract/m4-s1a/`.
+- **x64 and the CI arm64 runner:** the orchestrator is running the full regression on both runners for the pushed `df13159`. Those results are to be appended here when the orchestrator passes them on.
+- **Tests not touched by the engineer:** `git log --format='%h %s%n%b' 1e11673..df13159 -- tests/` is empty. The engineer edited two co-located package tests (`packages/headless/src/config.test.ts`: new MCP config rows and the old key set; `packages/headless/src/stopTheWorldStrategy.test.ts`: the config literal gains the new keys). Both are outside `tests/**` and are the engineer's own unit tests, which is allowed.
+
+| Layer | Command | Result | Duration | Log |
+|---|---|---|---|---|
+| Unit, full | `corepack yarn test` | PASS: 186 of 186 suites, 1577 of 1577 tests | 235 s | `verify/yarn-test.log` |
+| Unit, M4-S1a and M4-H1 (`rl06` included) | `corepack yarn jest --verbose tests/unit/m4-s1a tests/unit/harness/data-api-tokens.test.ts` | PASS: 62 of 62 | 9 s | `verify/unit-m4s1a.log` |
+| Lint and types | `corepack yarn lint` | PASS: exit 0 (run after `rl06` was added) | 167 s | `verify/lint.log` |
+| Contract | `corepack yarn test:contract --verbose tests/contract/m4-s1a` | PASS: 6 of 6 | 373 s | `verify/contract.log` |
+| M4-H1 leak scan | the C1 self-test at `b20bbff` (RED evidence above) | PASS: 11 of 11 | 838 s | `h1-green-c1.log` |
+
+**Per criterion**
+
+| Criterion (part) | Rows | Status |
+|---|---|---|
+| M4-AC1 streamable HTTP at `/mcp`, stateless JSON | `ht01`–`ht03`, `mo01`, `mo02`, `ac1-http` | PASS |
+| M4-AC1 one tool call is one `withApi` call; notifications reach none | `ht04`, `ht05` | PASS |
+| M4-AC1 the in-flight budget (4 × length, 4 × 10 MiB chunked, 503 `Retry-After: 5`, one budget per supervisor) | `bu01`–`bu05`, `mo03` | PASS |
+| M4-AC2 401 for no or a wrong bearer, a `Basic` credential or a query-only token; control 200 | `au01`, `au02`, `au05`, `mo01`, `ac2-auth` | PASS |
+| M4-AC2 403 for a foreign `Origin`; none or allow-listed accepted | `au03`–`au05`, `mo05`, `ac2-origin` | PASS |
+| M4-AC2 429 over the calls limit; only `tools/call` counts; writes limit; refused calls run nothing | `rl01`–`rl04`, `mo05`, `ac2-rate` | PASS |
+| M4-AC2 `MCP_READ_ONLY` (library; contract moved to M4-S2) | `ro01`–`ro03` | PASS |
+| M4-AC2 R-S1a §2: start line; token rule; distinct from `gateway_token` | `mo04`, `mo06`–`mo08` | PASS |
+| M4-AC2 R-S1a §3: rate-limit values 1..10000; 429 not counted, sliding minute; batches | `mo09`, `rl05`, `rl06` | PASS |
+| M4-AC2 R-S1a §4: Bearer with `?token=` accepted, query unlogged; 413 with `Connection: close`; chunked 413 releases | `au06`, `bu06`, `bu07` | PASS |
+| M4-AC2 R-S1a §4: `MCP_ALLOWED_ORIGINS` entries validated | `mo10` | PASS |
+| M4-AC19 the encoder | `aj01`–`aj11`, `aj-neg` | PASS |
+| M4-AC19 the send path, single path and no stored token | `cs01`–`cs06`, `sp01`–`sp04` | PASS |
+| M4-AC19 the contract write through the client (1 MiB, sha256 equal) | `ac19-client` | PASS |
+| M4-AC19 the `create_note` half | moved to M4-S2 | not in S1a |
+| M4-H1 rotated tokens registered at read | C1 self-test, `dt01`, `dt02`, `ac2-scan` | PASS |
+
+**M4-AC19 NEG sensitivity run** (run once, then reverted): `packages/data-api-client/src/asciiJson.ts` was made to `return text;`, which is plain `JSON.stringify`.
+- **Unit:** `corepack yarn jest --verbose tests/unit/m4-s1a/client-send.test.ts tests/unit/m4-s1a/ascii-json.test.ts` gave 7 failed and 11 passed (5 s).
+  - `cs01` fails, as do `aj01`, `aj02`, `aj06`, `aj07`, `aj09` and `aj10`: every row with non-ASCII input.
+  - The ASCII-only rows (`aj03`–`aj05`, `aj08`, `aj11`) pass, as they must: `JSON.stringify` already escapes lone surrogates and control characters.
+  - Log: `verify/neg-unit.log`.
+- **Contract:** `corepack yarn test:contract --verbose tests/contract/m4-s1a -t 'ac19-client'`, with the image rebuilt from the substituted source, failed (342 s). The write itself returned 200 and 200, but the body read back from the CLI came back changed: 1 048 607 bytes instead of 1 048 576, the same 12 409 lines, and sha256 `0c046806…` instead of `193592ef…`. This is the CLI's mojibake on raw non-ASCII JSON (M2-AC40's raw half). Log: `verify/neg-contract.log`.
+- **Reverted:** `git checkout -- packages/data-api-client/src/asciiJson.ts`. The tree is clean against `df13159`, and the two unit files then pass 18 of 18.
+
+**Batch probe and `rl06`.**
+- **Probe:** a scratch script outside the repo drove `createMcpServer` with a read tool and limit 3, under protocol 2025-06-18.
+  - A batch of two `tools/call` returned 200 with two results and ran both tools.
+  - After one unknown-tool call and that batch, the next calls got 429, so each call in a batch counts.
+- **The row:** `rl06` now pins this, with a control (a batch of `tools/list` and `ping` uses nothing).
+- **Mutation:** counting a batch as one call (`callCount = 1` in `packages/mcp/src/index.ts`, reverted at once) fails `rl06` alone: the second batch ran (`runsAfterSecond: 4`, `second: 200`). Log: `verify/rl06-mutation.log`.
+
+**The engineer's follow-ups (`docs/worklog/M4-S1a.md`), QA's decision:**
+1. **Gate errors map to the fixed `Internal error` until M4-S2: no conflict with S1a.**
+   - No S1a criterion covers a tool's refusal text. The texts (`… Nothing was changed.`, R-M4 §2) belong to M4-AC20, M4-AC21 and M4-AC12, and S1a ships no tools (R-S1a §1).
+   - It is a **carry-forward:** the first story whose rows assert those texts must pass the error mapping in, because `mcp` cannot import `headless`. M4-AC20's `isError` text row fails until it does.
+   - The current mapping is safe: it relays no internal text, and it logs the error name only.
+2. **An unknown tool gets JSON-RPC `InvalidParams` (-32602, message `Unknown tool`), HTTP 200: no conflict.**
+   - The MCP specification lists an unknown tool as a protocol error, not an `isError` result.
+   - It counts toward the calls limit, as R-S1a §3 requires (`mo05`, `ac2-rate`, and the probe).
+   - It makes no `withApi` call, so it arms no debounce.
+   - M4-AC3's NEG ("calling them returns 'unknown tool'") is met by this error. QA's M4-S2 rows will accept the JSON-RPC error form and match the text `Unknown tool`.
+
+**Other review notes (none blocks):**
+- `tools/call` arguments are not validated against `inputSchema` yet. There are no tools; M4-S2 adds this, with the debounce row of M4-S7.
+- `headless` depends on `data-api-client` and imports nothing from it yet (`sp03` checks only the direction).
+
+**QA sign-off (arm64):** M4-S1a passes every S1a acceptance-criterion row on the Pi. The sign-off is final once the orchestrator's x64 and CI arm64 regression runs on `df13159` are green; QA appends them here.
 
 ## Questions
 All four were answered by the architect in ADR-0004 R-S1a (2026-12-23), confirming QA's defaults. The answers are copied here; R-S1a is the source.
