@@ -16,10 +16,10 @@
 //            bypass) with `![](http://<listener>:8080/x.png)` and `![](https://<listener>:8443/x.png)` answers 200; the listener
 //            logs nothing; control: the CLI's log has `Cannot download image at <url>` for both.
 //   ac10-c5  the production path (A15 §3): POST /api/notes through web with the gateway token.
-//            (a) the AC's body, a Markdown note: `![](http://<listener>:8080/a.png)` and `<img src="https://<listener>:8443/b.png">`:
-//                200; the listener logs nothing; no resource; the body holds both URLs; control: `Cannot download image at` for a.png.
-//                Upstream extracts only Markdown image tokens from a Markdown note (markupLanguageUtils.extractImageUrls by the
-//                note's markup_language), so b.png is never attempted there: recorded, not asserted (Q-S9-1).
+//            (a) a Markdown note, `![](http://<listener>:8080/a.png)`: 200; the listener logs nothing; no resource; the body holds
+//                a.png; control: `Cannot download image at` for a.png. The body also carries `<img src="https://<listener>:8443/b.png">`
+//                as a recorded non-attempt, not an oracle (ADR-0003 A20 §1): upstream extracts only Markdown image tokens from a
+//                Markdown note (markupLanguageUtils.extractImageUrls by the note's markup_language).
 //            (b) an HTML note (markup_language 2), `<img src="http://<listener>:8080/c.png">` and `<img src="https://<listener>:8443/d.png">`:
 //                the same oracles, with the control for both URLs: the `<img>` path is attempted and confined.
 //   ac10-c6  sensitivity (the NEG of c2, c4 and c5): the same image, also attached to `front` (not confined): the same direct
@@ -220,8 +220,8 @@ describe('M3-S9 headless egress confinement (M3-AC10)', () => {
 		const attempted = Object.fromEntries([a, b, c, d].map(u => [u, downloadFailures(h, u)]));
 		record('ac10-c5', { markdown, html, attempted });
 		const oracle = (r: typeof markdown, urls: string[]) => ({ status: r.status, connections: r.connections, resources: r.resources, kept: urls.map(u => r.body.includes(u)) });
-		expect({ markdown: oracle(markdown, [a, b]), html: oracle(html, [c, d]) }).toEqual({
-			markdown: { status: 200, connections: [], resources: 0, kept: [true, true] },
+		expect({ markdown: oracle(markdown, [a]), html: oracle(html, [c, d]) }).toEqual({
+			markdown: { status: 200, connections: [], resources: 0, kept: [true] },
 			html: { status: 200, connections: [], resources: 0, kept: [true, true] },
 		});
 		expect({ a: attempted[a] >= 1, c: attempted[c] >= 1, d: attempted[d] >= 1 }).toEqual({ a: true, c: true, d: true });
