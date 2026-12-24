@@ -10,6 +10,8 @@ import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { emptyCliTmpDir, prepareCliTmpDir } from './cliTmp.ts';
 import { prepareSnapshotsDir, snapshotAndRecord, snapshotPaths } from './profileSnapshot.ts';
 import { createMcpServer } from 'mcp';
+import type { McpServerHandle } from 'mcp';
+import { describeRefusal } from './apiQueue.ts';
 import { createGateway, gatewayInFlightBudgetBytes } from './gateway.ts';
 import { createInFlightBudget } from './gatewayBudget.ts';
 import { startHealthServer } from './healthServer.ts';
@@ -182,6 +184,8 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	};
 	const portWarning = ephemeralPortWarning(options.dataApiPort ?? defaults.dataApiPort, readSysctl('ip_local_port_range'), readSysctl('ip_local_reserved_ports'));
 	if (portWarning) log(portWarning);
+	// Set below, once the strategy exists (the MCP server runs its calls through it).
+	const mcpRef: { handle?: McpServerHandle } = {};
 	const strategy = new StopTheWorldStrategy({
 		cli,
 		config,
@@ -196,6 +200,10 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		stallAfterMs: config.healthStallAfterS * 1000,
 		onWrite: () => triggers.noteWrite(),
 		beforeCli: emptyCliTmp,
+		// ADR-0004 R-S2 §2: after each `server start`, the passthrough's list is asked for again (the queue holds it during a cycle).
+		onServerStarted: () => {
+			if (config.mcpPassthrough) void mcpRef.handle?.captureUpstream();
+		},
 	});
 	const triggers = new Triggers({ strategy, intervalMs: config.syncIntervalS * 1000, debounceMs: config.writeDebounceS * 1000 });
 
@@ -215,7 +223,10 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
 		log,
 		budget,
+		passthrough: config.mcpPassthrough,
+		describeRefusal,
 	}) : undefined;
+	mcpRef.handle = mcp;
 	health = await startHealthServer({
 		host,
 		port,

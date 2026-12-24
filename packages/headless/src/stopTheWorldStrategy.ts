@@ -59,6 +59,8 @@ export interface StopTheWorldOptions {
 	// A9 §2 and §1: replace the default Data API probes (unit tests).
 	probeSearchIndex?: SearchProbe;
 	probeResource?: ResourceProbe;
+	// The Data API has just come up (after `server start`): the supervisor asks upstream's `/mcp` for its tool list. Not awaited.
+	onServerStarted?: () => void;
 	// Called before a CLI child starts while no server runs: the CLI's temp directory is emptied (A15 §4 (a)).
 	beforeCli?: () => void;
 }
@@ -83,7 +85,23 @@ export const joplinServerSyncTarget = 9;
 
 // The settings `config --import` applies on every start (idempotent). `locale` is fixed so the sync report the
 // supervisor reads (`Completed: …`, `Last error: …`) is in English whatever LANG the container has.
-export const importSettings = (config: SupervisorConfig, apiToken: string, apiPort: number): Record<string, string | number> => ({
+// ADR-0004 R-S2 §3: the ten tools upstream's `/mcp` may serve, and the one with its own setting that is never served. The editor tools
+// have no `ai.tool.*` key (naming an unknown key fails the whole import), and no other `ai.*` key is named.
+export const upstreamToolIds = ['search_notes', 'read_note', 'read_image', 'list_notebooks', 'list_tags', 'create_note', 'update_note', 'delete_note', 'manage_tags', 'create_notebook'] as const;
+export const neverServedToolSettings = ['semantic_search_notes'] as const;
+
+export const importSettings = (config: SupervisorConfig, apiToken: string, apiPort: number): Record<string, string | number | boolean> => {
+	// Explicit at every start, true or false, so a profile planted with other values is corrected.
+	const upstream = config.mcpEnabled && config.mcpPassthrough;
+	return {
+		...baseSettings(config, apiToken, apiPort),
+		'mcp.enabled': upstream,
+		...Object.fromEntries(upstreamToolIds.map(id => [`ai.tool.${id}.enabled`, upstream])),
+		...Object.fromEntries(neverServedToolSettings.map(id => [`ai.tool.${id}.enabled`, false])),
+	};
+};
+
+const baseSettings = (config: SupervisorConfig, apiToken: string, apiPort: number): Record<string, string | number> => ({
 	'sync.target': joplinServerSyncTarget,
 	'sync.9.path': config.serverUrl,
 	'sync.9.username': config.username,
@@ -644,6 +662,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 		this.clearStallTimer();
 		this.watchSearch(token);
 		this.gate_.open(token);
+		this.options_.onServerStarted?.();
 		// After the first success the Data API answering again is serving; the caller's own bookkeeping follows.
 		if (this.lastSync_ !== undefined) this.setState('serving');
 		return ok;

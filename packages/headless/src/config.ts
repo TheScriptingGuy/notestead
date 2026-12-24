@@ -28,6 +28,8 @@ export interface SupervisorConfig {
 	mcpToken: string;
 	mcpAllowedOrigins: string[];
 	mcpReadOnly: boolean;
+	// ADR-0004 R-S2 §1: false (MCP_PASSTHROUGH=false) serves the MCP tools through the REST fallback only; upstream's `/mcp` is off.
+	mcpPassthrough: boolean;
 	mcpRateLimitCalls: number;
 	mcpRateLimitWrites: number;
 }
@@ -119,6 +121,14 @@ export const parseFlag = (env: NodeJS.ProcessEnv, name: string): boolean => {
 	throw new ConfigError(`${name} must be true or false`);
 };
 
+// A switch that is on unless it is `false`: unset, empty and `true` are on.
+export const parseSwitchDefaultOn = (env: NodeJS.ProcessEnv, name: string): boolean => {
+	const raw = env[name];
+	if (raw === undefined || raw === '' || raw === 'true') return true;
+	if (raw === 'false') return false;
+	throw new ConfigError(`${name} must be true or false`);
+};
+
 // ADR-0003 A14 §3 (ADR-0008): after one trailing line break is removed, 32 to 512 characters of `A-Za-z0-9._~-`. The message names the
 // secret and the rule, never the value.
 export const gatewayTokenPattern = /^[A-Za-z0-9._~-]{32,512}$/;
@@ -194,6 +204,7 @@ export const loadConfig = (
 		mcpToken,
 		mcpAllowedOrigins: parseOrigins(env, 'MCP_ALLOWED_ORIGINS'),
 		mcpReadOnly: parseFlag(env, 'MCP_READ_ONLY'),
+		mcpPassthrough: parseSwitchDefaultOn(env, 'MCP_PASSTHROUGH'),
 		mcpRateLimitCalls: parseRateLimit(env, 'MCP_RATE_LIMIT_CALLS', 60),
 		mcpRateLimitWrites: parseRateLimit(env, 'MCP_RATE_LIMIT_WRITES', 10),
 	};
