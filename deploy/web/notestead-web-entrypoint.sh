@@ -109,7 +109,34 @@ case $DATA_API_GATEWAY in
 	*) fail "DATA_API_GATEWAY must be true or false (got '$DATA_API_GATEWAY')" ;;
 esac
 
-export DATA_API_GATEWAY_MODE JOPLIN_SERVER_URL JOPLIN_SERVER_PUBLIC_URL JOPLIN_SERVER_HOST COEP TRUSTED_PROXIES CLIENT_IP_HEADER PLUGIN_REPACKAGER_MODE
-printf 'notestead-web: /joplin-server/api/* -> %s with Host %s; COEP %s; trusted proxies: %s; plugin repackager: %s; data api gateway: %s\n' \
-	"$JOPLIN_SERVER_URL" "$JOPLIN_SERVER_HOST" "$COEP" "${TRUSTED_PROXIES:-none}" "$PLUGIN_REPACKAGER_MODE" "$DATA_API_GATEWAY_MODE" >&2
+# The opt-in MCP route (ADR-0004 R-M4 §6, R-S1b §1, §3): MCP_ENABLED takes the gateway's values and puts /mcp -> headless:8090 on the
+# public listener. MCP_PUBLIC (same values) lets a peer in TRUSTED_PROXIES (the tunnel) use it; it needs MCP_ENABLED=true, because an
+# operator who sets it expects MCP through the tunnel and a silent no-op would leave them debugging a 404. MCP_ROUTE_MODE is
+# off, lan (trusted peers get the static 404) or public.
+MCP_ENABLED=${MCP_ENABLED:-}
+MCP_PUBLIC=${MCP_PUBLIC:-}
+case $MCP_ENABLED in
+	'' | false) mcp_enabled=off ;;
+	true) mcp_enabled=on ;;
+	*) fail "MCP_ENABLED must be true or false (got '$MCP_ENABLED')" ;;
+esac
+case $MCP_PUBLIC in
+	'' | false) mcp_public=off ;;
+	true) mcp_public=on ;;
+	*) fail "MCP_PUBLIC must be true or false (got '$MCP_PUBLIC')" ;;
+esac
+if [ "$mcp_public" = on ] && [ "$mcp_enabled" != on ]; then
+	fail 'MCP_PUBLIC=true needs MCP_ENABLED=true'
+fi
+if [ "$mcp_enabled" = off ]; then
+	MCP_ROUTE_MODE=off
+elif [ "$mcp_public" = on ]; then
+	MCP_ROUTE_MODE=public
+else
+	MCP_ROUTE_MODE=lan
+fi
+
+export MCP_ROUTE_MODE DATA_API_GATEWAY_MODE JOPLIN_SERVER_URL JOPLIN_SERVER_PUBLIC_URL JOPLIN_SERVER_HOST COEP TRUSTED_PROXIES CLIENT_IP_HEADER PLUGIN_REPACKAGER_MODE
+printf 'notestead-web: /joplin-server/api/* -> %s with Host %s; COEP %s; trusted proxies: %s; plugin repackager: %s; data api gateway: %s; mcp route: %s\n' \
+	"$JOPLIN_SERVER_URL" "$JOPLIN_SERVER_HOST" "$COEP" "${TRUSTED_PROXIES:-none}" "$PLUGIN_REPACKAGER_MODE" "$DATA_API_GATEWAY_MODE" "$MCP_ROUTE_MODE" >&2
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

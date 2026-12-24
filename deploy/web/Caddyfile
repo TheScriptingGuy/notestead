@@ -10,6 +10,8 @@
 #   TRUSTED_PROXIES           peers allowed to name the client IP (default: none; tunnel: cloudflared's address/32)
 #   CLIENT_IP_HEADER          the one header those peers set (tunnel: CF-Connecting-IP)
 #   DATA_API_GATEWAY_MODE     on or off, derived from DATA_API_GATEWAY (unset, empty or false: off; true: on). On: /api/* goes to headless:8090
+#   MCP_ROUTE_MODE            off, lan or public, derived from MCP_ENABLED and MCP_PUBLIC (ADR-0004 R-S1b). lan: /mcp goes to headless:8090 except for
+#                             peers in TRUSTED_PROXIES; public: for every peer; off: the static site's 404
 #   PLUGIN_REPACKAGER_MODE    on or off, derived from PLUGIN_REPACKAGER (unset, empty or off: off; on: on). Selects
 #                             tool-on.caddy or tool-off.caddy for /tools/plugin-repack/ (ADR-0011)
 {
@@ -64,6 +66,24 @@
 }
 
 # Rules 1, 3, 4, 5 and 8 for /joplin-server/api/* (prefix already stripped), on both listeners.
+# ADR-0004 R-M4 §6: the route to the MCP endpoint of the supervisor. The path is relayed unchanged; the supervisor authenticates the
+# bearer token, the Origin and the rate limits itself, so a Cloudflare Access header is never a credential and is dropped here. The route
+# owns Cache-Control. No response_header_timeout and no active health check (a call may wait for a cycle, ADR-0003 A6 §4).
+(mcp_route) {
+	header Cache-Control "no-store, no-transform"
+	reverse_proxy headless:8090 {
+		header_up -Cookie
+		header_up -Cf-Access-Jwt-Assertion
+		header_up -Cf-Access-Authenticated-User-Email
+		header_up -Cf-Access-Client-Secret
+		header_down -Cache-Control
+		flush_interval -1
+		transport http {
+			dial_timeout 10s
+		}
+	}
+}
+
 (joplin_server_proxy) {
 	reverse_proxy {$JOPLIN_SERVER_URL} {
 		header_up Host {$JOPLIN_SERVER_HOST}
@@ -149,6 +169,24 @@
 				dial_timeout 10s
 			}
 		}
+	}
+
+	# ADR-0004 R-M4 §6, R-S1b: the opt-in MCP route (MCP_ROUTE_MODE). `lan` is the A17 gate: a request whose TCP peer is a trusted front proxy
+	# never enters the route and gets the static site's answer (the peer address, never client_ip or a header). `public` lifts only that.
+	@mcp_lan {
+		path /mcp /mcp/*
+		expression `'{$MCP_ROUTE_MODE}' == 'lan'`
+		not remote_ip {$TRUSTED_PROXIES}
+	}
+	handle @mcp_lan {
+		import mcp_route
+	}
+	@mcp_public {
+		path /mcp /mcp/*
+		expression `'{$MCP_ROUTE_MODE}' == 'public'`
+	}
+	handle @mcp_public {
+		import mcp_route
 	}
 
 	handle {
