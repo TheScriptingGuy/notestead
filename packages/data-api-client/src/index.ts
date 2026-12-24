@@ -32,6 +32,8 @@ export interface DataApiClient {
 	put: (access: ApiAccess, path: string, json: unknown, query?: Query) => Promise<DataApiResponse>;
 	delete: (access: ApiAccess, path: string, query?: Query) => Promise<DataApiResponse>;
 	postMultipart: (access: ApiAccess, path: string, parts: { props: Record<string, unknown>; file: MultipartFile }) => Promise<DataApiResponse>;
+	// The raw bytes of a response (an attachment's file); the body is not decoded.
+	getBytes: (access: ApiAccess, path: string) => Promise<{ status: number; bytes: Uint8Array }>;
 	// One JSON-RPC message (or batch) to upstream's `/mcp` (ADR-0004 Decision 2).
 	mcp: (access: ApiAccess, message: unknown) => Promise<DataApiResponse>;
 }
@@ -46,6 +48,28 @@ export interface DataApiClientOptions {
 
 // A failure that never carries the URL (it holds the token): the method, the path and the error's own name.
 export class DataApiError extends Error {}
+
+// The Data API did not answer at all (the connection failed): nothing about the server's own words.
+export class DataApiUnreachableError extends DataApiError {}
+
+// The Data API answered with a status the caller does not accept. `error` is the JSON body's `error` string when it has one;
+// the message holds the method, the path and the status only.
+export class DataApiHttpError extends DataApiError {
+	public readonly status: number;
+	public readonly error: string | undefined;
+
+	public constructor(method: string, path: string, status: number, error?: string) {
+		super(`Data API ${method} ${path} -> ${status}`);
+		this.status = status;
+		this.error = error;
+	}
+}
+
+// The `error` string of a response that carries one, else undefined.
+export const errorOf = (response: DataApiResponse): string | undefined => {
+	const error = (response.json as { error?: unknown } | undefined)?.error;
+	return typeof error === 'string' ? error : undefined;
+};
 
 const safePath = /^\/(?!\/)[^?#\s\\]*$/;
 // A base URL's path prefix (ADR-0004 R-S1b §6): empty, or `/seg` repeated, each segment of URL-unreserved characters and not a dot segment.
@@ -88,7 +112,7 @@ export const createDataApiClient = (options: DataApiClientOptions = {}): DataApi
 		} catch (error) {
 			// The error's text may name the URL; it is not relayed.
 			log(`Data API ${method} ${path} failed (${error instanceof Error ? error.name : 'error'})`);
-			throw new DataApiError(`Data API ${method} ${path} did not answer`);
+			throw new DataApiUnreachableError(`Data API ${method} ${path} did not answer`);
 		}
 		const text = await response.text();
 		log(`Data API ${method} ${path} -> ${response.status}`);
@@ -99,6 +123,20 @@ export const createDataApiClient = (options: DataApiClientOptions = {}): DataApi
 			json = undefined;
 		}
 		return { status: response.status, ...(json === undefined ? {} : { json }), text };
+	};
+
+	const requestBytes = async (access: ApiAccess, path: string): Promise<{ status: number; bytes: Uint8Array }> => {
+		const url = buildUrl(access, path);
+		let response: Response;
+		try {
+			response = await send(url, { method: 'GET', headers: {} });
+		} catch (error) {
+			log(`Data API GET ${path} failed (${error instanceof Error ? error.name : 'error'})`);
+			throw new DataApiUnreachableError(`Data API GET ${path} did not answer`);
+		}
+		const bytes = new Uint8Array(await response.arrayBuffer());
+		log(`Data API GET ${path} -> ${response.status}`);
+		return { status: response.status, bytes };
 	};
 
 	const jsonBody = (value: unknown): string => toAsciiJson(value);
@@ -114,6 +152,7 @@ export const createDataApiClient = (options: DataApiClientOptions = {}): DataApi
 			// No Content-Type: fetch sets multipart/form-data with its boundary.
 			return request(access, 'POST', path, undefined, form);
 		},
+		getBytes: requestBytes,
 		mcp: (access, message) => request(access, 'POST', '/mcp', undefined, jsonBody(message), 'application/json'),
 	};
 };
