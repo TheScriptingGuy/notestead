@@ -506,7 +506,7 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
   - So "false in every mode" applies to `semantic_search_notes` alone. The import never names the editor tools. They are already never served: they aren't on the allow-list, and the CLI can't enable them.
   - QA's rows `se01`, `se02` and `se05` stand.
   - **A later CLI that adds such keys** is caught by a new bump gate (QA names the row; it runs at every CLI bump, next to `se04` and `ac4-snap`):
-    - the gate lists the CLI's `ai.tool.*.enabled` keys through the public command `joplin config` (no arguments, which lists every key) in a fresh profile;
+    - the gate lists the CLI's `ai.tool.*.enabled` keys *(mechanism corrected by §12: `joplin config` lists none of them at 3.7.1)*;
     - it compares them with a committed list per CLI version beside the `mcp-upstream` snapshot;
     - a new key fails the gate until the reviewer classifies it: allow-listed (an ADR change), or never served, in which case it joins the "set `false` in every mode" list.
   - The M4-AC4 snapshot alone wouldn't catch this, because it covers only the allow-listed tools' descriptors.
@@ -514,4 +514,23 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
   - When its `id` argument is a 32-hex id, the passthrough's `read_image` calls `withApi(fn, { resource: id })`, as the fallback does (R-M4 §1, O16 = A, A9 §1). An `id` of any other form gets no hold, and upstream answers it.
   - **Why:** upstream's tool reads the blob as well. Without the hold, a `read_image` right after a cycle that synced the image from another E2EE device would fail, or read a blob still being decrypted. The guarantee would then depend on the path.
   - **QA's change:** the tool table's `read_image` row gives `{ resource: <id> }` for both paths, and `pt04` asserts it for the passthrough.
+
+**R-S2 §12 (added 2026-12-24, QA's interpretations I15 and I16). Both confirm what QA built, so nothing changes for the SE.**
+- **I15 (how the bump gate lists the keys): QA's method is confirmed, and it replaces §11's `joplin config` listing.**
+  - At 3.7.1, every `ai.tool.*` key and `mcp.enabled` has `appTypes: [Desktop]`, so `joplin config` (with or without `-v`) lists none of them (`upstream:packages/lib/models/settings/builtInMetadata.ts:872-882` and following, at `cli-v3.7.1`). No public command enumerates them.
+  - **The gate (`kg01`):**
+    - reads the key names as text from the pinned `@joplin/lib`'s published `models/settings/builtInMetadata.js`; nothing in it runs;
+    - confirms each key through the public `joplin config <key>`;
+    - asserts that `config -v` still lists none of them, so the day upstream makes them CLI-visible, the gate says so and can move to the public listing.
+  - **Why it is acceptable.** It reads a published file of the pinned package and doesn't execute it, so §7's one-module rule for executed internals is not touched. The public command confirms every key, so a parse error can't invent or hide one.
+  - **One condition:** a text read that finds no `ai.tool.` key, or a missing file, fails with `upstream settings metadata moved; see ADR-0004 R-S2 §12`, never with an empty, passing list.
+- **I16 (`ai.tool.edit_current.enabled`): confirmed as `not-mcp`. The import never names it.**
+  - Upstream maps both editor tools to this key (`upstream:packages/lib/services/ai/tools/utils/settings.ts:6`). Its default is `true`, and its own description says it applies to the desktop chat panel only and "Does not apply to MCP". Upstream's `/mcp` lists no editor tool.
+  - The CLI has no chat panel, so setting the key buys nothing.
+  - Naming it would add a key to the import that M3-AC16's settings-integrity row would then have to account for. Leaving upstream's default alone is the smaller change.
+  - **The protection is where it already is:**
+    - our allow-list never serves an editor tool, whatever upstream lists;
+    - §11's gate flags any change to the key set at a bump;
+    - the `mcp-upstream` snapshot (M4-AC4) shows a new tool in upstream's `/mcp`, which the reviewer must then classify.
+  - **If a later CLI makes `edit_current` apply to MCP** (its description changes, or `/mcp` starts listing an editor tool), the bump reviewer moves it to never-served (set `false` in every mode). That is one line in QA's classification and in `neverServedSettings`.
 
