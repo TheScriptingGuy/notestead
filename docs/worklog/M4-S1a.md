@@ -29,6 +29,17 @@ Logs in `test-results/verify/m4s1a-se/` (gitignored).
 
 I did not rerun the earlier stories' contract suites although the image changed (two workspaces copied in); the full jest run is green after the config test fix. The orchestrator or QA may want `m3-s6` as a regression.
 
+## CI fix: M1-AC1 needs an in-package unit test (after CI run 51442099967, M1-S1-T04)
+`tests/acceptance/m1-s1/ac1-scaffold.test.mts` wants a `*.test.ts` with `expect(` inside every workspace, reported PASS by `corepack yarn test`. The two new packages had none (QA's rows sit under `tests/unit/`). The Pi's gates (jest, contract, lint) don't run that node:test suite, so it was missed.
+- Added `packages/data-api-client/src/index.test.ts` (round trip and ASCII-only output, plain ASCII unchanged, a value without a JSON form refused, no stored token across interleaved accesses, refused paths and `token` query, no query or token in logs or errors) and `packages/mcp/src/index.test.ts` (sliding-minute limiter and its Retry-After bounds; 401 for no, wrong and query-only tokens, 403 for a foreign Origin, 200 for the right token). No `tests/**` file touched.
+- Mistakes on the way: my first Retry-After expectation (31) was wrong (the oldest call leaves at +60 s, so 30 s from +30 s); and `jest/require-top-level-describe` wanted one top-level `describe` per file (wrapped).
+| Command | Result |
+|---|---|
+| `corepack yarn jest packages/data-api-client packages/mcp` | 9 of 9 |
+| `corepack yarn lint` | exit 0 |
+| `corepack yarn test` | 188 of 188 suites, 1586 of 1586 tests; `PASS packages/mcp/src/index.test.ts`, `PASS packages/data-api-client/src/index.test.ts` |
+| `node --test tests/acceptance/m1-s1/ac1-scaffold.test.mts` | 15 of 15 (T02 install, T03 lint, T04 test, T05, T06a-e, T07), 691 s |
+
 ## ADR deviations
 None. No disputes.
 
