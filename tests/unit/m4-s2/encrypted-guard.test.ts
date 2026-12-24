@@ -4,7 +4,7 @@
 //        exactly; the tool is not run: no request to /mcp and no write request; the pre-check ran inside the call's one withApi.
 //   eg02 a 404 at the pre-check runs the tool unchanged (passthrough: forwarded; fallback: upstream's `Note not found: <id>`).
 //   eg03 NEG a decrypted note with an empty title and body (encryption_applied: 0) is read normally and the tool runs (the guard
-//        keys on the flag, not on emptiness).
+//        keys on the flag, not on emptiness). Each tool has its own such note (D2: delete_note trashes its note).
 //   eg04 list_notebooks with one notebook reading encryption_applied: 1 → upstream's result plus ONE more text item
 //        `1 of the listed notebooks are still encrypted on this Notestead server; their titles show as empty.`; list_tags the same
 //        with tags. Control: with none encrypted, no extra item.
@@ -67,9 +67,12 @@ describe('M4-S2 M4-AC22 encrypted-item guard (unit, stub Data API)', () => {
 		test(`eg03 (${mode}) NEG a decrypted note with an empty title and body runs the tool (the guard keys on the flag)`, async () => {
 			s = await start(passthrough);
 			const out: Record<string, unknown>[] = [];
-			for (const [name, args] of byId) {
+			// D2: each tool gets its own decrypted, empty note, so delete_note's trashing never reaches the next tool.
+			for (const [i, [name, args]] of byId.entries()) {
+				const own = `e00000000000000000000000000001${String(i).padStart(2, '0')}`;
+				s.stub.notes.set(own, { id: own, title: '', body: '', parent_id: 'f0000000000000000000000000000001', encryption_applied: 0 });
 				const before = { mcp: mcpRequests(s.stub).length, writes: writeRequests(s.stub).length };
-				const a = await tool(s, name, withId(args, plainId));
+				const a = await tool(s, name, withId(args, own));
 				const ran = passthrough ? mcpRequests(s.stub).length - before.mcp === 1 : name === 'read_note' ? a.result?.isError !== true : writeRequests(s.stub).length - before.writes >= 1;
 				out.push({ name, ran, encryptedText: texts(a).some(t => t.includes('is still encrypted')) });
 			}

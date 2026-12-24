@@ -2,7 +2,8 @@
 // the REAL supervisor in this process (tests/contract/m3-s3/support.ts bootSupervisor + `mcp_token`), a throwaway joplin/server behind
 // `web`; plain accounts (no E2EE), one fresh server user per supervisor. SYNC_INTERVAL and WRITE_DEBOUNCE 3600 s: cycles run only when
 // a test asks. MCP over real HTTP on the health port. Supervisors:
-//   P  passthrough (defaults)              ac3-*, ac4-snap, func-pt, ac19-pt, rot-01, ac21-*
+//   P  passthrough, MCP_RATE_LIMIT_WRITES=1000  ac3-*, ac4-snap, func-pt, ac19-pt, rot-01, ac21-* (D4: P's rows share one sliding
+//      writes minute, so the default 10 made ac21-01's setup depend on the rows before it; the limit itself is wl-01's, on W)
 //   F  MCP_PASSTHROUGH=false (plan Q1)     ac4-off, func-fb, ac19-fb
 //   RO MCP_READ_ONLY=true                  ro-01
 //   E  CYCLE_QUEUE_TIMEOUT=1               rf-sync, rf-search
@@ -58,7 +59,8 @@ const byName = (list: Record<string, unknown>[]): Record<string, unknown>[] => [
 const syncingText = /^Notestead is syncing with the Joplin Server; retry in [1-9]\d* s\. Nothing was changed\.$/;
 const searchHoldText = /^The search index is still catching up after the sync; retry in [1-9]\d* s\. Nothing was changed\.$/;
 // M4-AC19: the 1 MiB multi-line non-ASCII body of M2-AC21 (tests/e2e/support/noteBodies.ts).
-const big = (): string => largeBody(`m4s2${hex()}`).body;
+// D3: largeBody's run tag is 8 hex characters (tests/e2e/support/noteBodies.ts).
+const big = (): string => largeBody(hex()).body;
 
 describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, real CLI, in-process supervisor)', () => {
 	let stack: Stack | undefined;
@@ -80,7 +82,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 	};
 	const live = async (key: 'P' | 'F' | 'RO' | 'E' | 'W'): Promise<{ m: Mcp; user: User }> => {
 		const env: Record<string, Record<string, string>> = {
-			P: {}, F: { MCP_PASSTHROUGH: 'false' }, RO: { MCP_READ_ONLY: 'true' }, E: { CYCLE_QUEUE_TIMEOUT: '1' }, W: { MCP_RATE_LIMIT_WRITES: '2' },
+			P: { MCP_RATE_LIMIT_WRITES: '1000' }, F: { MCP_PASSTHROUGH: 'false' }, RO: { MCP_READ_ONLY: 'true' }, E: { CYCLE_QUEUE_TIMEOUT: '1' }, W: { MCP_RATE_LIMIT_WRITES: '2' },
 		};
 		servers[key] ??= await boot(`m4s2-${key.toLowerCase()}`, env[key]);
 		return servers[key] as { m: Mcp; user: User };
@@ -89,6 +91,12 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		await m.r.sup.strategy.requestSync('manual');
 	};
 	const untilApiDown = (m: Mcp): Promise<true> => waitFor('the Data API down in the cycle', async () => (m.r.sup.strategy.status().apiUp === false ? true : undefined), { timeoutMs: 2 * minute, intervalMs: 25 });
+	// A setup write must succeed before any criterion is read: a refused one (429, isError) fails here, naming the row's step (D4).
+	const createdId = (a: Answer, what: string): string => {
+		const id = String(json(a).id ?? '');
+		if (a.status !== 200 || a.result?.isError === true || !/^[0-9a-f]{32}$/.test(id)) throw new Error(`precondition: ${what} gave no id: HTTP ${a.status} ${a.raw.slice(0, 300)}`);
+		return id;
+	};
 	const folderOf = async (m: Mcp): Promise<string> => {
 		const r = await tool(m, 'create_notebook', { title: `M4-S2 nb ${hex()}` });
 		const id = String(json(r).id ?? '');
@@ -165,7 +173,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const { m } = await live('P');
 		const folder = await folderOf(m);
 		const created = await tool(m, 'create_note', { title: `M4-S2 rot ${hex()}`, body: 'rotation', notebook_id: folder });
-		const noteId = String(json(created).id ?? '');
+		const noteId = createdId(created, 'rot-01 setup create_note');
 		const before = await m.r.withApi(async api => api.token);
 		const readBefore = await tool(m, 'read_note', { id: noteId });
 		await m.r.sup.strategy.requestSync('manual');
@@ -184,7 +192,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const { m, user } = await live('P');
 		const folder = await folderOf(m);
 		const created = await tool(m, 'create_note', { title: `M4-S2 ac21 local ${hex()}`, body: 'local', notebook_id: folder });
-		const localId = String(json(created).id ?? '');
+		const localId = createdId(created, 'ac21-01 setup create_note');
 		const word = `nstac21${hex()}`;
 		const t = hex();
 		const title = `M4-S2 ac21 device ${t}`;
@@ -269,7 +277,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 	test('rf-sync CYCLE_QUEUE_TIMEOUT=1: read_note and create_note during the outage → 200, isError, the syncing text plus "Nothing was changed."; nothing created', async () => {
 		const { m } = await live('E');
 		const folder = await folderOf(m);
-		const existing = String(json(await tool(m, 'create_note', { title: `M4-S2 rf existing ${hex()}`, body: 'x', notebook_id: folder })).id ?? '');
+		const existing = createdId(await tool(m, 'create_note', { title: `M4-S2 rf existing ${hex()}`, body: 'x', notebook_id: folder }), 'rf-sync setup create_note');
 		const title = `M4-S2 rf ${hex()}`;
 		const running = m.r.sup.strategy.requestSync('manual');
 		await untilApiDown(m);

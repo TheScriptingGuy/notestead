@@ -99,7 +99,8 @@ describe('M4-S2 R-M4 §2 refusal texts (unit)', () => {
 		test(`rt01-rt04 (${mode}) the gate's refusals become isError results with their own text plus " Nothing was changed."; other errors are "Internal error"`, async () => {
 			const { SyncingError, ShuttingDownError } = await gate();
 			let next: Error | undefined;
-			s = await startS2({ passthrough, reject: () => next });
+			// D1: the supervisor's real mapper (R-S2 §5); without it mcp maps nothing (rt05).
+			s = await startS2({ passthrough, reject: () => next, describeRefusal: await supervisorMapper() });
 			if (passthrough) {
 				next = undefined;
 				expect(await s.capture()).toBe(true);
