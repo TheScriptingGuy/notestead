@@ -347,3 +347,35 @@ This rules on Q1, Q2, Q3 and Q5 in `docs/test-plans/M4-S1b.md`. Q4 was answered 
 - **What happened.** `web`'s `/mcp` route, like the gateway's, was cut off at 60 s by Caddy 2.11's default `read_body_idle`, while it waited for a call queued behind a cycle. `ac18-slow` caught it, and `683d086` sets `read_body_idle 150s`.
 - **The rule** is ADR-0003 A21: every proxy timeout that can expire while a request waits must be at least the largest `CYCLE_QUEUE_TIMEOUT` plus 30 s, and it is re-checked at every Caddy or Joplin pin bump. R-M4 §6's "no response-header timeout of 90 s or less" is read as that wider rule.
 
+
+**R-S1b §6 (added 2026-12-24, QA finding F1): `NOTESTEAD_DATA_API_URL` may carry a path prefix, so stdio can reach the gateway through `web`.**
+- **The ruling.** The stricter rule as built ("`scheme://host[:port]` without a path") is withdrawn. It contradicts R-M4 §1, which supports stdio against our gateway from the LAN, and `http://<web>:8080/api` is exactly that address. §2's rule stands as written: no query, no fragment, no user info. In addition:
+  - **The path prefix `P`.** One trailing `/` is removed, so `…/api/` and `…/api` are the same. `P` is then either empty or one or more segments `/<seg>`, where each `<seg>` matches `[A-Za-z0-9._~-]+` and is neither `.` nor `..`. There is no percent-encoding, no empty segment (`//`) and no `\`. Anything else gives exit 64, with one line naming the variable and this rule.
+  - **Joining.** A request to route path `/notes` goes to `<origin><P>/notes`, built as text. It is never resolved with `new URL(relative, base)`, which would drop or rewrite `P`. The query, the `token` last, is appended as now.
+  - **The prefix can't be escaped.** `data-api-client` already refuses a route path that is not one `/` followed by safe characters. It now also refuses any path with a `.` or `..` segment, in any spelling, `%2e` included. After building the URL, it checks that the URL's pathname starts with `<P>/`, and refuses otherwise.
+    - **Why.** WHATWG `URL` resolves dot segments, so `/api` + `/../mcp` would become `web`'s `/mcp`, a different service with a different token.
+    - This is the same reasoning as A14 §4, which forbids normalising before the check.
+  - The in-container client (`baseUrl` `http://127.0.0.1:8091`, no path) is unaffected.
+- **Security against the gateway.**
+  - **The token** in `NOTESTEAD_DATA_API_TOKEN` is then the `gateway_token`, never the CLI's `api.token`, which never leaves the container (A14 §3). The README says which token goes with which URL: desktop Joplin's Web Clipper token for desktop, and the gateway token for Notestead.
+  - **It travels as `?token=`,** which the gateway accepts (A14 §3) and which `web` and the supervisor strip from their logs (A14 §9). On a plain-`http` LAN, the token and the note content travel unencrypted, as for any gateway client. L31 already states that; the README repeats it next to the example.
+  - **The gateway's guards stay in front.**
+    - Its route allow-list has no `/mcp` (A14 §4), so the upstream passthrough is unavailable and the REST fallback serves those tool names (Decision 2, R-M4 §1).
+    - No MCP tool needs `auth`, `master_keys` or `services`.
+    - Its `file:` guard (A16) never fires for MCP, because `data-api-client` never sends body fields with `POST /notes` (M4-AC8).
+    - Its caps (10 MiB, 100 MiB) are above MCP's (10 MiB requests, 7 MiB attachments).
+    - Its in-flight budget (A15 §4) can answer 503 `Retry-After: 5`. The REST fallback maps that to the same `isError` refusal text as a cycle's (R-M4 §2): the gateway's own `error` text, then ` Nothing was changed.`
+  - **The LAN-only rule (A15 §1, A17)** means that a stdio client pointed at the tunnel hostname gets 404 for every request. In M4-S2, that surfaces as §4's "cannot reach" tool error.
+- **What changes in code and tests.**
+  - **`packages/mcp/src/stdioConfig.ts`** (`parseDataApiUrl`): accept and normalise `P` as above, and return `<origin><P>`, not `url.origin`.
+  - **`packages/data-api-client/src/index.ts`** (`buildUrl`): join `<origin><P>` + path as text; refuse `.`/`..` segments in any spelling; check the prefix after building.
+  - **QA, unit rows:**
+    - `http://h:8080/api` and `http://h:8080/api/` give the same base, and a call to `/notes` requests `http://h:8080/api/notes?…&token=…`.
+    - A base without a path is unchanged.
+    - `…/api/../x`, `…/a%2Fb`, `…//api`, `…/./api` and `…/api\x` are refused with exit 64.
+    - **NEG:** a route path `/../mcp` or `/%2e%2e/mcp` on a `/api` base is refused by the client, and no request is sent.
+  - **QA, contract row (M4-S2, where tools exist):** stdio with `NOTESTEAD_DATA_API_URL=http://web:8080/api` and the gateway token, from a LAN peer, `web` with `DATA_API_GATEWAY=true`. `tools/list` serves the REST fallback's names, and a read tool returns the same data as a direct call. **Control:** the same from the tunnel stand-in (a peer in `TRUSTED_PROXIES`) gets the "cannot reach" error.
+  - **S1b can show the path half** with its existing stdio rows against a CLI `server start` (no prefix), plus the unit rows.
+- **Alternatives considered.**
+  - **Keep the stricter rule and drop stdio against the gateway.** Rejected. It removes the supported way for a laptop's MCP client to use Notestead over the LAN, which R-M4 §1 promised.
+  - **Resolve with `new URL(path, base)` and check the origin only.** Rejected: it lets dot segments leave the prefix.
