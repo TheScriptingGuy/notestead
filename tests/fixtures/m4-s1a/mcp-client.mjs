@@ -5,7 +5,10 @@
 //   { op: 'sdk', url, headers }      the official client: connect (initialize), tools/list, ping, close →
 //                                    { ok, serverName, protocolVersion, tools: [names], ping } or { ok: false, error }
 //   { op: 'http', method, url, headers, body }  one raw request → { status, headers: {content-type, mcp-session-id, retry-after,
-//                                    www-authenticate}, body }
+//                                    www-authenticate, cache-control}, body }
+//     options (M4-S1b): allHeaders: true returns every response header (names lower case, `date` left out, ADR-0003 A17 §1);
+//     timeoutMs (default 60000) bounds the request; the result then also carries elapsedMs.
+//   { op: 'all', steps }             the steps at the same time → an array of their results, in order.
 // Errors are reported with their message only (an SDK error carries the status and the server's text, never our headers).
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -36,15 +39,21 @@ const sdk = async step => {
 	}
 };
 
+const all = h => Object.fromEntries([...h.entries()].filter(([k]) => k !== 'date').sort(([a], [b]) => a.localeCompare(b)));
+
 const http = async step => {
+	const started = Date.now();
 	try {
-		const res = await fetch(step.url, { method: step.method ?? 'POST', headers: step.headers ?? {}, body: step.body, signal: AbortSignal.timeout(60_000) });
-		return { status: res.status, headers: pick(res.headers), body: (await res.text()).slice(0, 4000) };
+		const res = await fetch(step.url, { method: step.method ?? 'POST', headers: step.headers ?? {}, body: step.body, signal: AbortSignal.timeout(step.timeoutMs ?? 60_000) });
+		const body = (await res.text()).slice(0, 4000);
+		return { status: res.status, headers: step.allHeaders ? all(res.headers) : pick(res.headers), body, elapsedMs: Date.now() - started };
 	} catch (error) {
-		return { status: 0, error: String(error?.message ?? error).slice(0, 500) };
+		return { status: 0, error: String(error?.message ?? error).slice(0, 500), elapsedMs: Date.now() - started };
 	}
 };
 
+const one = step => (step.op === 'sdk' ? sdk(step) : http(step));
 const results = [];
-for (const step of input.steps) results.push(step.op === 'sdk' ? await sdk(step) : await http(step));
+// { op: 'all', steps } runs its steps at the same time and gives one entry per step, in order (M4-S1b, the slow-answer rows).
+for (const step of input.steps) results.push(step.op === 'all' ? await Promise.all(step.steps.map(one)) : await one(step));
 process.stdout.write(`RESULT ${JSON.stringify(results)}\n`);

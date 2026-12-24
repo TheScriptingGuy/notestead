@@ -42,6 +42,7 @@ a 502, and an unreachable server is reported as a 502 within about 10 s (it was 
 | `COEP` | `credentialless` | `Cross-Origin-Embedder-Policy`: `credentialless` or `require-corp`. |
 | `TRUSTED_PROXIES` | none | Space-separated addresses or CIDR ranges allowed to name the client IP: cloudflared's fixed address (`/32`) with the tunnel, or your reverse proxy. |
 | `CLIENT_IP_HEADER` | none | The one header those peers set: `CF-Connecting-IP` with the tunnel. From any other peer the TCP address is used. |
+| `MCP_ENABLED`, `MCP_PUBLIC` | `false` | See the MCP route below. Same values as `DATA_API_GATEWAY`. |
 | `DATA_API_GATEWAY` | `false` | `true` publishes the Data API gateway at `/api` and `/api/*` on `:8080` (see below). Unset, empty or `false`: `/api/*` is a 404. Any other value (compared exactly) stops the container with exit 64. |
 | `PLUGIN_REPACKAGER` | `off` | `on` serves the opt-in plugin repackager at `/tools/plugin-repack/` ([ADR-0011](../../docs/adr/0011-plugins-on-web-compatibility-route.md)). Unset, empty or `off` serves a fixed "turned off" page there. Any other value (compared exactly: `ON` and `on ` too) stops the container with exit 64. |
 
@@ -78,6 +79,16 @@ request to the CLI's REST Data API ([ADR-0003](../../docs/adr/0003-headless-cli-
   that arrives through a trusted front proxy (a Cloudflare Tunnel's `cloudflared`, a reverse proxy) gets exactly the answer `web` gives with
   the gateway off, a plain 404 with no sign that the gateway exists, whatever headers it carries (the check uses the connection's address,
   not `CF-Connecting-IP` or any header). Keep every front proxy's address in `TRUSTED_PROXIES`. For remote automation use `/mcp`, not `/api`.
+
+## MCP route (opt-in, `MCP_ENABLED=true`; [ADR-0004](../../docs/adr/0004-mcp-server-design.md) R-M4 §6, R-S1b)
+With `MCP_ENABLED=true`, `web` relays `/mcp` and `/mcp/*` on `:8080` to the supervisor's MCP endpoint (`headless:8090`), which also needs its `mcp_token`
+secret. Unset, empty or `false`: `/mcp` is the static site's 404. Any other value stops the container with exit 64.
+- **Who may use it:** by default (`MCP_PUBLIC` unset, empty or `false`) a request whose TCP peer is in `TRUSTED_PROXIES` (the tunnel) gets the same
+  404 as with the route off, whatever its headers say. `MCP_PUBLIC=true` lets those peers in, and needs `MCP_ENABLED=true` (exit 64 otherwise).
+- **What stays in `headless`:** the bearer token, the `Origin` allow-list and the rate limits apply on every path. A Cloudflare Access header is never a
+  credential: `Cookie` and the `Cf-Access-*` headers are dropped, `Authorization` passes.
+- **Response:** the route sets `Cache-Control: no-store, no-transform` and drops the upstream's value. No response-header timeout: a call may wait for a sync cycle.
+- **Logs:** the whole query of `/mcp` is dropped from the access log.
 
 ## First login
 The first time the web app runs in a browser, it adds upstream's welcome notebook, **Welcome!**, to your account.

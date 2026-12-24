@@ -14,27 +14,18 @@ import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { largeBody, MiB } from '../../e2e/support/noteBodies.ts';
 import { isAsciiOnly, toAsciiJson } from '../../support/asciiJson.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(120_000);
 
 const cli = join(findRepoRoot(), 'packages', 'headless', 'node_modules', 'joplin', 'main.js');
 const sha = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const address = srv.address();
-		srv.close(() => (typeof address === 'object' && address ? resolve(address.port) : reject(new Error('no port'))));
-	});
-});
 
 type Encoding = 'raw' | 'escaped';
 const encode = (encoding: Encoding, value: unknown): string => (encoding === 'raw' ? JSON.stringify(value) : toAsciiJson(value));
@@ -80,7 +71,7 @@ describe('M2-AC40 the CLI Data API: raw UTF-8 bodies (the upstream canary) and A
 
 	beforeAll(async () => {
 		profile = mkdtempSync(join(tmpdir(), 'nst-m2s11-cli-'));
-		port = await freePort();
+		port = await fixturePort();
 		token = randomBytes(16).toString('hex');
 		for (const [key, value] of [['api.token', token], ['api.port', String(port)]]) {
 			const r = spawnSync(process.execPath, [cli, '--profile', profile, 'config', key, value], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });

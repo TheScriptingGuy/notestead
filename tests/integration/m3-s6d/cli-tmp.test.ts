@@ -29,13 +29,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { get } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(120_000);
 
@@ -76,15 +76,6 @@ const markerFile = (): Buffer => {
 	randomBytes(64).copy(b);
 	return b;
 };
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const { port } = srv.address() as AddressInfo;
-		srv.close(() => resolve(port));
-	});
-});
 
 const procAlive = (pid: number): boolean => {
 	try {
@@ -200,7 +191,7 @@ describe('M3-S6d the CLI\'s temp files live on the data volume and are removed e
 			cliTmpDir: cliTmp,
 			healthHost: '127.0.0.1',
 			healthPort: 0,
-			dataApiPort: await freePort(),
+			dataApiPort: await fixturePort(),
 			pid: 4242,
 			pingTarget: async () => ({ ok: true, detail: 'ok' }),
 			write: (line: string) => lines.push(line),
@@ -242,7 +233,7 @@ describe('M3-S6d the CLI\'s temp files live on the data volume and are removed e
 		const tmp = join(dir, 'real-tmp');
 		mkdirSync(profile);
 		mkdirSync(tmp);
-		const port = await freePort();
+		const port = await fixturePort();
 		const token = randomBytes(16).toString('hex');
 		for (const [key, value] of [['api.token', token], ['api.port', String(port)]]) {
 			const r = spawnSync(process.execPath, [realCli, '--profile', profile, 'config', key, value], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: tmp } });

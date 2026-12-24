@@ -1,4 +1,4 @@
-import { createDataApiClient, toAsciiJson } from './index.ts';
+import { createDataApiClient, DataApiError, toAsciiJson } from './index.ts';
 import type { ApiAccess, FetchLike } from './index.ts';
 
 const ok = (): Response => new Response('{"id":"x"}', { status: 200 });
@@ -46,6 +46,30 @@ describe('data-api-client', () => {
 			const a: ApiAccess = { baseUrl: 'http://127.0.0.1:1111', token: 'tokenA' };
 			for (const path of ['//evil.example/x', '/notes?x=1', 'notes']) await expect(client.get(a, path)).rejects.toThrow();
 			await expect(client.get(a, '/notes', { token: 'other' })).rejects.toThrow();
+		});
+
+		test('joins a base path prefix and the path as text, the query after and the token last', async () => {
+			urls.length = 0;
+			const client = createDataApiClient({ fetch: fetchMock });
+			await client.get({ baseUrl: 'http://h:8080/api', token: 'tk' }, '/notes', { fields: 'id', limit: 1 });
+			await client.get({ baseUrl: 'http://h:8080/api/', token: 'tk' }, '/notes');
+			await client.get({ baseUrl: 'http://h:8080', token: 'tk' }, '/notes');
+			expect(urls).toEqual(['http://h:8080/api/notes?fields=id&limit=1&token=tk', 'http://h:8080/api/notes?token=tk', 'http://h:8080/notes?token=tk']);
+		});
+
+		test('refuses dot segments in any spelling and escaped slashes, with and without a prefix, and sends nothing', async () => {
+			urls.length = 0;
+			const client = createDataApiClient({ fetch: fetchMock });
+			const paths = ['/../mcp', '/%2e%2e/mcp', '/%2E%2E/mcp', '/.%2e/mcp', '/notes/../../mcp', '/./notes', '/notes/..%2fmcp', '/a%5cb'];
+			for (const baseUrl of ['http://h:8080/api', 'http://h:8080']) {
+				for (const path of paths) await expect(client.get({ baseUrl, token: 'tk' }, path)).rejects.toThrow(DataApiError);
+			}
+			expect(urls).toEqual([]);
+		});
+
+		test('refuses a base URL whose prefix is not plain', async () => {
+			const client = createDataApiClient({ fetch: fetchMock });
+			for (const baseUrl of ['http://h:8080/a/../b', 'http://h:8080/a%2fb', 'http://h:8080/api?x=1', 'http://h:8080//api']) await expect(client.get({ baseUrl, token: 'tk' }, '/notes')).rejects.toThrow(DataApiError);
 		});
 
 		test('log lines and errors hold no query and no token', async () => {

@@ -12,13 +12,13 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(90_000);
 
@@ -33,15 +33,6 @@ const fixtureCli = join(findRepoRoot(), 'tests', 'fixtures', 'm3-s1', 'fixture-c
 const password = 'nstm3s1PWMARKER Δ$x!';
 const sessionId = 'nstm3s1SESSIONIDMARKER0123456789';
 const email = 'm3s1@example.com';
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const address = srv.address() as AddressInfo;
-		srv.close(() => resolve(address.port));
-	});
-});
 
 type Mode = 'ok' | 'forbidden' | 'reset';
 interface Seen {
@@ -120,7 +111,7 @@ describe('ADR-0003 A2 target check in the supervisor (integration)', () => {
 			profileDir,
 			healthHost: '127.0.0.1',
 			healthPort: 0,
-			dataApiPort: await freePort(),
+			dataApiPort: await fixturePort(),
 			pid: 4242,
 			write: (line: string) => lines.push(line),
 			exit: (code: number) => exits.push(code),

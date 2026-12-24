@@ -152,7 +152,8 @@ jobs:
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 240
+    # CC-contract-budget: covers the step limits below (120 + 60 + 60 nightly + 25 = 265) plus about 20 minutes of setup. Hosted maximum: 360.
+    timeout-minutes: 300
     permissions:
       contents: read
     steps:
@@ -308,7 +309,9 @@ jobs:
       - name: Contract layer, every tests/contract file (Jest JSON)
         id: contract
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.bundle-check.outcome == 'success' && steps.podman.outcome == 'success' && steps.browser.outcome == 'success' }}
-        timeout-minutes: 75
+        # CC-contract-budget: run 51562565200 measured about 78 min (x64) and 82 min (arm64) for 44 files, serial, after M4-S1b added
+        # about 5 minutes. M4-S2 to S9 add more; 75 was cut off. 120 leaves about 40 minutes (see docs/delivery/ci-step-budgets.md).
+        timeout-minutes: 120
         env:
           NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
         run: |

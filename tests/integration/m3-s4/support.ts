@@ -6,13 +6,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, get } from 'node:http';
 import type { Server } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 export interface Api {
 	baseUrl: string;
@@ -57,15 +57,6 @@ export interface Env {
 	getJson: (path: string) => Promise<{ status: number; body: Record<string, unknown> }>;
 	cleanup: () => Promise<void>;
 }
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const { port } = srv.address() as AddressInfo;
-		srv.close(() => resolve(port));
-	});
-});
 
 export const makeEnv = async (prefix: string): Promise<Env> => {
 	const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
@@ -142,7 +133,7 @@ export const makeEnv = async (prefix: string): Promise<Env> => {
 				profileDir,
 				healthHost: '127.0.0.1',
 				healthPort: 0,
-				dataApiPort: await freePort(),
+				dataApiPort: await fixturePort(),
 				pid: 4242,
 				write: (line: string) => lines.push(line),
 				exit: (code: number) => exits.push(code),

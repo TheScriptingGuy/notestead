@@ -22,7 +22,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeCliPackage, settingJsWith } from '../../support/cliPackageFixture.ts';
 import { makeMarker, pinPath, readPin } from '../../support/statusContract.ts';
-import { freePort, httpJson, makeEnv } from './support.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
+import { httpJson, makeEnv } from './support.ts';
 import type { Env } from './support.ts';
 
 jest.setTimeout(60_000);
@@ -45,7 +46,7 @@ describe('M3-AC9 the supervisor refuses a CLI whose syncVersion differs from the
 	};
 
 	test('pv01 NEG: a fixture pin with syncVersion 4 → exit 3 once, a message naming syncVersion 3 and 4, no CLI child, no health endpoint', async () => {
-		const healthPort = await freePort();
+		const healthPort = await fixturePort();
 		const pinFile = fixturePin(4);
 		const returned = await env.boot({ refused: true, options: { pinFile, healthPort } });
 		const said = env.lines.filter(l => /syncVersion/.test(l));
@@ -71,7 +72,7 @@ describe('M3-AC9 the supervisor refuses a CLI whose syncVersion differs from the
 	// One refusal: exit 3 once, runSupervisor returned null, exactly one syncVersion line that contains `path` and none of `hidden`,
 	// no CLI child, nothing on the health port.
 	const expectRefusal = async (options: Record<string, unknown>, path: string, hidden: string[] = []): Promise<string> => {
-		const healthPort = await freePort();
+		const healthPort = await fixturePort();
 		const returned = await env.boot({ refused: true, options: { ...options, healthPort } });
 		const said = env.lines.filter(l => /syncVersion/.test(l));
 		expect({ returnedNull: returned === null, exits: env.exits, lines: said.length, log: said.length === 1 ? 'one line' : env.lines.slice(-10) })
@@ -136,7 +137,7 @@ describe('M3-AC9 the supervisor refuses a CLI whose syncVersion differs from the
 	});
 
 	test('pv08 order: a configuration error and a syncVersion-4 pin → exit 64 only (the configuration checks come first), no syncVersion line', async () => {
-		const healthPort = await freePort();
+		const healthPort = await fixturePort();
 		const returned = await env.boot({ refused: true, env: { JOPLIN_USERNAME: '' }, options: { pinFile: pinWith(4), healthPort } });
 		expect({ returnedNull: returned === null, exits: env.exits, syncVersionLines: env.lines.filter(l => /syncVersion/.test(l)), configLine: env.lines.some(l => /configuration error/.test(l)) })
 			.toEqual({ returnedNull: true, exits: [64], syncVersionLines: [], configLine: true });

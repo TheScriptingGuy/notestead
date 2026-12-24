@@ -6,13 +6,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 export interface Api {
 	baseUrl: string;
@@ -99,15 +99,6 @@ export interface Env {
 	cleanup: () => Promise<void>;
 }
 
-export const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const { port } = srv.address() as AddressInfo;
-		srv.close(() => resolve(port));
-	});
-});
-
 const procAlive = (pid: number): boolean => {
 	try {
 		const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -150,7 +141,7 @@ export const makeEnv = async (prefix: string, opts: { master?: string | null } =
 	const served: Served[] = [];
 	const routes = { ping: okPing, sessions: okSession };
 	let sup: ExpectedSupervisor | null = null;
-	const dataApiPort = await freePort();
+	const dataApiPort = await fixturePort();
 
 	const target = createHttpServer((req, res) => {
 		req.resume();

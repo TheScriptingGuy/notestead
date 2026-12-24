@@ -12,5 +12,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "data-api-client": "0.0.0"
+  },
+  "bin": {
+    "notestead-mcp": "./bin/notestead-mcp.ts"
   }
 }

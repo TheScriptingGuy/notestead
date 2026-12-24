@@ -1,7 +1,7 @@
 # ADR-0004: MCP server: our own endpoint over the REST Data API, with an allow-listed passthrough to upstream `/mcp`
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). On 2026-12-23 it was amended by R-S1a (M4-S1a rulings: no tools until M4-S2; `/mcp` on when the `mcp_token` secret is present, validated and distinct from `gateway_token`; what the rate limit counts; Bearer only, the 10 MiB cap and an exact `Origin`). On 2026-12-24 it was amended by R-S1b (M4-S1b rulings: `MCP_ENABLED` turns `web`'s `/mcp` route on; `MCP_PUBLIC=true` without it exits 64; the stdio bin `notestead-mcp` and its `NOTESTEAD_DATA_API_*` variables; no start probe for stdio). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
 
 ## Context
 - **Upstream's MCP (3.7, beta) is served at `POST /mcp`** on the Data API port.
@@ -287,3 +287,95 @@ No existing row changes.
 
 **Verification:** QA's rows in `docs/test-plans/M4-S1a.md`.
 
+## Amendment R-S1b (2026-12-24, M4-S1b rulings)
+This rules on Q1, Q2, Q3 and Q5 in `docs/test-plans/M4-S1b.md`. Q4 was answered by QA's evidence and needs no ruling. These are architect rulings. No product default changes and none of the questions is the user's. Q1 and Q5 confirm QA's defaults. Q2 confirms them with stricter validation. Q3 changes QA's default.
+
+**1. Q1: `MCP_ENABLED` in `web`, off by default, with `DATA_API_GATEWAY`'s values (A14 §2). Confirmed.**
+- **Why `web` needs its own switch.** A `/mcp` route that was always on would send `/mcp` to `headless:8090` even in a deployment without `headless` or without the `mcp_token` secret. The answer would then be a 502, or the supervisor's JSON 404 instead of the static one, and either tells a scanner something exists.
+- **The pattern is the gateway's.** `MCP_ENABLED` in `web` and the `mcp_token` secret in `headless` (R-S1a §2) are two settings that must agree. A `web` with the route on in front of a `headless` without the secret answers the supervisor's 404: a configuration mismatch, not a leak.
+  - The M5-S4 deploy guide sets both from one `.env` value, as for the gateway.
+- **"`/mcp` with the route off"** in M4-AC18 is the static handler's answer with `MCP_ENABLED` off. Q4's evidence shows it is a 404 for every case QA tried.
+
+**2. Q2: the stdio bin and its configuration. Confirmed, with stricter validation.**
+- **Bin:** `notestead-mcp` (the npm package's name, ADR-0004 Amendments).
+- **Variables:**
+  - `NOTESTEAD_DATA_API_URL`: an absolute `http:` or `https:` URL with no query, fragment or user info. A trailing `/` is allowed and removed.
+  - Exactly one of `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE`.
+- **Refusal at start:** exit **64** (the configuration code used everywhere else), before stdin is read, with one stderr line naming the variable and the rule, never the value. That applies to:
+  - a missing URL or token;
+  - a URL that breaks the rule;
+  - both token variables set at once (which one would win is ambiguous);
+  - an empty or unreadable token file;
+  - a token, after the strip below, that is empty or contains whitespace or control characters.
+- **Change from QA's default:** a token file has **one** trailing `\n` or `\r\n` stripped, as for the supervisor's secrets (A14 §3). QA's default trimmed all trailing whitespace. The rest of the file is used exactly, so a file with stray spaces is refused rather than silently fixed.
+- **The MCP Registry `server.json`** (channels.md §3.4, owned by the ci-cd-specialist) must use the same names:
+  - the URL as a required environment variable;
+  - the token as a secret environment variable (`isSecret: true`);
+  - the file variant documented in the README.
+
+  QA's static check could compare `server.json` with these names when that file exists (M5). It is not an S1b row.
+
+**3. Q3: `MCP_PUBLIC=true` with the route off is refused at start. This changes QA's default.**
+- **The rule.** In `web`, `MCP_PUBLIC=true` while `MCP_ENABLED` is not `true` gives exit **64** before Caddy starts, with one line: `MCP_PUBLIC=true needs MCP_ENABLED=true`.
+- **Why.** An operator who sets `MCP_PUBLIC=true` expects MCP to be reachable through the tunnel. Silently ignoring it leaves them debugging a 404.
+- **Precedent.** `web` already refuses `CLIENT_IP_HEADER` without `TRUSTED_PROXIES` (`notestead-web-entrypoint.sh`), which is the same class of contradictory pair.
+- `MCP_PUBLIC` keeps the same single-variable values as `MCP_ENABLED`.
+- **QA's change:**
+  - add an entrypoint row: `MCP_PUBLIC=true` with `MCP_ENABLED` unset, and with `false`, each exits 64 with that line, and Caddy never starts;
+  - **Control:** `MCP_PUBLIC=true` with `MCP_ENABLED=true` starts.
+  - Any fixture that sets `MCP_PUBLIC=true` on a `web` with the route off must change.
+
+**4. Q5: no probe at start for stdio. Confirmed, with the reason and a criterion for M4-S2.**
+- **Why not fail fast.** MCP clients (Claude Desktop, Claude Code) start their stdio servers when they themselves start, often before desktop Joplin is running. A bin that exits when the Data API isn't up yet is marked broken by the client and isn't restarted. A server that starts and reports a clear tool error is the better contract.
+- **M4-S2 criterion:** a stdio tool call against an unreachable URL, or with a token the Data API refuses (403), returns an `isError` tool result whose text names the cause and the variable to check. For example `cannot reach the Joplin Data API at <URL>; is Joplin running with the Web Clipper service on?`, or `the Joplin Data API refused the token; check NOTESTEAD_DATA_API_TOKEN`. The text never includes the token. M4.md adds this under M4-S2.
+
+**Alternatives considered.**
+- **Reuse upstream as-is.** Not applicable: these are switches and configuration for our own route and bin.
+- **Q1: a route that is always on.** Rejected (§1).
+- **Q3: accept it and ignore it (QA's default).** Rejected (§3).
+- **Q5: a start probe that only warns.** Rejected for now. It adds a request at every client start for a message nobody sees, because stdio's stderr is usually hidden. The tool error reaches the user through the AI client.
+
+**Consequences.**
+- QA adds:
+  - the `MCP_PUBLIC`/`MCP_ENABLED` rows (§3);
+  - stdio rows for both token variables set, a URL with a query, a token file with a trailing space, and a CRLF-terminated token file (§2), each with exit 64 and no token in stderr, except the CRLF file, which works.
+- S2's note on stdio errors is in M4.md.
+
+**Verification:** QA's rows in `docs/test-plans/M4-S1b.md`.
+
+**R-S1b §5 (added 2026-12-24, an implementation finding).**
+- **What happened.** `web`'s `/mcp` route, like the gateway's, was cut off at 60 s by Caddy 2.11's default `read_body_idle`, while it waited for a call queued behind a cycle. `ac18-slow` caught it, and `683d086` sets `read_body_idle 150s`.
+- **The rule** is ADR-0003 A21: every proxy timeout that can expire while a request waits must be at least the largest `CYCLE_QUEUE_TIMEOUT` plus 30 s, and it is re-checked at every Caddy or Joplin pin bump. R-M4 §6's "no response-header timeout of 90 s or less" is read as that wider rule.
+
+
+**R-S1b §6 (added 2026-12-24, QA finding F1): `NOTESTEAD_DATA_API_URL` may carry a path prefix, so stdio can reach the gateway through `web`.**
+- **The ruling.** The stricter rule as built ("`scheme://host[:port]` without a path") is withdrawn. It contradicts R-M4 §1, which supports stdio against our gateway from the LAN, and `http://<web>:8080/api` is exactly that address. §2's rule stands as written: no query, no fragment, no user info. In addition:
+  - **The path prefix `P`.** One trailing `/` is removed, so `…/api/` and `…/api` are the same. `P` is then either empty or one or more segments `/<seg>`, where each `<seg>` matches `[A-Za-z0-9._~-]+` and is neither `.` nor `..`. There is no percent-encoding, no empty segment (`//`) and no `\`. Anything else gives exit 64, with one line naming the variable and this rule.
+  - **Joining.** A request to route path `/notes` goes to `<origin><P>/notes`, built as text. It is never resolved with `new URL(relative, base)`, which would drop or rewrite `P`. The query, the `token` last, is appended as now.
+  - **The prefix can't be escaped.** `data-api-client` already refuses a route path that is not one `/` followed by safe characters. It now also refuses any path with a `.` or `..` segment, in any spelling, `%2e` included. After building the URL, it checks that the URL's pathname starts with `<P>/`, and refuses otherwise.
+    - **Why.** WHATWG `URL` resolves dot segments, so `/api` + `/../mcp` would become `web`'s `/mcp`, a different service with a different token.
+    - This is the same reasoning as A14 §4, which forbids normalising before the check.
+  - The in-container client (`baseUrl` `http://127.0.0.1:8091`, no path) is unaffected.
+- **Security against the gateway.**
+  - **The token** in `NOTESTEAD_DATA_API_TOKEN` is then the `gateway_token`, never the CLI's `api.token`, which never leaves the container (A14 §3). The README says which token goes with which URL: desktop Joplin's Web Clipper token for desktop, and the gateway token for Notestead.
+  - **It travels as `?token=`,** which the gateway accepts (A14 §3) and which `web` and the supervisor strip from their logs (A14 §9). On a plain-`http` LAN, the token and the note content travel unencrypted, as for any gateway client. L31 already states that; the README repeats it next to the example.
+  - **The gateway's guards stay in front.**
+    - Its route allow-list has no `/mcp` (A14 §4), so the upstream passthrough is unavailable and the REST fallback serves those tool names (Decision 2, R-M4 §1).
+    - No MCP tool needs `auth`, `master_keys` or `services`.
+    - Its `file:` guard (A16) never fires for MCP, because `data-api-client` never sends body fields with `POST /notes` (M4-AC8).
+    - Its caps (10 MiB, 100 MiB) are above MCP's (10 MiB requests, 7 MiB attachments).
+    - Its in-flight budget (A15 §4) can answer 503 `Retry-After: 5`. The REST fallback maps that to the same `isError` refusal text as a cycle's (R-M4 §2): the gateway's own `error` text, then ` Nothing was changed.`
+  - **The LAN-only rule (A15 §1, A17)** means that a stdio client pointed at the tunnel hostname gets 404 for every request. In M4-S2, that surfaces as §4's "cannot reach" tool error.
+- **What changes in code and tests.**
+  - **`packages/mcp/src/stdioConfig.ts`** (`parseDataApiUrl`): accept and normalise `P` as above, and return `<origin><P>`, not `url.origin`.
+  - **`packages/data-api-client/src/index.ts`** (`buildUrl`): join `<origin><P>` + path as text; refuse `.`/`..` segments in any spelling; check the prefix after building.
+  - **QA, unit rows:**
+    - `http://h:8080/api` and `http://h:8080/api/` give the same base, and a call to `/notes` requests `http://h:8080/api/notes?…&token=…`.
+    - A base without a path is unchanged.
+    - `…/api/../x`, `…/a%2Fb`, `…//api`, `…/./api` and `…/api\x` are refused with exit 64.
+    - **NEG:** a route path `/../mcp` or `/%2e%2e/mcp` on a `/api` base is refused by the client, and no request is sent.
+  - **QA, contract row (M4-S2, where tools exist):** stdio with `NOTESTEAD_DATA_API_URL=http://web:8080/api` and the gateway token, from a LAN peer, `web` with `DATA_API_GATEWAY=true`. `tools/list` serves the REST fallback's names, and a read tool returns the same data as a direct call. **Control:** the same from the tunnel stand-in (a peer in `TRUSTED_PROXIES`) gets the "cannot reach" error.
+  - **S1b can show the path half** with its existing stdio rows against a CLI `server start` (no prefix), plus the unit rows.
+- **Alternatives considered.**
+  - **Keep the stricter rule and drop stdio against the gateway.** Rejected. It removes the supported way for a laptop's MCP client to use Notestead over the LAN, which R-M4 §1 promised.
+  - **Resolve with `new URL(path, base)` and check the origin only.** Rejected: it lets dot segments leave the prefix.

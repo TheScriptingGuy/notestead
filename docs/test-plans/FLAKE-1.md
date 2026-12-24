@@ -1014,3 +1014,13 @@ This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` 
 - **Lint:** exit 0.
 - **Next:** CI runs of this branch and of `main` record M2-AC15-02's `first-visit` annotation on both runners. QA adds classified M2-AC15-02 occurrences to the list above.
 
+
+## M2-AC15-02 folded into the L25 tie (user decision 2026-12-24)
+- **The decision** (`docs/backlog/STATUS.md`, "User decision 2026-12-24"): M2-AC15-02 comes under the L25 tie. From now on, a failure of **M2-AC15-01 or M2-AC15-02 on both attempts on one runner** in one CI run is a **HARD STOP**.
+- **Before the decision:** e2e `51442099978` (`df13159`, x64, both attempts, `first-visit-claim`; §"M2-AC15-02: first classified occurrence") came first. It stays recorded as M2-AC15-02's first classified occurrence and is **not** counted as a HARD STOP.
+- **How QA applies the tie to M2-AC15-02**, the same as for M2-AC15-01:
+  - **What qualifies:** a failure at its cache-fill poll whose message and `first-visit` annotation carry `first-visit-claim`, with nothing else failing in that test except a qualifying L20 failure, which is counted under L20.
+  - **What doesn't qualify:** a failure with `worker-served` or `other`, or anywhere else in the test. That is an ordinary failure and is investigated.
+  - **A qualifying failure** is recorded as an L25 occurrence, with the run, the runner, the test, the attempt and the annotation's parts. It stays visible as red or flaky and is never re-run to green. R1's bans hold for both tests: no extra online reload, no longer or repeated poll, no dropped path.
+- **Numbering:** one L25 list for both tests, with the test named in each row. The all-time count stays 11 (arm64 6, x64 5) for M2-AC15-01. M2-AC15-02's classified occurrences start at 1 (`df13159`, both attempts, before the decision). Its 10 earlier unclassified x64 cache-fill failures since `m2-done` stay as recorded and are not renumbered.
+- **For the architect (not blocking):** the L25 tie text in `docs/architecture/ARCHITECTURE.md` (L25, "Test-run policy") still names M2-AC15-01 only, and it is the architect's file. QA asks for it to be amended to the decision. One clause needs a ruling: does the "second Pi occurrence" HARD STOP count M2-AC15-02's Pi occurrences too? Until it is ruled, QA counts Pi occurrences of both tests and reports each one at once, as the tie already asks.
