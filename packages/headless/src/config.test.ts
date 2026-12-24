@@ -54,7 +54,7 @@ describe('config', () => {
 		});
 	});
 
-	test('MCP_PASSTHROUGH: unset, empty and true are on; false is off; anything else refuses the start naming the variable', () => {
+	test('the passthrough switch: unset, empty and true are on; false is off; anything else refuses the start naming the variable', () => {
 		writeSecrets();
 		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u' };
 		expect([undefined, '', 'true', 'false'].map(v => loadConfig({ ...env, ...(v === undefined ? {} : { MCP_PASSTHROUGH: v }) }, dir).mcpPassthrough)).toEqual([true, true, true, false]);

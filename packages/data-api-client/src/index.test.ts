@@ -84,37 +84,37 @@ describe('data-api-client', () => {
 			expect(lines.filter(l => l.includes('secrettoken') || l.includes('?') || l.includes('term'))).toEqual([]);
 		});
 
-	describe('errors and bytes', () => {
-		const a: ApiAccess = { baseUrl: 'http://127.0.0.1:1111', token: 'secrettoken' };
+		describe('errors and bytes', () => {
+			const a: ApiAccess = { baseUrl: 'http://127.0.0.1:1111', token: 'secrettoken' };
 
-		test('a request that gets no answer is a DataApiUnreachableError (a DataApiError) that names no URL', async () => {
-			const failing: FetchLike = async url => {
-				throw new Error(`connect failed ${url}`);
-			};
-			const error = await createDataApiClient({ fetch: failing }).get(a, '/notes').catch((e: Error) => e);
-			expect(error).toBeInstanceOf(DataApiUnreachableError);
-			expect(error).toBeInstanceOf(DataApiError);
-			expect((error as Error).message).not.toContain('127.0.0.1');
-		});
+			test('a request that gets no answer is a DataApiUnreachableError (a DataApiError) that names no URL', async () => {
+				const failing: FetchLike = async url => {
+					throw new Error(`connect failed ${url}`);
+				};
+				const error = await createDataApiClient({ fetch: failing }).get(a, '/notes').catch((e: Error) => e);
+				expect(error).toBeInstanceOf(DataApiUnreachableError);
+				expect(error).toBeInstanceOf(DataApiError);
+				expect((error as Error).message).not.toContain('127.0.0.1');
+			});
 
-		test('DataApiHttpError holds the status and the body\'s error string, and errorOf reads only a string', () => {
-			expect(errorOf({ status: 503, json: { error: 'busy' }, text: '' })).toBe('busy');
-			expect(errorOf({ status: 503, json: { error: 5 }, text: '' })).toBeUndefined();
-			expect(errorOf({ status: 503, text: 'nope' })).toBeUndefined();
-			const error = new DataApiHttpError('GET', '/notes', 503, 'busy');
-			expect({ status: error.status, error: error.error, message: error.message }).toEqual({ status: 503, error: 'busy', message: 'Data API GET /notes -> 503' });
-		});
+			test('an HTTP error holds the status and the error string of the body, and errorOf reads only a string', () => {
+				expect(errorOf({ status: 503, json: { error: 'busy' }, text: '' })).toBe('busy');
+				expect(errorOf({ status: 503, json: { error: 5 }, text: '' })).toBeUndefined();
+				expect(errorOf({ status: 503, text: 'nope' })).toBeUndefined();
+				const error = new DataApiHttpError('GET', '/notes', 503, 'busy');
+				expect({ status: error.status, error: error.error, message: error.message }).toEqual({ status: 503, error: 'busy', message: 'Data API GET /notes -> 503' });
+			});
 
-		test('getBytes returns the body undecoded, with the token last in the query', async () => {
-			const bytes = Uint8Array.from([0, 255, 128, 10]);
-			const seen: string[] = [];
-			const fetchBytes: FetchLike = async url => {
-				seen.push(url);
-				return new Response(bytes, { status: 200 });
-			};
-			const out = await createDataApiClient({ fetch: fetchBytes }).getBytes(a, '/resources/x/file');
-			expect({ status: out.status, bytes: [...out.bytes], url: seen[0] }).toEqual({ status: 200, bytes: [...bytes], url: 'http://127.0.0.1:1111/resources/x/file?token=secrettoken' });
+			test('getBytes returns the body undecoded, with the token last in the query', async () => {
+				const bytes = Uint8Array.from([0, 255, 128, 10]);
+				const seen: string[] = [];
+				const fetchBytes: FetchLike = async url => {
+					seen.push(url);
+					return new Response(bytes, { status: 200 });
+				};
+				const out = await createDataApiClient({ fetch: fetchBytes }).getBytes(a, '/resources/x/file');
+				expect({ status: out.status, bytes: [...out.bytes], url: seen[0] }).toEqual({ status: 200, bytes: [...bytes], url: 'http://127.0.0.1:1111/resources/x/file?token=secrettoken' });
+			});
 		});
-	});
 	});
 });
