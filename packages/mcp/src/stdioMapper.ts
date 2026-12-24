@@ -8,8 +8,12 @@ import { stdioEnvNames } from './stdioConfig.ts';
 const gatewayText = /^[\x20-\x7e]{1,200}$/;
 
 export const stdioDescribeRefusal = (dataApiUrl: string) => (error: unknown): string | undefined => {
-	if (error instanceof DataApiUnreachableError) return `cannot reach the Joplin Data API at ${dataApiUrl}; check that Joplin is running with its Data API on, and ${stdioEnvNames.url}`;
+	const unreachable = `cannot reach the Joplin Data API at ${dataApiUrl}; check that Joplin is running with its Data API on, and ${stdioEnvNames.url}`;
+	if (error instanceof DataApiUnreachableError) return unreachable;
 	if (error instanceof DataApiHttpError) {
+		// A route that does not exist: the gateway answers 404 to every path from a peer it does not serve (LAN only), and a wrong prefix
+		// does the same. A missing note or notebook is a 404 the tools handle themselves, before it gets here.
+		if (error.status === 404) return unreachable;
 		if (error.status === 403) return `the Joplin Data API refused the token; check ${stdioEnvNames.token}`;
 		if (error.status === 503 && error.error !== undefined && gatewayText.test(error.error)) return error.error;
 	}
