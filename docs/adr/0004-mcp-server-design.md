@@ -343,3 +343,7 @@ This rules on Q1, Q2, Q3 and Q5 in `docs/test-plans/M4-S1b.md`. Q4 was answered 
 
 **Verification:** QA's rows in `docs/test-plans/M4-S1b.md`.
 
+**R-S1b §5 (added 2026-12-24, an implementation finding).**
+- **What happened.** `web`'s `/mcp` route, like the gateway's, was cut off at 60 s by Caddy 2.11's default `read_body_idle`, while it waited for a call queued behind a cycle. `ac18-slow` caught it, and `683d086` sets `read_body_idle 150s`.
+- **The rule** is ADR-0003 A21: every proxy timeout that can expire while a request waits must be at least the largest `CYCLE_QUEUE_TIMEOUT` plus 30 s, and it is re-checked at every Caddy or Joplin pin bump. R-M4 §6's "no response-header timeout of 90 s or less" is read as that wider rule.
+
