@@ -49,7 +49,6 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { get } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -59,6 +58,7 @@ import { makeCliPackage } from '../../support/cliPackageFixture.ts';
 import { documentedRestore } from '../../support/restoreSnapshotBlock.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(180_000);
 
@@ -113,15 +113,6 @@ const tarMembers = (tar: Buffer): string[] => {
 	}
 	return names;
 };
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const { port } = srv.address() as AddressInfo;
-		srv.close(() => resolve(port));
-	});
-});
 
 const getJson = (port: number, path: string): Promise<{ status: number; body: Record<string, unknown> }> => new Promise((resolve, reject) => {
 	const req = get({ host: '127.0.0.1', port, path, agent: false }, res => {
@@ -237,7 +228,7 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 			profileDir,
 			healthHost: '127.0.0.1',
 			healthPort: 0,
-			dataApiPort: await freePort(),
+			dataApiPort: await fixturePort(),
 			pid: 4242,
 			pingTarget: async () => ({ ok: true, detail: 'ok' }),
 			write: (line: string) => lines.push(line),

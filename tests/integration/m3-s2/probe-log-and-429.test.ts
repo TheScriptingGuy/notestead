@@ -12,13 +12,13 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(60_000);
 
@@ -31,15 +31,6 @@ const runSupervisor = supervisorModule.runSupervisor as unknown as (options: Rec
 const fixtureCli = join(findRepoRoot(), 'tests', 'fixtures', 'm3-s1', 'fixture-cli.mjs');
 const password = 'nstm3s2PWMARKER Δ$x!';
 const bodyMarker = 'nstm3s2BODYMARKER';
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const { port } = srv.address() as AddressInfo;
-		srv.close(() => resolve(port));
-	});
-});
 
 describe('A2 probe logging and the 429 wait in the running supervisor (integration)', () => {
 	let dir: string;
@@ -97,7 +88,7 @@ describe('A2 probe logging and the 429 wait in the running supervisor (integrati
 			profileDir,
 			healthHost: '127.0.0.1',
 			healthPort: 0,
-			dataApiPort: await freePort(),
+			dataApiPort: await fixturePort(),
 			pid: 4242,
 			write: (line: string) => lines.push(line),
 			exit: (code: number) => exits.push(code),

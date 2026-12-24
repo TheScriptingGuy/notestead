@@ -25,13 +25,13 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { get } from 'node:http';
-import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(120_000);
 
@@ -52,15 +52,6 @@ interface ExpectedSupervisor {
 
 const runSupervisor = supervisorModule.runSupervisor as unknown as (options: Record<string, unknown>) => Promise<ExpectedSupervisor | null>;
 const fixtureCli = join(findRepoRoot(), 'tests', 'fixtures', 'm3-s1', 'fixture-cli.mjs');
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const { port } = srv.address() as AddressInfo;
-		srv.close(() => resolve(port));
-	});
-});
 
 const procState = (pid: number): 'gone' | 'zombie' | 'alive' => {
 	try {
@@ -117,7 +108,7 @@ describe('M3-AC20 serve-back with real fixture children (integration)', () => {
 		mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 		writeFileSync(join(secretsDir, 'joplin_password'), 'nstm3s2syncpw\n');
 		writeFileSync(join(secretsDir, 'e2ee_master_password'), 'nstm3s2masterpw');
-		dataApiPort = await freePort();
+		dataApiPort = await fixturePort();
 		lines = [];
 		exits = [];
 		sup = null;

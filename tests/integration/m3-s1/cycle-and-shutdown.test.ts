@@ -12,12 +12,12 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as supervisorModule from '../../../packages/headless/src/supervisor.ts';
 import { waitFor, withTimeout } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { fixturePort } from '../../support/fixturePort.ts';
 
 jest.setTimeout(90_000);
 
@@ -30,15 +30,6 @@ interface ExpectedSupervisor {
 
 const runSupervisor = supervisorModule.runSupervisor as unknown as (options: Record<string, unknown>) => Promise<ExpectedSupervisor | null>;
 const fixtureCli = join(findRepoRoot(), 'tests', 'fixtures', 'm3-s1', 'fixture-cli.mjs');
-
-const freePort = (): Promise<number> => new Promise((resolve, reject) => {
-	const srv = createServer();
-	srv.once('error', reject);
-	srv.listen(0, '127.0.0.1', () => {
-		const address = srv.address();
-		srv.close(() => (typeof address === 'object' && address ? resolve(address.port) : reject(new Error('no port'))));
-	});
-});
 
 // 'gone' | 'zombie' | 'alive' for a pid, from /proc/<pid>/stat.
 const procState = (pid: number): 'gone' | 'zombie' | 'alive' => {
@@ -113,7 +104,7 @@ describe('M3-AC2 supervisor with real fixture children (integration)', () => {
 			profileDir,
 			healthHost: '127.0.0.1',
 			healthPort: 0,
-			dataApiPort: await freePort(),
+			dataApiPort: await fixturePort(),
 			pid: 4242,
 			pingTarget: async () => ({ ok: true, detail: 'ok' }),
 			write: (line: string) => lines.push(line),
