@@ -400,7 +400,7 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
 **3. Q3: when nothing uses upstream's `/mcp`, the supervisor sets it off explicitly. QA's default is confirmed.**
 - With no `mcp_token`, or with `MCP_PASSTHROUGH=false`, every `config --import` sets `mcp.enabled: false` and every allow-listed `ai.tool.<id>.enabled: false`.
 - **Why explicit.** These settings persist in the profile (M3-AC16 showed planted `ai.tool.*` values surviving 20 cycles). A profile that had the passthrough on would otherwise keep upstream's `/mcp` open after the operator turned it off. A closed endpoint is the least privilege, even inside the container.
-- The never-served tools (`semantic_search_notes`, the editor tools) are set `false` in every mode, so a profile planted with them `true` is corrected.
+- The never-served tools are set `false` in every mode, so a profile planted with them `true` is corrected. *(Corrected 2026-12-24 by §11: at the pin this means `semantic_search_notes` only. The editor tools have no CLI setting.)*
 - **QA's change:** `se02` also plants `ai.tool.semantic_search_notes.enabled: true` and expects `false` after the start.
 
 **4. Q4: stdio uses the REST fallback only. QA's lean is confirmed.**
@@ -443,7 +443,7 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
   - The E2E alternative is fully public but much heavier, and needs the web app in a contract row.
 - **The conditions:**
   1. **Isolated:** one fixture module under `tests/fixtures/`, the only place that names `app.js` or `@joplin/lib/services/e2ee/utils`.
-  2. **Self-checking:** before it acts, the fixture asserts that the modules and the function exist. Afterwards it asserts the effect as data: the device's active master key id differs from the one before, and the headless profile can't decrypt an item encrypted with the new key until it gets the new password. A failure says `upstream internals moved; see ADR-0004 R-S2 §7`, so a pin bump fails loudly, not as a misleading AC22 failure.
+  2. **Self-checking:** before it acts, the fixture asserts that the modules and the function exist. Afterwards it asserts the effect as data. *(Corrected 2026-12-24 by §11: the key id does not change; see §11 for the check.)* A failure says `upstream internals moved; see ADR-0004 R-S2 §7`, so a pin bump fails loudly, not as a misleading AC22 failure.
   3. **On the bump checklist:** QA re-runs the AC22 contract at every CLI bump. If the internals moved, the fixture is updated, or replaced by the web UI's "Change master password" path in an E2E row.
 
 **8. Q8: `read_image` in the fallback returns the original image, up to 5 MiB, without resizing.**
@@ -491,4 +491,27 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
 - The SE adds `describeRefusal` and the `read_image` cap.
 
 **Verification:** the rows above, and M4-CI1's criteria.
+
+**R-S2 §11 (added 2026-12-24, QA's objections to §3 and §7, and Q10).**
+- **§7 corrected: QA's check stands.**
+  - Upstream's `updateMasterPassword` re-encrypts the **same** master key under the new password. Its id doesn't change (`fx02`: `sameKey: true`). A new key would be merged away by `mergeActiveMasterKeys`.
+  - **The fixture's effect check is therefore:**
+    - the active master key id is unchanged;
+    - its encrypted `content` changed (sha256 before and after, compared and never printed);
+    - `masterPasswordIsValid(new)` is true and `masterPasswordIsValid(old)` is false.
+  - The headless profile not decrypting with the old password stays `ac22-01`'s precondition (`fx02`'s `oldDecrypts: false`).
+  - A failure still says `upstream internals moved; see ADR-0004 R-S2 §7`.
+- **§3 corrected: the import names only keys the pinned CLI knows.**
+  - CLI 3.7.1 has no `ai.tool.editor_*` setting, and naming an unknown key makes the whole `config --import` fail (`Unknown key`).
+  - So "false in every mode" applies to `semantic_search_notes` alone. The import never names the editor tools. They are already never served: they aren't on the allow-list, and the CLI can't enable them.
+  - QA's rows `se01`, `se02` and `se05` stand.
+  - **A later CLI that adds such keys** is caught by a new bump gate (QA names the row; it runs at every CLI bump, next to `se04` and `ac4-snap`):
+    - the gate lists the CLI's `ai.tool.*.enabled` keys through the public command `joplin config` (no arguments, which lists every key) in a fresh profile;
+    - it compares them with a committed list per CLI version beside the `mcp-upstream` snapshot;
+    - a new key fails the gate until the reviewer classifies it: allow-listed (an ADR change), or never served, in which case it joins the "set `false` in every mode" list.
+  - The M4-AC4 snapshot alone wouldn't catch this, because it covers only the allow-listed tools' descriptors.
+- **Q10: yes, the passthrough's `read_image` holds the resource too.**
+  - When its `id` argument is a 32-hex id, the passthrough's `read_image` calls `withApi(fn, { resource: id })`, as the fallback does (R-M4 §1, O16 = A, A9 §1). An `id` of any other form gets no hold, and upstream answers it.
+  - **Why:** upstream's tool reads the blob as well. Without the hold, a `read_image` right after a cycle that synced the image from another E2EE device would fail, or read a blob still being decrypted. The guarantee would then depend on the path.
+  - **QA's change:** the tool table's `read_image` row gives `{ resource: <id> }` for both paths, and `pt04` asserts it for the passthrough.
 
