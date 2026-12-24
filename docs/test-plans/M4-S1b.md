@@ -1,0 +1,105 @@
+# M4-S1b test plan: web's `/mcp` route, the exposure gate, and stdio
+
+- **Story:** M4-S1b (`docs/backlog/M4.md` §M4-S1b), branch `feat/M4-S1b-mcp-web-stdio`, cut from `main` `023a159`.
+- **ADRs:** 0004 (Decision 1, R-M4 §1 stdio, §6 web route and exposure, the M4-S1 split), 0008 (MCP exposure), 0003 (A6 §4 no response-header timeout, A14 §2 switch values, A15 §1 LAN only, A17 the trusted-peer gate and its reference answer), 0006 (topology).
+- **Criteria in S1b:**
+  - M4-AC18 (contract): all of it;
+  - M4-AC1: the through-`web` part (contract) and the stdio part (integration, against a CLI `server start` standing in for desktop Joplin).
+- **Not in S1b:**
+  - tools: S1b has none, so stdio's `tools/list` is empty, and the "no `sync_now` / `sync_status`" row is vacuous until M4-S2. The M4-S2 plan repeats that row with tools present.
+  - the stdio bin's `?token=` on the wire: S1b's bin makes no Data API call (no tools). See Out of scope.
+
+## How to run
+- **Unit** (the entrypoint under `/bin/sh`, a stand-in `caddy`): `corepack yarn jest tests/unit/deploy/web-entrypoint-mcp.test.ts`
+- **Integration** (the pinned CLI, a fresh profile, a fixture port from `tests/support/fixturePort.ts`; no containers): `corepack yarn jest tests/integration/m4-s1b`
+- **Contract** (the web and headless images as built, a throwaway `joplin/server`, podman): `corepack yarn test:contract --verbose tests/contract/m4-s1b` (background, 3600 s timeout)
+- **M1-S1-T04 at VERIFY** (the in-package tests rule, coordinator 2026-12-24): `node --test --test-reporter=spec --test-name-pattern 'M1-S1-T04' tests/acceptance/m1-s1/ac1-scaffold.test.mts`. The flag goes before the file.
+- Locally on the Pi: one heavy job at a time, 1 worker. Logs go to `test-results/contract/m4-s1b/` and `test-results/m4s1b-qa/`.
+
+## Acceptance criteria → tests
+
+| Criterion (part) | Test IDs | Layer | Fixtures | Negative control | Data-level assertion |
+|---|---|---|---|---|---|
+| M4-AC1 through `web`: `initialize`, `tools/list` and `ping` succeed with the SDK client through web's `/mcp` | `ac1-web` | contract | `web` (route on, `MCP_PUBLIC` unset) on `front` and `back`; headless with `mcp_token`; the SDK client and raw HTTP at the LAN peer `.11` (`tests/fixtures/m4-s1a/mcp-client.mjs`) | `ac18-gate` (the same route refuses the trusted peer) | the supervisor's access lines show `MCP POST initialize -> 200` and `MCP POST tools/list -> 200` |
+| M4-AC1 through `web`: the answer is JSON, without a session id, with `Cache-Control: no-store, no-transform` | `ac1-web` | contract | as above | `ac18-strip` (the upstream's `max-age` never shows) | as above |
+| M4-AC18 gate: `MCP_PUBLIC=false`, a TRUSTED_PROXIES peer, even with a valid bearer and a forged `CF-Connecting-IP` / `X-Forwarded-For` (plus `X-Real-IP`), gets web's static 404: the same status, every header except `Date`, and the same body as `/mcp` with the route off | `ac18-gate` (7 cases: `bearer`, `forged-lan`, `no-token`, `query-token`, `get`, `options`, `trailing-slash`) | contract | `.10` cloudflared stand-in, the **second** entry of a two-entry `TRUSTED_PROXIES` (`.12` first, nothing runs there); `web-off` (route off) gives the reference; `CLIENT_IP_HEADER=CF-Connecting-IP` | the reference is taken twice and must match itself; `ac18-lan` (the same request from `.11` gets 200) | **the supervisor sees no request:** after the batch, two barrier pings from `.11` are the only new access lines |
+| M4-AC18: a peer not in TRUSTED_PROXIES with the token gets 200 | `ac18-lan` | contract | `.11`, `web` | `ac18-gate` | `MCP POST initialize -> 200` logged |
+| M4-AC18: `MCP_PUBLIC=true`, the tunnel peer with the token gets 200 and `Cache-Control: no-store, no-transform` | `ac18-public` | contract | `web-pub` (route on, `MCP_PUBLIC=true`) on `front` and `back`; `.10` | `ac18-gate` (the same peer, `MCP_PUBLIC=false`) | `MCP POST initialize -> 200` logged; the SDK client works from `.10` |
+| M4-AC18 NEG: `MCP_PUBLIC=true` without a token → 401; a forged `Cf-Access-Jwt-Assertion` (and `-Authenticated-User-Email`) without a bearer → 401 | `ac18-neg` | contract | `web-pub`, `.10` | it **is** the negative control of `ac18-public` | both reached the supervisor (`MCP POST - -> 401` twice): the bearer decides, never Cloudflare Access |
+| M4-AC18: Origin applies on both paths | `ac18-origin` | contract | `web` from `.11`, `web-pub` from `.10`; `MCP_ALLOWED_ORIGINS=https://notes.example.test` | `https://evil.example` → 403 on both; control: the allow-listed origin → 200 on both | status per path |
+| M4-AC18: rate limits apply on both paths | `ac18-rate` | contract | `MCP_RATE_LIMIT_CALLS=6`; three `tools/call` through `web` from `.11`, then four through `web-pub` from `.10`, then one more through `web` | the first six → 200 (the control: the limit isn't hit early) | the seventh and eighth → 429 with `Retry-After` in whole seconds: one count per server, whichever path |
+| R-M4 §6: the route strips `Cookie` and the Cloudflare Access headers, and passes `Authorization` | `ac18-strip` | contract | `web-rec` (route on, `MCP_PUBLIC=true`) on a network of its own, where `headless:8090` is the recorder (`tests/fixtures/m4-s1b/upstream-recorder.mjs`) | `Authorization` arrives (so "nothing arrived" can't pass) | the recorder's echo of every request header it received |
+| R-M4 §6: `Cache-Control` is the route's alone | `ac18-strip` | contract | the recorder answers `Cache-Control: max-age=600, public` | | the directives are exactly `no-store`, `no-transform` |
+| R-M4 §6 / A6 §4: no response-header timeout of 90 s or less | `ac18-slow` | contract | the recorder delays its answer 95 s (`X-Nst-Delay-S`) | | 200 after at least 95 s |
+| R-M4 §6 / CLAUDE.md: web's logs drop the query of `/mcp`; no token in any log | `ac18-scan` (GUARD) | contract | every log of the suite | the control: web's log holds `/mcp` access lines | no MCP token, no Data API token the suite read, no unredacted `token=` value in `web`, `web-pub`, `web-rec` or `headless`. `ac18-gate`'s `query-token` case sends the token in the query on purpose |
+| R-M4 §6 (Q1): the web switches take `true`/`false`/unset/empty; anything else exits 64 naming the variable, before Caddy starts | `mcp-entry01` (GUARD), `mcp-entry02` (`MCP_ENABLED`), `mcp-entry03` (`MCP_PUBLIC`) | unit | the real entrypoint, a stand-in `caddy` | `mcp-entry01` (the accepted values start Caddy) | exit code and the "Caddy started" marker |
+| M4-AC1 stdio: the stand-in is real | `st00` (harness control) | integration | the pinned CLI `server start`, a fresh profile, a throwaway token, a fixture port | a wrong token → 403 | `GET /folders` with the token → 200 |
+| M4-AC1 stdio: the `bin` exists | `st01` | integration | `packages/mcp/package.json` | | `bin["notestead-mcp"]` names a file that exists |
+| M4-AC1 stdio: `initialize`, `tools/list`, `ping` succeed over stdio, configured with a Data API URL and a token (env) | `st02` | integration | the SDK `StdioClientTransport` client (`tests/fixtures/m4-s1b/stdio-client.mjs`) spawns the bin; the token is in the env, never in argv | `st05a`/`st05b` | server name `notestead-mcp`, the `tools` capability, `ping` → `{}`; `tools/list` holds no `sync_now`/`sync_status` (vacuous in S1b, see above); the token is not on stderr |
+| M4-AC1 stdio: the token from a file | `st03` | integration | as above, `NOTESTEAD_DATA_API_TOKEN_FILE` (mode 0600, trailing newline) | | as above |
+| MCP stdio transport: stdout is the protocol only | `st04` | integration | the bin, raw newline-delimited JSON-RPC | | every stdout line is a JSON-RPC 2.0 message; the answers carry ids 1 and 2 |
+| M4-AC1 stdio NEG: missing configuration | `st05a` (no URL), `st05b` (no token) | integration | the bin, empty stdin | they **are** the negative controls of `st02` | non-zero exit, one stderr line naming the variable, empty stdout, no token printed |
+
+## Interpretations (QA decisions the tests encode)
+- **I1, the reference answer** (A17 §1, as `m3-s6c/lan-only`): "web's static 404 for `/mcp` with the route off" is `web-off`'s answer to the same request from the same peer. Compared: the status, every header except `Date` (names lower case, sorted), and the body. Every reference status must be 404: if the static site answers `POST /mcp` or `OPTIONS /mcp` with something else (a 405 from `file_server`, for example), that is a **finding against M4-AC18's wording**, not a reason to change the comparison. See Q4.
+- **I2, "the supervisor sees no request":** proved by the supervisor's own access lines (`MCP <method> <rpc methods> -> <status>`, packages/mcp, one per request). A barrier of two pings from `.11` is sent after the batch. Once both are logged, any earlier request that reached the supervisor has been logged too, so a missing line is real.
+- **I3, one rate count per server:** both paths reach the same supervisor, and its limiter counts `tools/call` requests whichever way they came. S1b has no tools, so a call names a tool that doesn't exist. It is still counted (R-S1a: step 7, the limit, comes before the SDK answers) and answered 200 with a JSON-RPC error. If the SE finds that an unknown tool isn't counted, raise it under Disputes.
+- **I4, both peers forged:** `forged-lan` names the LAN peer's real address in all three client-IP headers. The gate keys on the TCP peer (A17 §1), so this must not let the trusted peer in.
+- **I5, the recorder stand-in:** the strip and timeout rows need to see what `web` forwards, and to delay an answer. The supervisor doesn't echo headers and can't be made slow on purpose, so `web-rec` is a real `web` container whose `headless:8090` is a recorder on a network of its own. The route under test is unchanged; only its upstream is a fixture.
+- **I6, the stdio stand-in:** the CLI's `server start` is the desktop Data API (same ClipperServer code). `st00` proves it accepts the token and refuses a wrong one.
+
+## Seams (brief for the senior engineer)
+- **W1, the route switch** (Q1; the tests read the name from `tests/contract/m4-s1b/support.ts` `mcpRouteEnv`): `MCP_ENABLED`, default off. Values as `DATA_API_GATEWAY` (A14 §2): unset, empty and `false` mean off; `true` means on; anything else → exit 64 with one stderr line naming the variable, before Caddy starts. Off: `/mcp` and `/mcp/*` are the static site's 404, exactly as today.
+- **W2, `MCP_PUBLIC`:** the same values. `false` (the default): a request whose TCP peer is in `TRUSTED_PROXIES` never enters the route (the peer address, never `client_ip` or a header, as the `@data_api` matcher). `true` lifts only that condition.
+- **W3, the route** (R-M4 §6, modeled on `@data_api`):
+  - `path /mcp /mcp/*` → `reverse_proxy headless:8090`, path unchanged;
+  - `Cache-Control "no-store, no-transform"` set by the route; the upstream's `Cache-Control` removed;
+  - `header_up -Cookie`, `-Cf-Access-Jwt-Assertion`, `-Cf-Access-Authenticated-User-Email`, `-Cf-Access-Client-Secret`; `Authorization` passes;
+  - no `response_header_timeout` of 90 s or less, no active health check;
+  - the access log drops the whole query of `/mcp` and `/mcp/*` (the existing rule 7 covers `/mcp`; check `/mcp/` too).
+- **S1, the stdio bin** (Q2): `packages/mcp/package.json` gets `"bin": { "notestead-mcp": "<file>" }`. The tests run it as `node <file>` from the repo with Node 24. A `.ts` file works here (type stripping outside `node_modules`). Note for the ci-cd-specialist (M5): a published package needs JS, because Node doesn't strip types under `node_modules`.
+- **S2, stdio configuration** (Q2): `NOTESTEAD_DATA_API_URL` (the base URL, e.g. `http://127.0.0.1:41184`), and a token from `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE` (its content with trailing whitespace trimmed). A missing URL or token: a non-zero exit before reading stdin, one stderr line naming the variable(s), nothing on stdout, never the token.
+- **S3, stdout is the protocol:** logs go to stderr only, and never hold the token. In S1b the server name is `notestead-mcp` (the same as the HTTP server), with the `tools` capability.
+- **S4, in-package tests** (coordinator rule, 2026-12-24; M1-S1-T04): the bin and its configuration parsing live in `packages/mcp`, which already has `src/index.test.ts`. Add in-package unit tests for the configuration parsing (`packages/mcp/src/*.test.ts`). If you add a new workspace instead (say, `packages/mcp-stdio`), it **must** ship its own `src/*.test.ts`, or M1-S1-T04 fails at VERIFY.
+- **S5, the web image** needs no new file outside `deploy/web/`. The entrypoint exports the derived modes next to `DATA_API_GATEWAY_MODE`, and its start line may name them (it must not print a token).
+
+## Fixtures
+- `tests/fixtures/m4-s1a/mcp-client.mjs` (extended, backward-compatible): `allHeaders: true` returns every response header except `date`, sorted; `timeoutMs` bounds a request; results carry `elapsedMs`.
+- `tests/fixtures/m4-s1b/upstream-recorder.mjs`: the `headless:8090` stand-in for `web-rec`. It echoes the method, the URL and every request header, answers with `Cache-Control: max-age=600, public`, and delays the answer by `X-Nst-Delay-S` seconds (1–200).
+- `tests/fixtures/m4-s1b/stdio-client.mjs`: the SDK stdio client. It spawns the bin, runs `initialize`, `tools/list` and `ping`, and returns the bin's stderr for the scan. Self-checked against a throwaway SDK stdio server before RED: `{"ok":true,"serverName":"notestead-mcp","capabilities":["tools"],"tools":[],"ping":{}}`.
+- `tests/contract/m4-s1b/support.ts`: the front addresses, the client runner (tokens on stdin), the access-line reader, the barrier, the recorder network, and the switch names (`mcpRouteEnv`, `mcpPublicEnv`: one line each, if Q1 renames them).
+- `tests/contract/support/services.ts` `WebEnv` gains `MCP_ENABLED` and `MCP_PUBLIC`.
+
+## Out of scope
+- **The stdio bin's `?token=` on the wire** (R-M4 §1). S1b's bin has no tools, so it makes no Data API call. The per-call token is M4-AC19's unit row (S1a, `data-api-client`). M4-S2's plan adds a stdio row with a real tool call against a recorder, checking the `?token=` query and the absence of any token in the bin's logs.
+- **stdio against the headless gateway** (R-M4 §1: possible from the LAN). Not an S1b criterion; M4-S2 may add it with tools.
+- **A real Cloudflare tunnel or Access.** `.10` stands in for cloudflared, as in M1-AC11 and A17.
+- **The read-only and writes-limit contract rows:** M4-S2 (R-S1a §1).
+
+## RED evidence (arm64, the Pi, 2026-12-24)
+Base `023a159` plus M4-H2 (`41c3474`). Nothing of S1b is built: `deploy/web` has no `/mcp` route, the entrypoint ignores `MCP_ENABLED`/`MCP_PUBLIC`, and `packages/mcp` has no `bin`.
+
+| Layer | Command | Result | Duration | Log |
+|---|---|---|---|---|
+| unit + integration | `corepack yarn jest tests/unit/deploy/web-entrypoint-mcp.test.ts tests/integration/m4-s1b` | 8 failed, 2 passed | 15 s | `test-results/m4s1b-qa/red-unit-int.log` |
+| contract | `corepack yarn test:contract --verbose tests/contract/m4-s1b` | 9 failed, 1 passed | 403 s | `test-results/m4s1b-qa/red-contract.log` (run 2); `red-contract-run1.log` (run 1, before the gate reorder); containers in `test-results/contract/m4-s1b/` |
+| lint | `corepack yarn lint` | clean | | `test-results/m4s1b-qa/lint.log` |
+
+Failure reasons, by row:
+- `mcp-entry02`, `mcp-entry03`: each rejected value gives `{code: 0, caddyStarted: true}`, expected `{code: 64, caddyStarted: false}`. The entrypoint doesn't validate the new variables yet. `mcp-entry01` (GUARD) passes.
+- `st01`: `{"missing": "Missing feature (M4-AC1 stdio, ADR-0004 R-M4 §1): packages/mcp/package.json has no bin \"notestead-mcp\""}`.
+- `st02`, `st03`, `st04`, `st05a`, `st05b`: the same `Missing feature …` error, thrown before the bin would run.
+- `st00` (harness control) passes against the real CLI: the token gives 200, a wrong token 403.
+- All 9 failing contract rows fail with `Missing feature (M4-AC18, ADR-0004 R-M4 §6): web answers /mcp from a peer outside TRUSTED_PROXIES with 404 although MCP_ENABLED=true (no /mcp route to headless:8090)`. In `ac18-gate`, the failure comes after its reference and comparison assertions passed: all 7 cases give 404 from `web-off`, the reference matches itself, and today's `web` matches it. So the row is not vacuous: it fails only at the barrier, which needs the route.
+- `ac18-scan` (GUARD) passes: no token in any log, and web logged `/mcp`.
+- The stdio client fixture was self-checked against a throwaway SDK stdio server (Fixtures).
+
+## Questions
+For the architect (QA defaults let RED proceed; a ruling changes one line in `support.ts` or the plan):
+- **Q1, which env turns web's `/mcp` route on?** ARCHITECTURE says `web` has "opt-in `/mcp` and `/api` routes", and M4-AC18 compares with "`/mcp` with the route off", but no doc names the switch. **QA default:** `MCP_ENABLED`, off by default, with `DATA_API_GATEWAY`'s values (W1). The alternative is a route that's always on, with MCP on or off decided only by the supervisor's `mcp_token` (R-S1a §2). Then the "route off" reference would need a ruling on what it is: a stock `web` without the route no longer exists.
+- **Q2, the stdio bin's name and configuration.** ADR-0004 names the npm package `notestead-mcp` and says "a base URL, and a token from a file or the environment", but gives no variable names. **QA default:** the bin `notestead-mcp`; `NOTESTEAD_DATA_API_URL`, `NOTESTEAD_DATA_API_TOKEN`, `NOTESTEAD_DATA_API_TOKEN_FILE`; a missing value is a start-time failure (S2). Does the MCP Registry `server.json` (channels.md §3.4) need the same names?
+- **Q3, `MCP_PUBLIC=true` with the route off.** QA default: accepted (exit 0) and without effect; the route stays off. No test pins it beyond `mcp-entry01`'s single-variable values. Should it be refused (exit 64) as a misconfiguration instead?
+- **Q4, "web's static 404": answered by evidence, no ruling needed.** In RED run 2, the static site answered all seven `ac18-gate` cases (`POST`, `GET`, `OPTIONS`, `/mcp/`, with and without a token) with 404, so M4-AC18's wording holds. The reference check stays in the test (I1).
+- **Q5, a start-time probe for stdio.** Should the bin check the Data API once at start (`GET /ping`, or an authenticated `GET /folders?limit=1`) and fail fast on a wrong URL or token? QA default: not required in S1b. A wrong token then surfaces at the first tool call (M4-S2).
+
+## Disputes

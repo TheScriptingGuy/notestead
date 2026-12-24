@@ -65,6 +65,10 @@ export interface WebEnv {
 	PLUGIN_REPACKAGER?: string;
 	// M3-S6 (ADR-0003 Decision 5): "true" publishes the Data API gateway at /api/*; undefined leaves the variable unset
 	DATA_API_GATEWAY?: string;
+	// M4-S1b (ADR-0004 R-M4 §6; names per docs/test-plans/M4-S1b.md Q1): "true" routes /mcp to the supervisor; MCP_PUBLIC="true" lets a
+	// trusted front proxy's requests in
+	MCP_ENABLED?: string;
+	MCP_PUBLIC?: string;
 }
 
 export interface Web {
