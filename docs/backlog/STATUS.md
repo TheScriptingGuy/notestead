@@ -11,7 +11,7 @@ The orchestrator (main Claude session) maintains this file.
 | M1 Walking skeleton + test harness | **done 2026-10-16** | Stories S1–S9 and S6a merged, each approved in review (S2 in r3, the rest in r1). Every acceptance criterion passes on arm64 and x64 (`e2e.yml` 38881804121, `ci.yml` 38881804157). Close-out `docs/reviews/M1-closeout-r2.md` APPROVE r2; tag `m1-done` |
 | M2 Web app | **done 2026-12-16** (close-out `M2-closeout-r2` APPROVE, tag `m2-done`) | M2-S1, S2 (2026-10-21), S3 (11-19), S4 (11-20), S6 (11-21) S5 (11-28) and **DNS-2 (2026-12-01, `fef17a4`; AC4 PASS, signed off 2026-12-05 `370ff26`)** merged; **S7 (2026-12-05, `ece1134`, review `M2-S7-r1` APPROVE)** merged; **FLAKE-1 (2026-12-06, `127ceb3`, review `FLAKE-1-r1` APPROVE)** merged; **S8 (2026-12-06, review `M2-S8-r1` APPROVE)** merged; **S10 (2026-12-07, review `M2-S10-r2` APPROVE)** merged; **FLAKE-2 (2026-12-07, `db2f8a0`, review `FLAKE-2-r1` APPROVE)** merged; **S9 (2026-12-07, `1f7a619`, review `M2-S9-r1` APPROVE)** merged; **FLAKE-1 reopen (2026-12-08, `b5f373c`, review `FLAKE-1-r2` APPROVE)** merged; **SEARCH-1 increments 1 and 2 (AC35–AC37, 2026-12-08, `cd6e864`, reviews `SEARCH-1-r1`/`-r2` APPROVE)** merged; next SEARCH-1 M2-AC38 (architect finding, then two user decisions), S11, S12 (1a, 1b), S13. Earlier: M2-S1 and M2-S2 merged 2026-10-21. CI fix-forward CI-M2-S2 (rounds 1–4) and DNS-1 (proxy `dial_timeout 10s`) merged together 2026-10-25 (`37e5471`; reviews `CI-M2-S2-x64-arm64-r1..r5`, `DNS-1-r1` APPROVE). Proof run 5 (e2e 40102184409) green on arm64 and x64, so the M2-S1/M2-S2 x64 rows pass. DNS1-AC5 re-scoped by the user: AC5a passes, AC5b moved to DNS-2. Limitation L18. Next: M2-S3 (search, attachments, trash), WEB-SQLITE-1 first |
 | M3 Headless Data API | in progress (S1, S2 done 2026-12-18; S3 done 2026-12-19; S4 done 2026-12-19; F4 fix 2026-12-20; S5 done 2026-12-21; S6a+S6b, S6c done 2026-12-22; S6d done 2026-12-23; S7, S8, S9 done 2026-12-23; all stories done; close-out approved; **done 2026-12-23, tag `m3-done`**) | |
-| M4 MCP | in progress (readiness R-M4 2026-12-23; S1a done 2026-12-24; next S1b) | |
+| M4 MCP | in progress (readiness R-M4 2026-12-23; S1a, S1b done 2026-12-24; next S2) | |
 | M5 Release | not started | |
 | M6 Upgrade automation | not started | |
 
@@ -267,3 +267,16 @@ Open, grouped by when they are due, following the classification in `docs/review
 - **User decision 2026-12-24: M2-AC15-02 is folded into the L25 tie.**
   - From now on, a failure on both attempts on one runner of M2-AC15-01 or M2-AC15-02 is a HARD STOP.
   - The `df13159` both-attempts failure predates this decision and is recorded, not counted as a HARD STOP.
+- **M4-S1b merged 2026-12-24 (`a002925`; reviews `M4-S1b-r1` APPROVE `2eb37f5`, `M4-S1b-r2` APPROVE `89827aa`; QA arm64 VERIFY `82cec53`, VERIFY2 `27a4ded`).**
+  - **Web route:** `/mcp` on the web container, off unless `MCP_ENABLED=true`. `MCP_PUBLIC=true` without `MCP_ENABLED=true` exits 64.
+  - **stdio bin `notestead-mcp`:** `NOTESTEAD_DATA_API_URL` plus exactly one of `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE` (one trailing newline stripped). Exit 64 before stdin is read; no start probe.
+  - **ADR-0003 A21 (architect `2483f4a`):** every web→headless timeout that can expire during a wait is at least 120 s. Caddy `read_body_idle 150s`. Re-check Caddy defaults and run the m4-s1b contract suite at every pin or Caddy bump.
+  - **R-S1b §6 (architect `06065d6`):** the URL may carry a path prefix (`http://<web>:8080/api`), joined as text. Dot segments are refused in any spelling (including `%2f`/`%5c`), with a prefix check after building. Against the gateway, the token is the `gateway_token`. QA's `up05` caught the old client passing dot segments through; fixed in `f7e6258`.
+  - **QA harness M4-H2 (`41c3474`):** fixture ports start at 20000, 200 per Jest worker.
+  - **CI budget fix `CC-contract-budget` (`8e68f3a`):** the contract step hit its 75-minute limit on run 51562565200 with every file passing. It is now 120 min, and the e2e job limit is 300 min. Budgets are in `docs/delivery/ci-step-budgets.md`. Shard the contract layer if a real run passes 105 min, or when M4 ends.
+  - **Results:** Pi jest 1625/1625, lint clean, T04 pass, m4-s1a plus m4-s1b contract 19/19, `up01`–`up06` 7/7. CI on `f937e4e`: ci 51594088859 and e2e 51594088727 green. Contract 216/216 (x64 80.3 min, arm64 78.7 min); Chromium e2e 92/92 on both runners with no retries; Firefox smoke (non-gating) failed as usual.
+  - **Carry-forwards to S2:**
+    - The §6 gateway contract row and the stdio `isError` row (an unreachable URL or a 403 token names the cause and the variable).
+    - Lead r2 m1: `http://h:8080\api` is accepted silently and the path is dropped. Refuse any backslash in the raw value, with a test row.
+    - Re-check `process.exit(0)` on stdin end.
+    - The stdio bin is `.ts`; publishing needs a JS build (M5).
