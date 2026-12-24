@@ -534,3 +534,23 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
     - the `mcp-upstream` snapshot (M4-AC4) shows a new tool in upstream's `/mcp`, which the reviewer must then classify.
   - **If a later CLI makes `edit_current` apply to MCP** (its description changes, or `/mcp` starts listing an editor tool), the bump reviewer moves it to never-served (set `false` in every mode). That is one line in QA's classification and in `neverServedSettings`.
 
+**R-S2 §13 (added 2026-12-24, QA's Q11 and lead r1 m5).**
+- **Q11: M3-AC16 is reworded as QA proposed.** The text is in `docs/backlog/M3.md`.
+  - Since §3, the start's settings import owns `mcp.enabled` and the allow-listed `ai.tool.<id>.enabled` keys, plus `semantic_search_notes`. It writes them at every start, and corrects a planted value at the first one.
+  - "Unchanged since the initial content" can therefore no longer hold for those keys. What M3-AC16 protects is that **cycles** don't clobber settings, and that still holds. So:
+    - the comparison starts at the first `serving`;
+    - owned keys keep the import's values through the 20 cycles;
+    - keys the import never names (`ai.enabled`, `ai.tool.edit_current.enabled`) keep their planted values;
+    - the `sync.9.*` and NEG bullets are unchanged.
+  - QA's adapted `ac16-c1`, with plants of both kinds, tests exactly this. **No code or test change.**
+- **m5: upstream's `isError` tool results may be relayed through the passthrough as they are.**
+  - **Upstream's rule** (`upstream:packages/lib/services/mcp/McpServer.ts:93-107, 126-129`, at `cli-v3.7.1`): a tool's `isError` result is built only from a `ToolError` message, which is text upstream writes for the model (for example `Note not found: <id>`), or from `describeToolNotFoundFailure`. Any other exception "bubbles to the JSON-RPC layer as InternalError". It never becomes a tool result.
+  - So the text in an `isError` result is upstream's deliberate, model-facing tool output, of the same kind as its successful results, which the passthrough relays by design (Decision 2). It is not an error body, and it carries no stack trace.
+  - **The line R-M4 §2 draws stands. The following are never relayed:**
+    - a JSON-RPC `error` from upstream's `/mcp` (its `message` is a raw `error.message` and can name internals);
+    - any non-200 answer from the CLI (`ClipperServer`'s body carries the stack, A17 §4).
+
+    Both already become our `Internal error`, or a mapped refusal (§5), in `registry.ts`'s `forward`.
+  - **At each CLI bump,** the reviewer re-reads `McpServer.handleToolsCall`. If upstream ever builds an `isError` result from an arbitrary exception (a `catch` that doesn't check `ToolError`), the passthrough must stop relaying `isError` text verbatim, and map it to `Internal error` instead. That would be a new story. The check joins §11's bump gate list.
+  - **No code or test change.** The lead's m5 is answered.
+
