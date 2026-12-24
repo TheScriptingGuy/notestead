@@ -222,3 +222,68 @@ These are architect rulings. They change no CLAUDE.md rule. One default changes,
 **Upgrade impact.** Unchanged from ADR-0004: `mcp-upstream` snapshots, plus M4-AC23's use of `include_conflicts`, which is documented in `rest_api.md`.
 
 **Verification:** the amended and new criteria in `docs/backlog/M4.md`.
+
+## Amendment R-S1a (2026-12-23, M4-S1a rulings)
+This rules on Q1–Q4 in `docs/test-plans/M4-S1a.md`. All four confirm QA's defaults, which are already in the tests. §2, §3 and §4 add start-time validation and two precisions, and QA adds rows for them. These are architect rulings. No default changes, and none of the four questions is the user's.
+
+**1. Q1: no tools in S1a. Confirmed.**
+- R-M4 §8 puts the passthrough and the REST fallback in M4-S2, so the image's registry is empty in S1a.
+- S1a proves the read-only rule and the writes limit at the library level, with an injected registry of one read tool and one write tool.
+- **Moved to M4-S2,** the first story with real tools:
+  - the contract rows for `MCP_READ_ONLY`;
+  - the contract row for the writes limit;
+  - M4-AC19's `create_note` half.
+- M4-AC19's client half (`POST` metadata plus `PUT` body) stays in S1a.
+- M4.md marks these.
+- **Why not ship a tool early:** a placeholder tool would be product surface written only to be removed, and the unit rows prove the same rules.
+
+**2. Q2: the presence of the `mcp_token` secret turns `/mcp` on. Confirmed, with three additions.**
+- **Why:** MCP is opt-in for the product (ADR-0008), and requiring the token is the one rule that can't be configured away. A separate on/off flag would be a second setting to keep in step with the secret, and "on without a token" must never be possible.
+- **Additions (QA adds a row for each):**
+  - **One start line in both states.** For example `MCP endpoint on /mcp` or `MCP endpoint off (no mcp_token secret)`. A secret that was mounted wrong shows in the log instead of only as a silent 404.
+  - **A present but invalid secret gives exit 64.** It must match A14 §3's rule `^[A-Za-z0-9._~-]{32,512}$`, after one trailing newline is stripped. The line names `mcp_token` and the rule, never the value.
+  - **An `mcp_token` equal to the `gateway_token` gives exit 64.** ADR-0008 requires separate credentials. Revoking one must not revoke the other, and a token leaked from LAN scripts must not open `/mcp` from the tunnel.
+
+**3. Q3: what the rate limit counts, and the names. Confirmed, with three precisions.**
+- **Names:** `MCP_RATE_LIMIT_CALLS` (default 60) and `MCP_RATE_LIMIT_WRITES` (default 10).
+- **Accepted values:** whole numbers from 1 to 10000, written as plain digits. Anything else (empty, `0`, `1e3`, a sign, spaces) is refused at start: exit 64, with one line naming the variable and the range, as for the other settings (A14 §2).
+- **What counts:** every authenticated `tools/call` that passes the limit, for a known or an unknown tool. Counting unknown tools stops a client from probing names for free.
+  - A refused call (429) is not counted, so a client that retries too fast is back in step one window after it stops.
+  - Requests refused before the limit (401, 403, 413, the budget's 503) are not counted.
+  - `initialize`, `tools/list`, `ping` and notifications are not counted.
+  - In a JSON-RPC batch, each `tools/call` counts.
+- **The window:** a sliding minute, with `Retry-After` in whole seconds from 1 to 60, as in QA's I4.
+
+**4. Q4: I2, I3 and I6. Confirmed, with two precisions.**
+- **I3, Bearer only.**
+  - A token only in `?token=` gets 401. When a valid Bearer is present, a `token` parameter in the query is ignored, not refused.
+  - MCP's own log line for a request never includes the query (A14 §9; `web` already drops it for `/mcp`).
+- **I6, the 10 MiB cap.**
+  - A `Content-Length` above 10 485 760 gets 413 before any of the body is read, with `Connection: close`.
+  - A chunked body gets 413 as soon as it passes the cap, as the gateway's does (A14 §6).
+  - Nothing is reserved for a request refused by `Content-Length`. A chunked request's reservation, made after authentication, is released (A18 §4).
+- **I2, the exact `Origin` match.**
+  - The header must equal one of the configured origins exactly (scheme, host and port).
+  - Each `MCP_ALLOWED_ORIGINS` entry is validated at start. It must be an origin as WHATWG `URL` serialises it: lowercase, no default port, no path, no trailing `/`. Anything else gives exit 64 naming the entry's position, so an operator's `https://Host/` fails at start instead of refusing every request.
+  - `Origin: null` is refused with 403.
+
+**Alternatives considered.**
+- **Reuse upstream as-is.** Not applicable: these are rules for our own endpoint (ADR-0004 Decision 1).
+- **Q2, an explicit `MCP=true` flag beside the secret.** Rejected (§2).
+- **Q3, count only known tools.** Rejected (§3).
+- **Q3, count refused (429) calls.** Rejected: it locks out a client that retries too fast for as long as it keeps retrying.
+- **Q4, refuse any request that carries `?token=`, even next to a valid Bearer.** Rejected: it adds a refusal reason that gives no extra protection, because the query is never logged or used.
+
+**Consequences.** M4.md marks the moved rows and records §2–§4 under M4-AC2. QA adds these rows:
+- the start line in both states;
+- exit 64 for an invalid `mcp_token`, and for one equal to the `gateway_token`;
+- exit 64 for invalid rate-limit values (`0`, `10001`, `1e3`, empty);
+- a 429'd call not counted;
+- a valid Bearer with `?token=` accepted;
+- a chunked body over 10 MiB getting 413;
+- exit 64 for an invalid `MCP_ALLOWED_ORIGINS` entry (`https://Host/`, a path).
+
+No existing row changes.
+
+**Verification:** QA's rows in `docs/test-plans/M4-S1a.md`.
+

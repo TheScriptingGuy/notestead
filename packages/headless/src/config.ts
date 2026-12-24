@@ -23,6 +23,13 @@ export interface SupervisorConfig {
 	gatewayToken: string;
 	// GATEWAY_ALLOW_FILE_URLS (M3-S6b uses it); validated here whether or not the gateway is on.
 	gatewayAllowFileUrls: boolean;
+	// ADR-0004 R-S1a §2-§4: the MCP endpoint. The `mcp_token` secret turns it on; `mcpToken` is '' while it is off.
+	mcpEnabled: boolean;
+	mcpToken: string;
+	mcpAllowedOrigins: string[];
+	mcpReadOnly: boolean;
+	mcpRateLimitCalls: number;
+	mcpRateLimitWrites: number;
 }
 
 // The timing settings: default and accepted range, in whole seconds. A value outside the range (or not a whole number)
@@ -50,6 +57,7 @@ export const secretNames = {
 	syncPassword: 'joplin_password',
 	masterPassword: 'e2ee_master_password',
 	gatewayToken: 'gateway_token',
+	mcpToken: 'mcp_token',
 } as const;
 
 export const defaultSecretsDir = '/run/secrets';
@@ -121,6 +129,43 @@ export const readGatewayToken = (path: string, readFile?: (path: string) => stri
 	return value;
 };
 
+// ADR-0004 R-S1a §2: the `mcp_token` secret is optional (absent = MCP off); present, it follows the gateway token's rule and must differ
+// from it (revoking one must not revoke the other). The messages name the secrets and the rule, never a value.
+export const readMcpToken = (path: string, gatewayToken: string, readFile?: (path: string) => string): string => {
+	const value = readOptionalSecretFile(path, readFile);
+	if (value === '') return '';
+	if (!gatewayTokenPattern.test(value)) throw new ConfigError(`the ${secretNames.mcpToken} secret must be 32 to 512 characters of A-Z a-z 0-9 . _ ~ - (for example the output of openssl rand -hex 32)`);
+	if (gatewayToken !== '' && value === gatewayToken) throw new ConfigError(`the ${secretNames.mcpToken} secret must differ from the ${secretNames.gatewayToken} secret (each credential must be revocable on its own)`);
+	return value;
+};
+
+// MCP_ALLOWED_ORIGINS (R-S1a §4): comma-separated; each entry must be an origin exactly as WHATWG URL serialises it (lowercase, no
+// default port, no path, no trailing slash). Unset or empty = none. The message names the entry's 1-based position.
+export const parseOrigins = (env: NodeJS.ProcessEnv, name: string): string[] => {
+	const raw = env[name];
+	if (raw === undefined || raw === '') return [];
+	return raw.split(',').map((entry, i) => {
+		let origin: string | undefined;
+		try {
+			origin = new URL(entry).origin;
+		} catch {
+			origin = undefined;
+		}
+		if (origin !== entry) throw new ConfigError(`${name} entry ${i + 1} is not an origin as a browser writes it (for example https://notes.example.com: lowercase, no path, no trailing slash, no default port)`);
+		return entry;
+	});
+};
+
+// MCP_RATE_LIMIT_CALLS / MCP_RATE_LIMIT_WRITES (R-S1a §3): plain digits, 1 to 10000.
+export const mcpRateLimitRange = { min: 1, max: 10_000 } as const;
+export const parseRateLimit = (env: NodeJS.ProcessEnv, name: string, fallback: number): number => {
+	const raw = env[name];
+	if (raw === undefined) return fallback;
+	const { min, max } = mcpRateLimitRange;
+	if (!/^[0-9]{1,5}$/.test(raw) || Number(raw) < min || Number(raw) > max) throw new ConfigError(`${name} must be a whole number of calls per minute from ${min} to ${max}`);
+	return Number(raw);
+};
+
 export const loadConfig = (
 	env: NodeJS.ProcessEnv,
 	secretsDir: string = defaultSecretsDir,
@@ -131,6 +176,8 @@ export const loadConfig = (
 	if (username === '') throw new ConfigError('JOPLIN_USERNAME is required');
 	const gatewayEnabled = parseFlag(env, 'DATA_API_GATEWAY');
 	const gatewayAllowFileUrls = parseFlag(env, 'GATEWAY_ALLOW_FILE_URLS');
+	const gatewayToken = gatewayEnabled ? readGatewayToken(join(secretsDir, secretNames.gatewayToken), readFile) : '';
+	const mcpToken = readMcpToken(join(secretsDir, secretNames.mcpToken), gatewayToken, readFile);
 	return {
 		serverUrl,
 		username,
@@ -141,7 +188,13 @@ export const loadConfig = (
 		cycleQueueTimeoutS: parseSeconds(env, 'CYCLE_QUEUE_TIMEOUT'),
 		healthStallAfterS: parseSeconds(env, 'HEALTH_STALL_AFTER'),
 		gatewayEnabled,
-		gatewayToken: gatewayEnabled ? readGatewayToken(join(secretsDir, secretNames.gatewayToken), readFile) : '',
+		gatewayToken,
 		gatewayAllowFileUrls,
+		mcpEnabled: mcpToken !== '',
+		mcpToken,
+		mcpAllowedOrigins: parseOrigins(env, 'MCP_ALLOWED_ORIGINS'),
+		mcpReadOnly: parseFlag(env, 'MCP_READ_ONLY'),
+		mcpRateLimitCalls: parseRateLimit(env, 'MCP_RATE_LIMIT_CALLS', 60),
+		mcpRateLimitWrites: parseRateLimit(env, 'MCP_RATE_LIMIT_WRITES', 10),
 	};
 };

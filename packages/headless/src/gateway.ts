@@ -11,7 +11,7 @@ import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { unescape as unescapeQuery } from 'node:querystring';
 import { ShuttingDownError, SyncingError } from './apiQueue.ts';
-import { createInFlightBudget } from './gatewayBudget.ts';
+import type { InFlightBudget } from './gatewayBudget.ts';
 import type { ApiAccess, SyncStrategy } from './syncStrategy.ts';
 
 export const gatewayPrefix = '/api';
@@ -37,6 +37,8 @@ export interface GatewayOptions {
 	log: (line: string) => void;
 	// GATEWAY_ALLOW_FILE_URLS=true turns the `file:` guard of `POST /notes` off (A14 §7).
 	allowFileUrls?: boolean;
+	// The supervisor's one in-flight budget (R-M4 §6), shared with the MCP endpoint.
+	budget: InFlightBudget;
 }
 
 export const isGatewayPath = (target: string): boolean => {
@@ -241,7 +243,7 @@ const forward = (api: ApiAccess, req: IncomingMessage, res: ServerResponse, path
 });
 
 export const createGateway = (options: GatewayOptions): ((req: IncomingMessage, res: ServerResponse) => void) => {
-	const budget = createInFlightBudget(gatewayInFlightBudgetBytes);
+	const { budget } = options;
 	return (req, res) => {
 		const started = Date.now();
 		const target = req.url ?? '/';

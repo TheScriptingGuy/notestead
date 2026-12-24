@@ -7,6 +7,8 @@
 // honoured only by self-test runs) must show leaks in every channel, so the scan below can fail and each channel really
 // carries the planted secret. The NEG run's artifacts are deleted after the scan; only a value-free summary is kept.
 // docs/test-plans/M1-S6a.md.
+// M4-H1 (docs/test-plans/M4-S1a.md): both inner runs set a 30 s SYNC_INTERVAL; the inner test also plants the token a timer
+// cycle rotated mid-test (four secrets). c1-redacted-* then show that a token read after a cycle is redacted in every channel.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,7 +41,7 @@ const runInner = (label: string, env: Record<string, string>): Inner => {
 	const plantedDir = mkdtempSync(join(tmpdir(), 'nst-c1-planted-'));
 	const planted = join(plantedDir, 'planted.json');
 	const before = snapshot();
-	const run = runSelftest(label, 'selftest/pertest-secrets.spec.ts', { ...stackImagesEnv(), NST_SELFTEST_PLANTED: planted, ...env }, 25 * minute, resultsRoot);
+	const run = runSelftest(label, 'selftest/pertest-secrets.spec.ts', { ...stackImagesEnv(), NST_SELFTEST_PLANTED: planted, NST_SELFTEST_SYNC_INTERVAL: '30', ...env }, 30 * minute, resultsRoot);
 	const after = snapshot();
 	const leftovers = (['containers', 'networks', 'volumes', 'pods'] as const).flatMap(k => after[k].filter(n => !before[k].includes(n)).map(n => `${k}: ${n}`));
 	const result = allSpecs(run.report?.suites ?? [])[0]?.tests[0]?.results[0] as unknown as JsonResult | undefined;
@@ -71,13 +73,15 @@ describe('M1-S6a C1 per-test secrets are redacted in every channel', () => {
 		return pos;
 	};
 
-	test('c1-ran the inner test failed on purpose (and only on purpose), planted three secrets, left nothing behind', () => {
+	test('c1-ran the inner test failed on purpose (and only on purpose), planted four secrets (one a token rotated by a cycle), left nothing behind', () => {
 		const p = positive();
 		expect({ code: p.run.code === 0 ? 0 : 'non-zero', status: p.result?.status }).toEqual({ code: 'non-zero', status: 'failed' });
 		const messages = (p.result?.errors ?? []).map(e => e.message ?? '').join('\n');
 		expect(messages).toContain('C1: this failure is deliberate');
 		expect(messages).toContain('C1: this soft failure is deliberate');
-		expect(p.secrets.map(s => s.label).sort()).toEqual(['pertest_account_password', 'pertest_data_api_token', 'pertest_master_password']);
+		expect(p.secrets.map(s => s.label).sort()).toEqual(['pertest_account_password', 'pertest_data_api_token', 'pertest_data_api_token_rotated', 'pertest_master_password']);
+		// The rotated token is a different value (the cycle happened).
+		expect(new Set(p.secrets.map(s => s.value)).size).toBe(4);
 		expect(p.leftovers).toEqual([]);
 	});
 
@@ -92,6 +96,8 @@ describe('M1-S6a C1 per-test secrets are redacted in every channel', () => {
 			traceConsole: has(ch.trace, 'C1 planted data api token'),
 			stdoutPassword: has(ch.stdout, 'C1 planted account password'),
 			stdoutToken: has(ch.stdout, 'C1 planted data api token'),
+			stdoutRotated: has(ch.stdout, 'C1 planted rotated data api token'),
+			consoleRotated: has(ch.console, 'C1 planted rotated data api token'),
 			stderrMaster: has(ch.stdout, 'C1 planted master password'),
 			stepTitle: has(ch.steps, 'C1 planted step'),
 			junit: has(ch.reports.filter(v => v.where === 'junit.xml'), 'C1 planted account password'),
@@ -103,7 +109,7 @@ describe('M1-S6a C1 per-test secrets are redacted in every channel', () => {
 			fileAttachment: has(ch.attachments.filter(v => v.where.includes('pertest-file.txt')), 'C1 planted master password'),
 			browserConsole: has(ch.attachments.filter(v => v.where.includes('browser-console.log')), 'C1 planted data api token'),
 		}).toEqual({
-			traceFill: true, traceType: true, traceConsole: true, stdoutPassword: true, stdoutToken: true, stderrMaster: true,
+			traceFill: true, traceType: true, traceConsole: true, stdoutPassword: true, stdoutToken: true, stdoutRotated: true, consoleRotated: true, stderrMaster: true,
 			stepTitle: true, junit: true, htmlSteps: true, htmlFill: true, consoleLive: true, errors: true, bodyAttachment: true,
 			fileAttachment: true, browserConsole: true,
 		});
@@ -112,7 +118,7 @@ describe('M1-S6a C1 per-test secrets are redacted in every channel', () => {
 	for (const channel of ['trace', 'stdout', 'errors', 'steps', 'attachments', 'reports', 'console'] as const) {
 		test(`c1-redacted-${channel} no per-test secret in the ${channel}`, () => {
 			const p = positive();
-			expect(p.secrets).toHaveLength(3);
+			expect(p.secrets).toHaveLength(4);
 			expect(leakLines(leaksIn(channels(p)[channel], p.secrets))).toEqual([]);
 		});
 	}
@@ -128,7 +134,7 @@ describe('M1-S6a C1 per-test secrets are redacted in every channel', () => {
 		if (!neg) throw new Error('the NEG run did not happen (see beforeAll)');
 		const n = neg;
 		expect(n.run.code).not.toBe(0);
-		expect(n.secrets).toHaveLength(3);
+		expect(n.secrets).toHaveLength(4);
 		const ch = channels(n);
 		const found = Object.fromEntries((['trace', 'stdout', 'errors', 'steps', 'attachments', 'reports', 'console'] as const).map(c => [c, leaksIn(ch[c], n.secrets).length > 0]));
 		expect({ found, attachments: n.result?.attachments.map(a => a.name) ?? describeRun(n.run) }).toEqual({

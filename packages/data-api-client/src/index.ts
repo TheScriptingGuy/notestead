@@ -1,0 +1,108 @@
+// The Data API client (ADR-0004 R-M4 §1, ADR-0013, ADR-0003 A14 §9). One transport: every request is made here, with the
+// `ApiAccess` of the call that asks (a base URL and the token valid for that call). The client keeps neither between calls.
+//   - A JSON body goes out through toAsciiJson, as application/json; a multipart upload goes out unchanged.
+//   - The token travels as the one `token` query parameter (the Data API's way), and is never logged: log lines hold the method,
+//     the path and the status only, never a query, and an error names the method and path only.
+import { toAsciiJson } from './asciiJson.ts';
+
+export { toAsciiJson };
+
+export interface ApiAccess {
+	baseUrl: string;
+	token: string;
+}
+
+export interface DataApiResponse {
+	status: number;
+	json?: unknown;
+	text: string;
+}
+
+export interface MultipartFile {
+	name: string;
+	mime: string;
+	data: Uint8Array;
+}
+
+export type Query = Record<string, string | number>;
+
+export interface DataApiClient {
+	get: (access: ApiAccess, path: string, query?: Query) => Promise<DataApiResponse>;
+	post: (access: ApiAccess, path: string, json: unknown, query?: Query) => Promise<DataApiResponse>;
+	put: (access: ApiAccess, path: string, json: unknown, query?: Query) => Promise<DataApiResponse>;
+	delete: (access: ApiAccess, path: string, query?: Query) => Promise<DataApiResponse>;
+	postMultipart: (access: ApiAccess, path: string, parts: { props: Record<string, unknown>; file: MultipartFile }) => Promise<DataApiResponse>;
+	// One JSON-RPC message (or batch) to upstream's `/mcp` (ADR-0004 Decision 2).
+	mcp: (access: ApiAccess, message: unknown) => Promise<DataApiResponse>;
+}
+
+export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string | FormData; signal?: AbortSignal }) => Promise<Response>;
+
+export interface DataApiClientOptions {
+	fetch?: FetchLike;
+	// One line per request: `Data API <METHOD> <path> -> <status>`; never a query or a token.
+	log?: (line: string) => void;
+}
+
+// A failure that never carries the URL (it holds the token): the method, the path and the error's own name.
+export class DataApiError extends Error {}
+
+const safePath = /^\/(?!\/)[^?#\s\\]*$/;
+
+const buildUrl = (access: ApiAccess, path: string, query: Query = {}): string => {
+	if (!safePath.test(path)) throw new DataApiError('Data API: the path must start with one "/" and hold no query, fragment or space');
+	const base = new URL(access.baseUrl);
+	if (base.protocol !== 'http:' && base.protocol !== 'https:') throw new DataApiError('Data API: the base URL must be http or https');
+	const url = new URL(`${base.origin}${path}`);
+	if (url.origin !== base.origin) throw new DataApiError('Data API: the path leaves the base URL');
+	for (const [name, value] of Object.entries(query)) {
+		if (name === 'token') throw new DataApiError('Data API: a query may not set the token');
+		url.searchParams.append(name, String(value));
+	}
+	url.searchParams.append('token', access.token);
+	return url.href;
+};
+
+export const createDataApiClient = (options: DataApiClientOptions = {}): DataApiClient => {
+	const send: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
+	const log = options.log ?? (() => undefined);
+
+	const request = async (access: ApiAccess, method: string, path: string, query: Query | undefined, body?: string | FormData, contentType?: string): Promise<DataApiResponse> => {
+		const url = buildUrl(access, path, query);
+		const headers: Record<string, string> = {};
+		if (contentType) headers['Content-Type'] = contentType;
+		let response: Response;
+		try {
+			response = await send(url, { method, headers, ...(body === undefined ? {} : { body }) });
+		} catch (error) {
+			// The error's text may name the URL; it is not relayed.
+			log(`Data API ${method} ${path} failed (${error instanceof Error ? error.name : 'error'})`);
+			throw new DataApiError(`Data API ${method} ${path} did not answer`);
+		}
+		const text = await response.text();
+		log(`Data API ${method} ${path} -> ${response.status}`);
+		let json: unknown;
+		try {
+			json = JSON.parse(text);
+		} catch {
+			json = undefined;
+		}
+		return { status: response.status, ...(json === undefined ? {} : { json }), text };
+	};
+
+	const jsonBody = (value: unknown): string => toAsciiJson(value);
+	return {
+		get: (access, path, query) => request(access, 'GET', path, query),
+		post: (access, path, json, query) => request(access, 'POST', path, query, jsonBody(json), 'application/json'),
+		put: (access, path, json, query) => request(access, 'PUT', path, query, jsonBody(json), 'application/json'),
+		delete: (access, path, query) => request(access, 'DELETE', path, query),
+		postMultipart: (access, path, parts) => {
+			const form = new FormData();
+			form.append('props', jsonBody(parts.props));
+			form.append('data', new Blob([parts.file.data as Uint8Array<ArrayBuffer>], { type: parts.file.mime }), parts.file.name);
+			// No Content-Type: fetch sets multipart/form-data with its boundary.
+			return request(access, 'POST', path, undefined, form);
+		},
+		mcp: (access, message) => request(access, 'POST', '/mcp', undefined, jsonBody(message), 'application/json'),
+	};
+};

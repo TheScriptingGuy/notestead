@@ -47,6 +47,10 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `DATA_API_GATEWAY` | `true` turns on the Data API gateway (below). Unset, empty or `false`: off. Any other value is refused (exit 64), also by `web`'s entrypoint. |
 | `GATEWAY_ALLOW_FILE_URLS` | Same values, validated even while the gateway is off. `true` turns off the `file:` guard of `POST /notes` (below). |
 | `/run/secrets/gateway_token` | Required with `DATA_API_GATEWAY=true`: 32 to 512 characters of `A-Z a-z 0-9 . _ ~ -` after one trailing newline is removed, for example `openssl rand -hex 32`. Anything else exits 64 naming `gateway_token`. |
+| `/run/secrets/mcp_token` | Turns the MCP endpoint on (below). Optional: without it `/mcp` is a 404. Same rule as `gateway_token`, and it must differ from it (exit 64 naming both). |
+| `MCP_ALLOWED_ORIGINS` | Comma-separated origins a browser MCP client may come from. Each entry must be written as a browser sends it (`https://notes.example.com`: lowercase, no path, no trailing `/`, no default port); anything else exits 64 naming the entry's position. Default: none (a request without `Origin` is always accepted). |
+| `MCP_READ_ONLY` | `true` hides write tools from `tools/list` and refuses calls to them. `true` or `false` (default `false`). |
+| `MCP_RATE_LIMIT_CALLS`, `MCP_RATE_LIMIT_WRITES` | Tool calls, and write-tool calls, allowed per sliding minute (defaults 60 and 10; plain digits, 1 to 10000). |
 
 A value outside its range, or not a whole number, makes the supervisor exit 64 and name the setting before any CLI command runs.
 
@@ -122,6 +126,19 @@ With `DATA_API_GATEWAY=true` the same endpoint serves `/api` and `/api/*`, and `
   `{"error":"The gateway is busy with other large requests; retry in 5 s"}` before any of the body is read; nothing is forwarded or armed.
   A single request at either cap always fits. The reservation is returned when the exchange has ended.
 - **Log:** one line per request, `gateway <METHOD> <path> <status> <ms> ms`, no query.
+
+## MCP endpoint (opt-in, ADR-0004 R-M4 and R-S1a)
+
+With the `mcp_token` secret present the same endpoint serves `POST /mcp`: stateless streamable HTTP with JSON responses, no session. The start
+log has exactly one line, `MCP endpoint on /mcp (...)` or `MCP endpoint off (no mcp_token secret)`.
+
+- **Authentication:** `Authorization: Bearer <mcp_token>` only. A `?token=` query is not a credential (a valid Bearer next to it is
+  accepted, the query ignored). `401` otherwise. A request with an `Origin` that isn't in `MCP_ALLOWED_ORIGINS` exactly (also `null`) gets `403`.
+- **Limits:** a body over 10 MiB gets `413` (before it is read when `Content-Length` says so). `tools/call` is limited per sliding minute
+  (`429` with `Retry-After`; refused calls are not counted). A request reserves 4 x its body from the same in-flight budget as the gateway; if it
+  doesn't fit, `503` with `Retry-After: 5`.
+- **Tools:** this story ships none (the registry is empty); each tool call is one `withApi` call, so the cycle queue applies.
+- **Log:** one line per request, `MCP <method> <rpc methods> -> <status>`: no query, token or body.
 
 ## The CLI's temp directory (A15 §4, A18)
 Upstream's `server start` writes every multipart upload to its temp directory and never deletes it, and `/tmp` in the container is memory.

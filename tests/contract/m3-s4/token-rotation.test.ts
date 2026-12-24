@@ -24,6 +24,7 @@ import type { Stack } from '../support/podman.ts';
 import { bootSupervisor, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { mountArgs, readApiToken, tokenBytes, tokenCheck, unredactedToken } from './support.ts';
+import { registerDataApiToken } from '../../support/dataApiTokens.ts';
 
 describe('M3-S4 M3-AC8 token rotation and log-clipper.txt', () => {
 	let stack: Stack | undefined;
@@ -101,7 +102,8 @@ describe('M3-S4 M3-AC8 token rotation and log-clipper.txt', () => {
 		const r = await bootSupervisor(hs, { label: 'ac8c', user, master: null, secrets: [user.password], logsDir: logsDir() }, list).finally(() => {
 			for (const x of list) running.push({ r: x, secrets: [user.password] });
 		});
-		const settings = (): string => String((JSON.parse(readFileSync(join(r.profileDir, 'settings.json'), 'utf8')) as Record<string, unknown>)['api.token'] ?? '');
+		// M4-H1: each token read is registered for redaction at once (an empty value is too short to register).
+		const settings = (): string => registerDataApiToken(String((JSON.parse(readFileSync(join(r.profileDir, 'settings.json'), 'utf8')) as Record<string, unknown>)['api.token'] ?? ''), 'm3s4-ac8c');
 		const clipper = (): string => (existsSync(join(r.profileDir, 'log-clipper.txt')) ? readFileSync(join(r.profileDir, 'log-clipper.txt'), 'utf8') : '');
 		const status = async (token: string): Promise<number> => {
 			const res = await fetch(`http://127.0.0.1:${r.port}/notes?fields=id&limit=1&token=${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(30_000) });

@@ -9,7 +9,9 @@ import type { SupervisorConfig } from './config.ts';
 import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { emptyCliTmpDir, prepareCliTmpDir } from './cliTmp.ts';
 import { prepareSnapshotsDir, snapshotAndRecord, snapshotPaths } from './profileSnapshot.ts';
-import { createGateway } from './gateway.ts';
+import { createMcpServer } from 'mcp';
+import { createGateway, gatewayInFlightBudgetBytes } from './gateway.ts';
+import { createInFlightBudget } from './gatewayBudget.ts';
 import { startHealthServer } from './healthServer.ts';
 import type { ProbeResult } from './probes.ts';
 import { ephemeralPortWarning } from './portCheck.ts';
@@ -113,6 +115,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	redactor.addSecret(config.syncPassword);
 	redactor.addSecret(config.masterPassword);
 	redactor.addSecret(config.gatewayToken);
+	redactor.addSecret(config.mcpToken);
 
 	// The syncVersion guard: after the configuration checks, before the profile, the health endpoint and any CLI child.
 	const guard = checkSyncVersion({ pinFile: options.pinFile ?? defaultPinFile(), cliPackageDir: options.cliPackageDir ?? defaultCliPackageDir() });
@@ -205,9 +208,27 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		const due = triggers.nextDueAt();
 		return { ...current, nextSyncAt: due === null ? null : new Date(due).toISOString() };
 	};
-	health = await startHealthServer({ host, port, status, info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, stallAfterMs: config.healthStallAfterS * 1000, gateway: config.gatewayEnabled ? createGateway({ token: config.gatewayToken, withApi: (fn, o) => strategy.withApi(fn, o), log, allowFileUrls: config.gatewayAllowFileUrls }) : undefined });
+	// One budget for the bodies held in memory, shared by the gateway and the MCP endpoint (ADR-0004 R-M4 §6).
+	const budget = createInFlightBudget(gatewayInFlightBudgetBytes);
+	const mcp = config.mcpEnabled ? createMcpServer({
+		dataApi: (fn, o) => strategy.withApi(fn, o),
+		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
+		log,
+		budget,
+	}) : undefined;
+	health = await startHealthServer({
+		host,
+		port,
+		status,
+		info: { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion },
+		stallAfterMs: config.healthStallAfterS * 1000,
+		gateway: config.gatewayEnabled ? createGateway({ token: config.gatewayToken, withApi: (fn, o) => strategy.withApi(fn, o), log, allowFileUrls: config.gatewayAllowFileUrls, budget }) : undefined,
+		mcp: mcp ? (req, res) => mcp.handle(req, res) : undefined,
+	});
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
+
+	log(config.mcpEnabled ? 'MCP endpoint on /mcp (bearer token from the mcp_token secret)' : 'MCP endpoint off (no mcp_token secret)');
 
 	// R-S7 §5 steps 5-6: the snapshot (when the CLI's version changed), then the record, before the first CLI child. /healthz reads
 	// `starting` meanwhile. A failure refuses the start (exit 73): the next start is the one-way migration the snapshot guards.

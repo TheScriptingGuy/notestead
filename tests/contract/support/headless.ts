@@ -24,6 +24,8 @@ import { direct, startJoplinServer, startWeb, webEnvFor } from './services.ts';
 import type { JoplinServer, Web } from './services.ts';
 import { contractDeviceChoice } from '../../stack/imageTags.ts';
 import { dataApiPort, dataApiPortEnv } from '../../support/dataApiPort.ts';
+import { registerDataApiToken } from '../../support/dataApiTokens.ts';
+import { registeredSecrets } from '../../support/secrets.ts';
 
 export const story = 'm1-s5';
 export const resultsDir = join(repoRoot, 'test-results', 'contract', story);
@@ -72,9 +74,12 @@ export const runLogged = (label: string, cmd: string, args: string[], opts: { in
 	return { code: r.status, stdout: r.stdout ?? '', stderr: `${r.stderr ?? ''}${r.error ? `\n[spawn error] ${r.error.message}` : ''}`, log };
 };
 
+// M4-H1: besides the given secrets, every secret registered in this process (Data API tokens the moment a test read them,
+// tests/support/dataApiTokens.ts) is replaced too.
 export const scrub = (text: string, secrets: Secret[]): string => {
 	let out = text;
 	for (const s of secrets) for (const v of [s.value, s.core]) out = out.split(v).join(`[${s.label}]`);
+	for (const s of registeredSecrets()) out = out.split(s.value).join(`[${s.label}]`);
 	return redact(out);
 };
 
@@ -505,7 +510,10 @@ export const startWatcher = async (h: Headless, needles: { label: string; value:
 			const code = await closed;
 			const line = out.split('\n').filter(l => l.startsWith('REPORT ')).pop();
 			if (!line) throw new Error(`the process watcher printed no report (exit ${code}): ${errorOutput.slice(-1000)}`);
-			return JSON.parse(line.slice('REPORT '.length)) as WatchReport;
+			const report = JSON.parse(line.slice('REPORT '.length)) as WatchReport;
+			// M4-H1: the tokens the watcher saw reach the test here; register each before the test can write it anywhere.
+			for (const t of report.tokens ?? []) registerDataApiToken(t, h.name);
+			return report;
 		},
 	};
 };

@@ -1,0 +1,12 @@
+{
+  "name": "data-api-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Notestead: the one client for the Joplin Data API (token per call, ASCII-only JSON bodies)",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

@@ -25,8 +25,9 @@ services:
       JOPLIN_USERNAME: ${NST_JOPLIN_USERNAME}
       # No timer cycles inside a test (M3-S2): E2E tests read the CLI's Data API directly, which is down during a cycle;
       # a test that needs a sync restarts the service (tests/stack/restartReady.ts). Cycle behaviour is tested in
-      # tests/contract/m3-s2 with its own SYNC_INTERVAL.
-      SYNC_INTERVAL: "3600"
+      # tests/contract/m3-s2 with its own SYNC_INTERVAL. tests/stack/stack.ts sets NST_SYNC_INTERVAL: 3600, except in the
+      # M4-H1 self-test run (docs/test-plans/M4-S1a.md), which needs timer cycles to rotate the Data API token mid-test.
+      SYNC_INTERVAL: "${NST_SYNC_INTERVAL}"
     secrets:
       - joplin_password
       - e2ee_master_password
