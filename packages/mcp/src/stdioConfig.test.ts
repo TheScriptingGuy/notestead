@@ -42,9 +42,27 @@ describe('stdio configuration', () => {
 	});
 
 	test('the URL must be an absolute http(s) address without user info, query, fragment or path', () => {
-		for (const bad of [undefined, '', '127.0.0.1:41184', 'file:///tmp/x', 'ftp://h', 'http://u:p@h:1', 'http://h:1/?a=1', 'http://h:1/#f', 'http://h:1/x', 'http://h:1?']) {
+		for (const bad of [undefined, '', '127.0.0.1:41184', 'file:///tmp/x', 'ftp://h', 'http://u:p@h:1', 'http://h:1/?a=1', 'http://h:1/#f', 'http://h:1?']) {
 			expect(() => parseDataApiUrl(bad)).toThrow(/NOTESTEAD_DATA_API_URL/);
 		}
 		expect(parseDataApiUrl('https://notes.example.test:8443/')).toBe('https://notes.example.test:8443');
+	});
+
+	test('a path prefix of plain segments is kept, with one trailing slash removed', () => {
+		expect(parseDataApiUrl('http://h:8080/api')).toBe('http://h:8080/api');
+		expect(parseDataApiUrl('http://h:8080/api/')).toBe('http://h:8080/api');
+		expect(parseDataApiUrl('https://n.example.test/a/b-c_d~e.f/')).toBe('https://n.example.test/a/b-c_d~e.f');
+	});
+
+	test('a bad prefix is refused, naming the variable and not echoing it', () => {
+		for (const bad of ['http://h:8080/api/../x', 'http://h:8080/a%2Fb', 'http://h:8080/%61pi', 'http://h:8080//api', 'http://h:8080/api//', 'http://h:8080/./api', 'http://h:8080/api\\x', 'http://h:8080/a b', 'http://h:8080/..']) {
+			let message = '';
+			try {
+				parseDataApiUrl(bad);
+			} catch (error) {
+				message = (error as Error).message;
+			}
+			expect({ bad, named: message.includes('NOTESTEAD_DATA_API_URL'), echoed: message.includes('/api') || message.includes('%2F') }).toEqual({ bad, named: true, echoed: false });
+		}
 	});
 });

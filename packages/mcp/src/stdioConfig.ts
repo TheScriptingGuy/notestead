@@ -1,5 +1,5 @@
-// The stdio bin's configuration (ADR-0004 R-S1b §2). NOTESTEAD_DATA_API_URL is an absolute http(s) address, `scheme://host[:port]` (a
-// trailing `/` is removed), and exactly one of NOTESTEAD_DATA_API_TOKEN or NOTESTEAD_DATA_API_TOKEN_FILE holds the Data API token. From a
+// The stdio bin's configuration (ADR-0004 R-S1b §2, §6). NOTESTEAD_DATA_API_URL is an absolute http(s) address, `scheme://host[:port]` with an
+// optional path prefix (a trailing `/` is removed), and exactly one of NOTESTEAD_DATA_API_TOKEN or NOTESTEAD_DATA_API_TOKEN_FILE holds the Data API token. From a
 // file, exactly one trailing `\n` or `\r\n` is removed (as every secret file, ADR-0003 A14 §3). The token must then be visible ASCII.
 // Every message names the variable and the rule, never a value.
 import { readFileSync } from 'node:fs';
@@ -22,6 +22,8 @@ const stripOneNewline = (text: string): string => {
 
 const tokenRule = 'must be one or more visible ASCII characters without spaces';
 
+// R-S1b §6: an optional path prefix, so stdio can reach the gateway through `web` (http://<web>:8080/api). Exactly one trailing `/` is removed;
+// every segment is `[A-Za-z0-9._~-]+` and not `.` or `..`; no percent-encoding, no `//`, no `\`. Returns the origin plus the prefix.
 export const parseDataApiUrl = (raw: string | undefined): string => {
 	const name = stdioEnvNames.url;
 	if (raw === undefined || raw === '') throw new StdioConfigError(`${name} is required: the Data API address, for example http://127.0.0.1:41184`);
@@ -34,8 +36,12 @@ export const parseDataApiUrl = (raw: string | undefined): string => {
 	if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new StdioConfigError(`${name} must be an absolute http:// or https:// URL`);
 	if (url.username !== '' || url.password !== '' || raw.includes('@')) throw new StdioConfigError(`${name} must not contain user info`);
 	if (url.search !== '' || url.hash !== '' || raw.includes('?') || raw.includes('#')) throw new StdioConfigError(`${name} must not contain a query or a fragment`);
-	if (url.pathname !== '/') throw new StdioConfigError(`${name} must be scheme://host[:port] without a path`);
-	return url.origin;
+	// The text after the authority, as written: URL has already folded `\` and dot segments, so the rules are applied to the raw text.
+	const written = raw.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
+	const prefix = written.endsWith('/') ? written.slice(0, -1) : written;
+	const plain = /^(?:\/[A-Za-z0-9._~-]+)*$/.test(prefix) && !prefix.split('/').some(segment => segment === '.' || segment === '..');
+	if (!plain) throw new StdioConfigError(`${name} may have a path prefix of plain segments (A-Z a-z 0-9 . _ ~ -): no dot segments, percent-encoding, // or backslash`);
+	return `${url.origin}${prefix}`;
 };
 
 export const loadStdioConfig = (env: NodeJS.ProcessEnv, readFile: (path: string) => string = p => readFileSync(p, 'utf8')): StdioConfig => {

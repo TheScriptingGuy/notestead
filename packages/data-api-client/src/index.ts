@@ -48,13 +48,24 @@ export interface DataApiClientOptions {
 export class DataApiError extends Error {}
 
 const safePath = /^\/(?!\/)[^?#\s\\]*$/;
+// A base URL's path prefix (ADR-0004 R-S1b §6): empty, or `/seg` repeated, each segment of URL-unreserved characters and not a dot segment.
+const prefixShape = /^(?:\/[A-Za-z0-9._~-]+)*$/;
 
+// A dot segment in any spelling (`.`, `..`, `%2e`, `%2E`, `.%2e`, ...), or an escaped slash or backslash that a server may decode into one.
+const hasEscape = (path: string): boolean => /%(?:2f|5c)/i.test(path) || path.split('/').some(segment => /^\.{1,2}$/.test(segment.replace(/%2e/gi, '.')));
+
+// Joined as text: `<origin><prefix><path>`, never `new URL(relative, base)` (which resolves dot segments and `//host`). The query follows, `token` last.
 const buildUrl = (access: ApiAccess, path: string, query: Query = {}): string => {
 	if (!safePath.test(path)) throw new DataApiError('Data API: the path must start with one "/" and hold no query, fragment or space');
+	if (hasEscape(path)) throw new DataApiError('Data API: the path must not hold a dot segment or an escaped slash');
 	const base = new URL(access.baseUrl);
 	if (base.protocol !== 'http:' && base.protocol !== 'https:') throw new DataApiError('Data API: the base URL must be http or https');
-	const url = new URL(`${base.origin}${path}`);
-	if (url.origin !== base.origin) throw new DataApiError('Data API: the path leaves the base URL');
+	const rawPrefix = access.baseUrl.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '').replace(/\/$/, '');
+	if (rawPrefix !== base.pathname.replace(/\/$/, '') || !prefixShape.test(rawPrefix) || hasEscape(rawPrefix) || base.search !== '' || base.hash !== '') {
+		throw new DataApiError('Data API: the base URL must be scheme://host[:port] with an optional plain path prefix');
+	}
+	const url = new URL(`${base.origin}${rawPrefix}${path}`);
+	if (url.origin !== base.origin || !url.pathname.startsWith(`${rawPrefix}/`)) throw new DataApiError('Data API: the path leaves the base URL');
 	for (const [name, value] of Object.entries(query)) {
 		if (name === 'token') throw new DataApiError('Data API: a query may not set the token');
 		url.searchParams.append(name, String(value));
