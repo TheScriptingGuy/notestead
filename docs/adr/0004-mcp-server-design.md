@@ -1,7 +1,7 @@
 # ADR-0004: MCP server: our own endpoint over the REST Data API, with an allow-listed passthrough to upstream `/mcp`
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). On 2026-12-23 it was amended by R-S1a (M4-S1a rulings: no tools until M4-S2; `/mcp` on when the `mcp_token` secret is present, validated and distinct from `gateway_token`; what the rate limit counts; Bearer only, the 10 MiB cap and an exact `Origin`). On 2026-12-24 it was amended by R-S1b (M4-S1b rulings: `MCP_ENABLED` turns `web`'s `/mcp` route on; `MCP_PUBLIC=true` without it exits 64; the stdio bin `notestead-mcp` and its `NOTESTEAD_DATA_API_*` variables; no start probe for stdio). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
 
 ## Context
 - **Upstream's MCP (3.7, beta) is served at `POST /mcp`** on the Data API port.
@@ -286,4 +286,60 @@ This rules on Q1–Q4 in `docs/test-plans/M4-S1a.md`. All four confirm QA's defa
 No existing row changes.
 
 **Verification:** QA's rows in `docs/test-plans/M4-S1a.md`.
+
+## Amendment R-S1b (2026-12-24, M4-S1b rulings)
+This rules on Q1, Q2, Q3 and Q5 in `docs/test-plans/M4-S1b.md`. Q4 was answered by QA's evidence and needs no ruling. These are architect rulings. No product default changes and none of the questions is the user's. Q1 and Q5 confirm QA's defaults. Q2 confirms them with stricter validation. Q3 changes QA's default.
+
+**1. Q1: `MCP_ENABLED` in `web`, off by default, with `DATA_API_GATEWAY`'s values (A14 §2). Confirmed.**
+- **Why `web` needs its own switch.** A `/mcp` route that was always on would send `/mcp` to `headless:8090` even in a deployment without `headless` or without the `mcp_token` secret. The answer would then be a 502, or the supervisor's JSON 404 instead of the static one, and either tells a scanner something exists.
+- **The pattern is the gateway's.** `MCP_ENABLED` in `web` and the `mcp_token` secret in `headless` (R-S1a §2) are two settings that must agree. A `web` with the route on in front of a `headless` without the secret answers the supervisor's 404: a configuration mismatch, not a leak.
+  - The M5-S4 deploy guide sets both from one `.env` value, as for the gateway.
+- **"`/mcp` with the route off"** in M4-AC18 is the static handler's answer with `MCP_ENABLED` off. Q4's evidence shows it is a 404 for every case QA tried.
+
+**2. Q2: the stdio bin and its configuration. Confirmed, with stricter validation.**
+- **Bin:** `notestead-mcp` (the npm package's name, ADR-0004 Amendments).
+- **Variables:**
+  - `NOTESTEAD_DATA_API_URL`: an absolute `http:` or `https:` URL with no query, fragment or user info. A trailing `/` is allowed and removed.
+  - Exactly one of `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE`.
+- **Refusal at start:** exit **64** (the configuration code used everywhere else), before stdin is read, with one stderr line naming the variable and the rule, never the value. That applies to:
+  - a missing URL or token;
+  - a URL that breaks the rule;
+  - both token variables set at once (which one would win is ambiguous);
+  - an empty or unreadable token file;
+  - a token, after the strip below, that is empty or contains whitespace or control characters.
+- **Change from QA's default:** a token file has **one** trailing `\n` or `\r\n` stripped, as for the supervisor's secrets (A14 §3). QA's default trimmed all trailing whitespace. The rest of the file is used exactly, so a file with stray spaces is refused rather than silently fixed.
+- **The MCP Registry `server.json`** (channels.md §3.4, owned by the ci-cd-specialist) must use the same names:
+  - the URL as a required environment variable;
+  - the token as a secret environment variable (`isSecret: true`);
+  - the file variant documented in the README.
+
+  QA's static check could compare `server.json` with these names when that file exists (M5). It is not an S1b row.
+
+**3. Q3: `MCP_PUBLIC=true` with the route off is refused at start. This changes QA's default.**
+- **The rule.** In `web`, `MCP_PUBLIC=true` while `MCP_ENABLED` is not `true` gives exit **64** before Caddy starts, with one line: `MCP_PUBLIC=true needs MCP_ENABLED=true`.
+- **Why.** An operator who sets `MCP_PUBLIC=true` expects MCP to be reachable through the tunnel. Silently ignoring it leaves them debugging a 404.
+- **Precedent.** `web` already refuses `CLIENT_IP_HEADER` without `TRUSTED_PROXIES` (`notestead-web-entrypoint.sh`), which is the same class of contradictory pair.
+- `MCP_PUBLIC` keeps the same single-variable values as `MCP_ENABLED`.
+- **QA's change:**
+  - add an entrypoint row: `MCP_PUBLIC=true` with `MCP_ENABLED` unset, and with `false`, each exits 64 with that line, and Caddy never starts;
+  - **Control:** `MCP_PUBLIC=true` with `MCP_ENABLED=true` starts.
+  - Any fixture that sets `MCP_PUBLIC=true` on a `web` with the route off must change.
+
+**4. Q5: no probe at start for stdio. Confirmed, with the reason and a criterion for M4-S2.**
+- **Why not fail fast.** MCP clients (Claude Desktop, Claude Code) start their stdio servers when they themselves start, often before desktop Joplin is running. A bin that exits when the Data API isn't up yet is marked broken by the client and isn't restarted. A server that starts and reports a clear tool error is the better contract.
+- **M4-S2 criterion:** a stdio tool call against an unreachable URL, or with a token the Data API refuses (403), returns an `isError` tool result whose text names the cause and the variable to check. For example `cannot reach the Joplin Data API at <URL>; is Joplin running with the Web Clipper service on?`, or `the Joplin Data API refused the token; check NOTESTEAD_DATA_API_TOKEN`. The text never includes the token. M4.md adds this under M4-S2.
+
+**Alternatives considered.**
+- **Reuse upstream as-is.** Not applicable: these are switches and configuration for our own route and bin.
+- **Q1: a route that is always on.** Rejected (§1).
+- **Q3: accept it and ignore it (QA's default).** Rejected (§3).
+- **Q5: a start probe that only warns.** Rejected for now. It adds a request at every client start for a message nobody sees, because stdio's stderr is usually hidden. The tool error reaches the user through the AI client.
+
+**Consequences.**
+- QA adds:
+  - the `MCP_PUBLIC`/`MCP_ENABLED` rows (§3);
+  - stdio rows for both token variables set, a URL with a query, a token file with a trailing space, and a CRLF-terminated token file (§2), each with exit 64 and no token in stderr, except the CRLF file, which works.
+- S2's note on stdio errors is in M4.md.
+
+**Verification:** QA's rows in `docs/test-plans/M4-S1b.md`.
 
