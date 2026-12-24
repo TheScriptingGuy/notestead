@@ -7411,6 +7411,8 @@ __metadata:
   dependencies:
     "@modelcontextprotocol/sdk": "npm:1.32.2"
     data-api-client: "npm:0.0.0"
+  bin:
+    notestead-mcp: ./bin/notestead-mcp.ts
   languageName: unknown
   linkType: soft
 
