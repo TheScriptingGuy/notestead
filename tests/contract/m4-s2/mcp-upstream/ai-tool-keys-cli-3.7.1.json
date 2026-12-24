@@ -1,0 +1,18 @@
+{
+  "cli": "3.7.1",
+  "source": "ADR-0004 R-S2 §11. The pinned CLI's ai.tool.<id>.enabled keys (@joplin/lib models/settings/builtInMetadata.js, each confirmed by `joplin config <key>`), classified by QA on 2026-12-24. edit_current: upstream's own description says 'Does not apply to MCP'; upstream's /mcp lists no editor tool.",
+  "keys": {
+    "ai.tool.create_note.enabled": "allow-listed",
+    "ai.tool.create_notebook.enabled": "allow-listed",
+    "ai.tool.delete_note.enabled": "allow-listed",
+    "ai.tool.edit_current.enabled": "not-mcp",
+    "ai.tool.list_notebooks.enabled": "allow-listed",
+    "ai.tool.list_tags.enabled": "allow-listed",
+    "ai.tool.manage_tags.enabled": "allow-listed",
+    "ai.tool.read_image.enabled": "allow-listed",
+    "ai.tool.read_note.enabled": "allow-listed",
+    "ai.tool.search_notes.enabled": "allow-listed",
+    "ai.tool.semantic_search_notes.enabled": "never-served",
+    "ai.tool.update_note.enabled": "allow-listed"
+  }
+}

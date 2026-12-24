@@ -3,7 +3,8 @@
 //   fb01 SECURITY create_note never reaches POST /notes with a body: the POST's JSON keys are a subset of {title, parent_id,
 //        is_todo} (no body, body_html, image_data_url, base_url), then ONE PUT /notes/:id carries the body; both ASCII-only
 //        (M4-AC19); one withApi call. NEG input: a body with a file: image is still sent only by PUT.
-//   fb02 every tool runs in ONE withApi call with { write } and { search } per the tool table, and never calls /mcp.
+//   fb02 every tool runs in ONE withApi call with { write }, { search } and { resource } (read_image, R-S2 §8) per the tool table,
+//        and never calls /mcp.
 //   fb03 results have upstream's shapes (the JSON object upstream's handler returns, as text): create_note {id, title,
 //        notebook_id}; create_notebook {id, title, parent_id}; delete_note {id, trashed: true}; read_note's key set.
 //   fb04 a missing note gives upstream's text exactly: `Note not found: <id>` (isError), for read_note, update_note, delete_note
@@ -14,7 +15,7 @@
 //        (and, for read_note, a 404 whose body carries one): each tool's result is isError and holds no marker; the 404 still gives
 //        the fallback's own `Note not found: <id>`.
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { toolTable } from '../../support/m4s2Tools.ts';
+import { expectedOptions, seenOptions, toolTable } from '../../support/m4s2Tools.ts';
 import { mcpRequests, startS2, texts, tool, writeRequests } from './support.ts';
 import type { S2UnderTest } from './support.ts';
 
@@ -68,7 +69,7 @@ describe('M4-S2 REST fallback (unit, stub Data API, passthrough off)', () => {
 		}).toEqual({ isError: false, postKeysAllowed: true, forbidden: [], puts: 1, putBody: body, ascii: true, order: ['POST /notes', 'PUT /notes/:id'], withApi: 1, mcp: 0 });
 	});
 
-	test('fb02 every tool runs in one withApi call with the table\'s { write } and { search }, and never calls /mcp', async () => {
+	test('fb02 every tool runs in one withApi call with the table\'s { write }, { search } and { resource }, and never calls /mcp', async () => {
 		s = await startS2({ passthrough: false });
 		const folder = seedFolder(s);
 		const note = seedNote(s);
@@ -80,9 +81,9 @@ describe('M4-S2 REST fallback (unit, stub Data API, passthrough off)', () => {
 		for (const row of toolTable) {
 			const before = s.calls.length;
 			await tool(s, row.name, args[row.name]);
-			rows.push({ name: row.name, withApi: s.calls.slice(before).map(c => ({ write: c.options?.write === true, search: c.options?.search === true })) });
+			rows.push({ name: row.name, withApi: s.calls.slice(before).map(c => seenOptions(c.options)) });
 		}
-		expect(rows).toEqual(toolTable.map(row => ({ name: row.name, withApi: [{ write: row.write, search: row.search }] })));
+		expect(rows).toEqual(toolTable.map(row => ({ name: row.name, withApi: [expectedOptions(row, args[row.name])] })));
 		expect(mcpRequests(s.stub)).toEqual([]);
 	});
 

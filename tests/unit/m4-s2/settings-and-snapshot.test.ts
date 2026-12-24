@@ -12,12 +12,16 @@
 //        (tests/contract/m4-s2/mcp-upstream/cli-<version>.json), it names that version, and it holds exactly the ten allow-listed
 //        entries with a description (never "(Disabled tool)") and an object inputSchema. A pin bump without a reviewed snapshot
 //        fails here before any contract run.
+//   kg00 GUARD the ai.tool key gate (ADR-0004 R-S2 §11): a reviewed classification of the pinned CLI's `ai.tool.<id>.enabled` keys
+//        exists (tests/contract/m4-s2/mcp-upstream/ai-tool-keys-cli-<version>.json), names that version, and agrees with the tool
+//        table (allow-listed = the ten, never-served = neverServedSettings, every class known). NEG: a synthetic new key is reported
+//        unclassified, a dropped one as gone. The live comparison with the CLI is integration `kg01`.
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
-import { allowList, loadSnapshot, neverServedSettings, noSettingKeys, pinnedCliVersion, snapshotPath } from '../../support/m4s2Tools.ts';
+import { aiToolKeyProblems, aiToolKeysPath, allowList, loadAiToolKeys, loadSnapshot, neverServedSettings, noSettingKeys, pinnedCliVersion, snapshotPath } from '../../support/m4s2Tools.ts';
 
 interface HeadlessConfigModule {
 	loadConfig: (env: NodeJS.ProcessEnv, secretsDir?: string) => Record<string, unknown>;
@@ -101,5 +105,24 @@ describe('M4-S2 upstream MCP settings and the snapshot gate (unit)', () => {
 			described: snap.tools.every(t => typeof t.description === 'string' && t.description.length > 0 && !t.description.includes('(Disabled tool)')),
 			schemas: snap.tools.every(t => (t.inputSchema as { type?: string }).type === 'object'),
 		}).toEqual({ cli: version, names: allowList, described: true, schemas: true });
+	});
+
+	test('kg00 GUARD a reviewed ai.tool key classification exists for the pinned CLI version and agrees with the tool table; NEG a new or dropped key is reported', () => {
+		const version = pinnedCliVersion();
+		const path = aiToolKeysPath(version);
+		if (!existsSync(path)) throw new Error(`ADR-0004 R-S2 §11: no reviewed ai.tool key classification for the pinned CLI ${version} (${path}). Run integration kg01, classify every key (allow-listed, never-served or not-mcp), and commit the list.`);
+		const committed = loadAiToolKeys(version);
+		const keys = Object.keys(committed.keys);
+		expect({
+			cli: committed.cli,
+			problems: aiToolKeyProblems(keys, committed),
+			newKey: aiToolKeyProblems([...keys, 'ai.tool.nst_new_tool.enabled'], committed),
+			dropped: aiToolKeyProblems(keys.slice(1), committed),
+		}).toEqual({
+			cli: version,
+			problems: [],
+			newKey: ['unclassified (new in the CLI; a reviewer must classify it): ai.tool.nst_new_tool.enabled'],
+			dropped: [`classified but gone from the CLI: ${keys[0]}`],
+		});
 	});
 });

@@ -3,6 +3,10 @@
 // second module (test or product) starts reaching into them.
 //   fx01 among tracked files outside node_modules, only that module names `joplin/app.js`-style paths (`'app.js'` beside a CLI dir),
 //        `@joplin/lib/services/e2ee/utils` or `@joplin/lib/services/synchronizer/syncInfoUtils`; docs and this guard excepted.
+//   fx01b (R-S2 §11) the changer compares the master key's `content` by sha256 only and never prints it: every `.content` in its code
+//        is `typeof <key>.content` or `digest(<key>.content)` (digest = sha256), and it writes nothing to stdout or stderr but the
+//        `moved` text, the scrubbed `CHANGE FAILED` text and `CHANGED <effect>` (the effect has no content field; `fx02` checks its
+//        exact keys).
 import { describe, expect, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -28,5 +32,20 @@ describe('M4-S2 R-S2 §7 the AC22 fixture keeps the CLI internals in one module 
 			return patterns.some(p => p.test(text));
 		});
 		expect({ status: listed.status, naming }).toEqual({ status: 0, naming: [owner] });
+	});
+
+	test('fx01b the changer compares the master key content by sha256 only and never prints it', () => {
+		const code = readFileSync(join(root, owner), 'utf8').split('\n').filter(l => !l.trimStart().startsWith('//')).join('\n');
+		const uses = [...code.matchAll(/[\w.()]*\.content\b[)]?/g)].map(m => m[0]);
+		const writes = [...code.matchAll(/process\.(stdout|stderr)\.write\(`([^`]*)`/g)].map(m => `${m[1]}:${m[2].split('${')[0]}`);
+		expect({
+			digest: /const digest = s => createHash\('sha256'\)\.update\(String\(s\)\)\.digest\('hex'\);/.test(code),
+			uses: uses.every(u => /^digest\((before|after)\.content\)$/.test(u) || /^(before|after)\.content$/.test(u)),
+			typeofOnly: [...code.matchAll(/(\S+)\s+(before|after)\.content\b/g)].every(m => m[1] === 'typeof' || m[1].endsWith('digest(')),
+			writes: writes.sort(),
+		}).toEqual({
+			digest: true, uses: true, typeofOnly: true,
+			writes: ['stderr:CHANGE FAILED: ', 'stderr:upstream internals moved; see ADR-0004 R-S2 §7 (', 'stdout:CHANGED '],
+		});
 	});
 });

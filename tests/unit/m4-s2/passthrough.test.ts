@@ -14,7 +14,10 @@
 //        tools/list unchanged; before any, the fallback's list stays.
 //   pt04 tools/call of each allow-listed tool is forwarded as ONE POST /mcp with `token` (the call's own) last in the query, a
 //        JSON-RPC tools/call with exactly the given name and arguments, an ASCII-only body (M4-AC19), inside ONE withApi call
-//        with { write } and { search } per the tool table; upstream's result (content and isError) comes back unchanged.
+//        with { write }, { search } and { resource } (read_image, R-S2 §11 Q10) per the tool table; upstream's result
+//        (content and isError) comes back unchanged.
+//   pt04b (R-S2 §11 Q10) the passthrough's read_image holds `resource: <id>` for a 32-hex id only (pt04 asserts the hold with the
+//        table's options); NEG an uppercase, short, non-hex or `:/`-prefixed id is forwarded with no hold.
 //   pt05 NEG semantic_search_notes, editor_replaceSelection, editor_readNoteBody and an unknown name → "unknown tool"; nothing is
 //        forwarded and no withApi call runs.
 //   pt06 notifications are never forwarded: notifications/initialized is answered locally, the stub sees no request.
@@ -24,7 +27,7 @@
 //        reaches REST, not /mcp.
 //   pt09 no token in any log line or response of the passthrough (R-M4 §1).
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { allowList, expectedEntry, loadSnapshot, neverServed, readTools, toolTable } from '../../support/m4s2Tools.ts';
+import { allowList, expectedEntry, expectedOptions, loadSnapshot, neverServed, readTools, seenOptions, toolTable } from '../../support/m4s2Tools.ts';
 import { call, defaultUpstreamTools, isUnknownTool, listNames, mcpRequests, startS2, tool } from './support.ts';
 import type { S2UnderTest } from './support.ts';
 
@@ -136,17 +139,30 @@ describe('M4-S2 passthrough to upstream /mcp (unit, stub Data API)', () => {
 				ascii: forwarded.every(f => isAscii(f.body)),
 				tokenIsTheCalls: forwarded[0]?.query.token === calls[calls.length - 1]?.token,
 				tokenLast: forwarded[0]?.tokenLast,
-				withApi: calls.map(c => ({ write: c.options?.write === true, search: c.options?.search === true })),
+				withApi: calls.map(c => seenOptions(c.options)),
 				result: answer.result,
 			});
 			want.push({
 				name: row.name, forwarded: 1, method: 'tools/call', params: { name: row.name, arguments: sample[row.name] }, ascii: true, tokenIsTheCalls: true, tokenLast: true,
 				// One withApi call when the tool needs no pre-check; M4-AC22's guard runs inside the same call (one fn per tool, R-M4 §1).
-				withApi: [{ write: row.write, search: row.search }],
+				withApi: [expectedOptions(row, sample[row.name])],
 				result: { content: [{ type: 'text', text: `UPSTREAM:${row.name}` }], isError: row.name === 'delete_note' },
 			});
 		}
 		expect(rows).toEqual(want);
+	});
+
+	test('pt04b (R-S2 §11 Q10) NEG read_image with an id that is not 32-hex is forwarded with no resource hold; control: a 32-hex id holds it', async () => {
+		s = await startS2();
+		expect(await s.capture()).toBe(true);
+		const ids = ['0123456789abcdef0123456789abcdef', '0123456789ABCDEF0123456789ABCDEF', 'not-an-id', '0123456789abcdef0123456789abcde', ':/0123456789abcdef0123456789abcdef'];
+		const out: Record<string, unknown>[] = [];
+		for (const id of ids) {
+			const before = { calls: s.calls.length, mcp: mcpRequests(s.stub).length };
+			await tool(s, 'read_image', { id });
+			out.push({ id, forwarded: mcpRequests(s.stub).length - before.mcp, withApi: s.calls.slice(before.calls).map(c => seenOptions(c.options)) });
+		}
+		expect(out).toEqual(ids.map((id, i) => ({ id, forwarded: 1, withApi: [{ write: false, search: false, resource: i === 0 ? id : null }] })));
 	});
 
 	test('pt05 NEG semantic_search_notes, the editor tools and an unknown name are "unknown tool": nothing forwarded, no withApi call', async () => {

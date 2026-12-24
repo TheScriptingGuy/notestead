@@ -8,7 +8,8 @@
 //      `@joplin/lib/services/e2ee/utils`, `@joplin/lib/services/synchronizer/syncInfoUtils`, `@joplin/lib/models/Setting`); the unit
 //      GUARD `fx01` enforces it.
 //   2. Self-checking: before acting, every module and function used is checked to exist; afterwards the effect is checked as data
-//      (the active master key keeps its id, its encrypted content changed, the new password is valid for it and the old one is not).
+//      (R-S2 §11: the active master key keeps its id, its encrypted `content` changed (sha256 before and after, compared and never
+//      printed), the new password is valid for it and the old one is not).
 //      Any miss prints `upstream internals moved; see ADR-0004 R-S2 §7` and exits 4, so a pin bump fails loudly here.
 //   3. On the bump checklist: docs/testing/strategy.md (re-run the AC22 contract, and integration `fx02`, at every CLI bump).
 // argv: <CLI package dir> <profile dir>. stdin: {"old","new"} (never argv).
