@@ -6,11 +6,14 @@
 //        starts listing them shows here and the gate can move to the public command. Each key is then confirmed through the public
 //        `joplin config <key>` (it prints `<key> = …`, not `Unknown key`), and the set must have `aiToolKeyProblems` = [] against
 //        the committed list: a new key fails until a reviewer classifies it (allow-listed, never-served or not-mcp). Self-check: at
-//        least the ten allow-listed keys were found, so a moved metadata file fails loudly, not as an empty pass.
+//        least the ten allow-listed keys were found, so a moved metadata file fails loudly, not as an empty pass; R-S2 §12: a
+//        missing file, or no `ai.tool.` key in it, fails with `upstream settings metadata moved; see ADR-0004 R-S2 §12`.
+//   kg01b NEG (R-S2 §12): a CLI directory without `@joplin/lib`, and one whose builtInMetadata.js names no `ai.tool.` key, each fail
+//        with the §12 text; neither yields a list.
 //   At every CLI bump (docs/testing/strategy.md), next to `se04`, `kg00` and `ac4-snap`.
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,6 +24,21 @@ jest.setTimeout(180_000);
 
 const root = findRepoRoot();
 const cli = join(root, 'packages', 'headless', 'node_modules', 'joplin', 'main.js');
+
+// R-S2 §12: a missing metadata file, or a text read finding no `ai.tool.` key, fails with this text, never as an empty list.
+const moved = (detail: string): Error => new Error(`upstream settings metadata moved; see ADR-0004 R-S2 §12 (${detail})`);
+const metadataKeys = (fromCli = cli): string[] => {
+	let metadata = '';
+	try {
+		metadata = createRequire(fromCli).resolve('@joplin/lib/models/settings/builtInMetadata.js');
+	} catch {
+		throw moved('@joplin/lib/models/settings/builtInMetadata.js does not resolve from the pinned CLI');
+	}
+	if (!existsSync(metadata)) throw moved(`${metadata} is missing`);
+	const found = [...new Set([...readFileSync(metadata, 'utf8').matchAll(/['"](ai\.tool\.[A-Za-z0-9_]+\.enabled)['"]\s*:/g)].map(m => m[1]))].sort();
+	if (found.length === 0) throw moved(`no ai.tool. key found in ${metadata}`);
+	return found;
+};
 
 describe('M4-S2 R-S2 §11 the CLI\'s ai.tool keys equal the reviewed classification (integration, real CLI)', () => {
 	let work = '';
@@ -38,8 +56,7 @@ describe('M4-S2 R-S2 §11 the CLI\'s ai.tool keys equal the reviewed classificat
 	test('kg01 the pinned CLI\'s ai.tool.<id>.enabled keys are each known to `joplin config <key>` and equal the committed classification', () => {
 		const version = pinnedCliVersion();
 		const cliVersion = (JSON.parse(readFileSync(join(dirname(cli), 'package.json'), 'utf8')) as { version: string }).version;
-		const metadata = createRequire(cli).resolve('@joplin/lib/models/settings/builtInMetadata.js');
-		const found = [...new Set([...readFileSync(metadata, 'utf8').matchAll(/['"](ai\.tool\.[A-Za-z0-9_]+\.enabled)['"]\s*:/g)].map(m => m[1]))].sort();
+		const found = metadataKeys();
 		const listed = run(['config', '-v']).out.split('\n').filter(l => l.startsWith('ai.tool.'));
 		const batch = join(work, 'keys.txt');
 		writeFileSync(batch, `${found.map(k => `config ${k}`).join('\n')}\n`);
@@ -49,5 +66,22 @@ describe('M4-S2 R-S2 §11 the CLI\'s ai.tool keys equal the reviewed classificat
 		const problems = existsSync(path) ? aiToolKeyProblems(found, loadAiToolKeys(version)) : [`no committed classification for CLI ${version}: ${path}; classify these keys and commit it: ${found.join(', ')}`];
 		expect({ cliVersion, foundTheTen: allowList.every(n => found.includes(`ai.tool.${n}.enabled`)), listed, unknown, problems })
 			.toEqual({ cliVersion: version, foundTheTen: true, listed: [], unknown: [], problems: [] });
+	});
+
+	test('kg01b NEG a missing settings metadata file, or one with no ai.tool. key, fails with the R-S2 §12 text, never an empty list', () => {
+		const bare = join(work, 'bare-cli');
+		const empty = join(work, 'empty-cli');
+		mkdirSync(bare, { recursive: true });
+		mkdirSync(join(empty, 'node_modules', '@joplin', 'lib', 'models', 'settings'), { recursive: true });
+		writeFileSync(join(empty, 'node_modules', '@joplin', 'lib', 'package.json'), '{"name":"@joplin/lib","version":"0.0.0"}');
+		writeFileSync(join(empty, 'node_modules', '@joplin', 'lib', 'models', 'settings', 'builtInMetadata.js'), "module.exports = { 'sync.target': { value: 0 } };\n");
+		const attempt = (dir: string): string => {
+			try {
+				return `listed: ${metadataKeys(join(dir, 'main.js')).join(',')}`;
+			} catch (error) {
+				return (error as Error).message.split(' (')[0];
+			}
+		};
+		expect([attempt(bare), attempt(empty)]).toEqual(['upstream settings metadata moved; see ADR-0004 R-S2 §12', 'upstream settings metadata moved; see ADR-0004 R-S2 §12']);
 	});
 });

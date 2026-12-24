@@ -10,6 +10,10 @@
 //           After a restart on the SAME profile with the new password (P2): read_note on the re-keyed note returns its original
 //           title and body (REST: encryption_applied 0).
 //           Preconditions are asserted before the criterion, so a RED run shows the setup held.
+//   Bounds (run 51624637635 hung 45 min on both runners): P1's cycle after the change FAILS by design (e2ee-password, retried every
+//   60 s), and `strategy.requestSync` settles only when a cycle succeeds, so awaiting it never returned. The row now requests the
+//   sync without awaiting it and polls for its effect (P1 serving the device's note), and every step has its own bound and name
+//   (`step`), so a hang fails in minutes saying where it stopped. Normal run: about 1 min.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -20,11 +24,14 @@ import type { Stack } from '../support/podman.ts';
 import { seedRich, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { encryptedText } from '../../support/m4s2Tools.ts';
+import { waitFor, withTimeout } from '../../support/poll.ts';
 import { bootMcp, json, mcpToken, restGet, text, tool } from './support.ts';
 import type { Answer } from './support.ts';
 import { changePasswordDevice } from './changePassword.ts';
 
 const minute = 60_000;
+// One named, bounded step of ac22-01: a promise that does not settle within `ms` fails the row naming the step.
+const step = <T>(name: string, ms: number, promise: Promise<T>): Promise<T> => withTimeout(`ac22-01 step "${name}"`, promise, ms);
 
 describe('M4-S2 M4-AC22 still-encrypted items through MCP (contract, real CLI, in-process supervisor)', () => {
 	let stack: Stack | undefined;
@@ -60,23 +67,29 @@ describe('M4-S2 M4-AC22 still-encrypted items through MCP (contract, real CLI, i
 			});
 		};
 
-		const p1 = await boot('ac22-p1', master);
-		const seededBefore = (await restGet(p1.r, `/notes/${seed.note.id}?fields=id,encryption_applied`)).body;
+		// bootSupervisor bounds its own wait for `serving` (10 min, named); the outer bound is the same.
+		const p1 = await step('boot P1 (old password)', 10 * minute, boot('ac22-p1', master));
+		const seededBefore = (await step('REST read of the seeded note on P1', 2 * minute, restGet(p1.r, `/notes/${seed.note.id}?fields=id,encryption_applied`))).body;
 		const t = randomBytes(4).toString('hex');
 		const changedNote = { title: `M4-S2 after the change ${t}`, body: `Written after the password change ${t}` };
 		const added = changePasswordDevice(hs, user, master, newMaster, { folder: `M4-S2 changed folder ${t}`, note: changedNote }, `ac22-${t}`, logsDir());
-		await p1.r.sup.strategy.requestSync('manual');
-		const pre = (await restGet(p1.r, `/notes/${added.id}?fields=id,title,body,encryption_applied,updated_time`)).body;
+		// The cycle this requests fails by design (e2ee-password): its promise settles only on a successful cycle, so it is not awaited.
+		// Its effect is: the supervisor serves the synced profile again with the device's note still encrypted.
+		void p1.r.sup.strategy.requestSync('manual');
+		const pre = await waitFor('ac22-01 step "P1 serving the device\'s note after the cycle that synced it (REST)"', async () => {
+			const got = await restGet(p1.r, `/notes/${added.id}?fields=id,title,body,encryption_applied,updated_time`);
+			return got.status === 200 && got.body.id === added.id ? got.body : undefined;
+		}, { timeoutMs: 4 * minute, intervalMs: 1_000 });
 
-		const read = await tool(p1, 'read_note', { id: added.id });
-		const update = await tool(p1, 'update_note', { id: added.id, title: 'changed through MCP' });
-		const control = await tool(p1, 'read_note', { id: seed.note.id });
-		const post = (await restGet(p1.r, `/notes/${added.id}?fields=id,encryption_applied,updated_time`)).body;
-		await p1.r.sup.shutdown(0);
+		const read = await step('MCP read_note on the encrypted note', 2 * minute, tool(p1, 'read_note', { id: added.id }));
+		const update = await step('MCP update_note on the encrypted note', 2 * minute, tool(p1, 'update_note', { id: added.id, title: 'changed through MCP' }));
+		const control = await step('MCP read_note on the seeded note (control)', 2 * minute, tool(p1, 'read_note', { id: seed.note.id }));
+		const post = (await step('REST read of the encrypted note after the calls', 2 * minute, restGet(p1.r, `/notes/${added.id}?fields=id,encryption_applied,updated_time`))).body;
+		await step('shut P1 down', 2 * minute, p1.r.sup.shutdown(0));
 
-		const p2 = await boot('ac22-p2', newMaster, p1.r.profileDir);
-		const afterRestart = (await restGet(p2.r, `/notes/${added.id}?fields=id,title,body,encryption_applied`)).body;
-		const readAfter = await tool(p2, 'read_note', { id: added.id });
+		const p2 = await step('boot P2 (new password, same profile)', 10 * minute, boot('ac22-p2', newMaster, p1.r.profileDir));
+		const afterRestart = (await step('REST read of the re-keyed note on P2', 2 * minute, restGet(p2.r, `/notes/${added.id}?fields=id,title,body,encryption_applied`))).body;
+		const readAfter = await step('MCP read_note on P2', 2 * minute, tool(p2, 'read_note', { id: added.id }));
 
 		// Preconditions (the setup held: a note still encrypted while the Data API serves; the new password decrypts it).
 		expect({ seeded: seededBefore.encryption_applied, changedServed: pre.id, changedEncrypted: pre.encryption_applied, restart: { encryption_applied: afterRestart.encryption_applied, title: afterRestart.title, body: afterRestart.body } })
@@ -96,5 +109,7 @@ describe('M4-S2 M4-AC22 still-encrypted items through MCP (contract, real CLI, i
 			control: { isError: false, body: seed.note.body },
 			afterRestart: { isError: false, title: changedNote.title, body: changedNote.body },
 		});
-	}, 45 * minute);
+	// Normal: about 1 min (CI, run 51624637635, to the hang). The cap allows one step to run to its longest bound (10 min) and the
+	// rest at normal speed; any single hang therefore fails within it, naming its step.
+	}, 15 * minute);
 });

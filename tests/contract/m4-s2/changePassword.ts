@@ -19,12 +19,13 @@ export const changePasswordDevice = (hs: HeadlessStack, user: User, master: Secr
 			syncUrl: `http://${hs.web.ip}:8080/joplin-server`, email: user.email, password: user.password.value,
 			masterPassword: master.value, newMasterPassword: newMaster.value, folder: plan.folder, note: plan.note,
 		}),
-		timeoutMs: 10 * 60_000,
+		// It takes about 6 s on a CI runner (run 51624637635); 3 min names a hang here instead of the row's whole budget.
+		timeoutMs: 3 * 60_000,
 		secrets,
 	});
 	mkdirSync(logsDir, { recursive: true });
 	writeFileSync(join(logsDir, r.log.split('/').pop() ?? 'change-password.log'), scrub(readFileSync(r.log, 'utf8'), secrets));
 	const line = r.stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop();
-	if (r.code !== 0 || !line) throw new Error(`the password-changing device failed (exit ${r.code}; log ${r.log}):\n${scrub(`${r.stdout}\n${r.stderr}`, secrets).slice(-2000)}`);
+	if (r.code !== 0 || !line) throw new Error(`ac22-01 step "the password-changing device" failed (exit ${r.code}${r.code === null ? ', killed at its 3 min bound' : ''}; log ${r.log}):\n${scrub(`${r.stdout}\n${r.stderr}`, secrets).slice(-2000)}`);
 	return { id: (JSON.parse(line.slice('RESULT '.length)) as { note: { id: string } }).note.id };
 };
