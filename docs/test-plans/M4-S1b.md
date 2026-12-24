@@ -60,7 +60,7 @@
   - the access log drops the whole query of `/mcp` and `/mcp/*` (the existing rule 7 covers `/mcp`; check `/mcp/` too).
 - **S1, the stdio bin** (Q2): `packages/mcp/package.json` gets `"bin": { "notestead-mcp": "<file>" }`. The tests run it as `node <file>` from the repo with Node 24. A `.ts` file works here (type stripping outside `node_modules`). Note for the ci-cd-specialist (M5): a published package needs JS, because Node doesn't strip types under `node_modules`.
 - **S2, stdio configuration** (R-S1b §2):
-  - `NOTESTEAD_DATA_API_URL`: an absolute `http:` or `https:` URL (e.g. `http://127.0.0.1:41184`) with no query, fragment or user info; a trailing `/` is allowed and removed.
+  - `NOTESTEAD_DATA_API_URL`: an absolute `http:` or `https:` URL (e.g. `http://127.0.0.1:41184`) with no query, fragment or user info; a trailing `/` is allowed and removed. It may carry a **path prefix** (R-S1b §6, e.g. `http://<web>:8080/api` for the gateway): the rules and the client's escape guard are in "R-S1b §6: the URL path prefix" below.
   - exactly one of `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE`. From a file, **one trailing newline** (`\n` or `\r\n`) is stripped, and the rest is used exactly (A14 §3).
   - after the strip, the token must be non-empty and hold no whitespace or control character.
   - any missing or bad configuration (a missing URL or token, a URL breaking the rule, both token variables, an empty or unreadable file, a bad token) gives **exit 64** before stdin is read, with one stderr line naming the variable and the rule, never the value, and nothing on stdout.
@@ -169,10 +169,44 @@ Per criterion:
 - **"A published package needs a JS build" (M5):** agreed; it is already in the plan (S1). It belongs to the ci-cd-specialist's M5 packaging story; the M5 release smoke test (`npx` on both arches) catches it if it's missed.
 - **"`?token=` and the unreachable-URL `isError` text come with M4-S2":** agreed. Both are in Out of scope as M4-S2 plan items (R-S1b §4).
 - **"Rerun m3-s6/m3-s6c against the new `read_body_idle`":** agreed, and it's in progress on CI (the full regression on both runners, per the coordinator). QA reads those results before sign-off counts for x64.
-- **New, QA finding F1 (for the lead and the architect; not a test failure):** `parseDataApiUrl` also refuses a URL **with a path** (`must be scheme://host[:port] without a path`). R-S1b §2 forbids only a query, a fragment and user info, yet the worklog says "ADR deviations: None". It matters for stdio against our own gateway, which is reached through `web` at `/api` (R-M4 §1, A14): a user can't set `NOTESTEAD_DATA_API_URL=http://<web>:8080/api`. Either the architect confirms the tighter rule and says how stdio reaches the gateway (then QA adds a row pinning the refusal), or the SE allows a path prefix (then QA adds a row with a path and checks the calls keep it, in M4-S2 when calls exist). No S1b row covers either reading today.
+- **New, QA finding F1 (for the lead and the architect; not a test failure; ruled in R-S1b §6, see below):** `parseDataApiUrl` also refuses a URL **with a path** (`must be scheme://host[:port] without a path`). R-S1b §2 forbids only a query, a fragment and user info, yet the worklog says "ADR deviations: None". It matters for stdio against our own gateway, which is reached through `web` at `/api` (R-M4 §1, A14): a user can't set `NOTESTEAD_DATA_API_URL=http://<web>:8080/api`. Either the architect confirms the tighter rule and says how stdio reaches the gateway (then QA adds a row pinning the refusal), or the SE allows a path prefix (then QA adds a row with a path and checks the calls keep it, in M4-S2 when calls exist). No S1b row covers either reading today.
 
 ### QA sign-off (arm64)
+**Superseded on 2026-12-24 by R-S1b §6:** S1b is open again for the path-prefix rows (RED3 below); a new VERIFY follows the SE's change. The text below was the sign-off for `119515c`.
+
 **Signed off on arm64** for M4-AC18 and M4-AC1's stdio and through-`web` parts: every row passes, with its negative controls, on the image as built. x64 is pending on CI. F1 is a follow-up for the architect's ruling; it doesn't block S1b.
+
+## R-S1b §6: the URL path prefix (QA finding F1, RED3, 2026-12-24)
+- **The ruling** (ADR-0004 R-S1b §6, merged at `437c944`). The rule "`scheme://host[:port]` without a path" is withdrawn.
+  - `NOTESTEAD_DATA_API_URL` may carry a prefix `P`, with one trailing `/` removed. `P` is empty, or segments `/<seg>` where each `<seg>` matches `[A-Za-z0-9._~-]+` and is neither `.` nor `..`. No `%`, no `//`, no `\`. Anything else exits 64.
+  - `data-api-client` joins `<origin><P>` + path **as text** (never `new URL(relative, base)`). It refuses `.`/`..` segments in any spelling (`%2e` included), and checks that the built pathname starts with `<P>/`.
+  - Against the gateway, the token is the `gateway_token`.
+- **Seams (for the SE):** `packages/mcp/src/stdioConfig.ts` `parseDataApiUrl` returns `<origin><P>`; `packages/data-api-client/src/index.ts` `buildUrl` joins, refuses and checks as above. In-package tests are welcome next to both (M1-S1-T04 already passes for both packages).
+- **Rows** (`tests/unit/m4-s1b/url-prefix.test.ts`; the client's transport is a `jest.fn` `fetch` recording the URLs it would request):
+
+| Test ID | What | Negative control | Data level |
+|---|---|---|---|
+| `up01` | `http://h:8080/api` and `http://h:8080/api/` → base `http://h:8080/api`; `https://notes.example.test/a/b-c_d~e.f/` keeps its prefix | `up04` | `parseDataApiUrl`'s result |
+| `up02` | on that base, `GET /notes {fields: id, limit: 1}` requests exactly `http://h:8080/api/notes?fields=id&limit=1&token=<T>`, with `token` the last parameter, directly and with the base from `loadStdioConfig` | `up05` | the recorded request URLs |
+| `up03` (GUARD) | a base without a path is unchanged (with and without a trailing `/`), and `/notes` goes to `<origin>/notes?…&token=<T>` | | as above |
+| `up04` (GUARD) | `…/api/../x`, `…/a%2Fb`, `…//api`, `…/./api`, `…/api\x`: `parseDataApiUrl` refuses each, naming the variable without echoing the value; the bin exits **64** for each with stdin open and nothing written, with one stderr line naming `NOTESTEAD_DATA_API_URL`, empty stdout and no token | it **is** `up01`'s control | exit code, stderr, stdout |
+| `up05` (NEG) | on an `/api` base, the client refuses `/../mcp`, `/%2e%2e/mcp`, `/%2E%2E/mcp`, `/.%2e/mcp`, `/notes/../../mcp`, `/./notes` with a `DataApiError`, and **no request is sent** | control: `up02` on the same base is sent | the recorded requests: none |
+
+- **Why `up03` and `up04` pass before §6.** The old rule refused every path, so the bad prefixes were already refused. `up04` becomes a real check once `up01` passes: together they prove the new rule is a prefix rule, not "any path". `up04`'s `…/api\x` matters because WHATWG `URL` turns `\` into `/` for `http:`, so the check must read the raw string.
+- **For the M4-S2 plan** (R-S1b §6, where tools exist), a contract row:
+  - stdio with `NOTESTEAD_DATA_API_URL=http://web:8080/api` and the **gateway token**, from a LAN peer, against `web` with `DATA_API_GATEWAY=true`;
+  - `tools/list` serves the REST fallback's names (upstream `/mcp` is not forwarded);
+  - a read tool returns the same data as a direct call;
+  - **control:** the same from the tunnel stand-in (a peer in `TRUSTED_PROXIES`) gets §4's "cannot reach" `isError` result;
+  - plus a scan: no token in the bin's stderr, and `web`'s log has the `/api` path with no query.
+
+### RED3 evidence (arm64, the Pi, 2026-12-24)
+Base `437c944` (the lead's r1 APPROVE `2eb37f5` plus the R-S1b §6 merge). `corepack yarn jest tests/unit/m4-s1b`: **3 failed, 3 passed**. Log: `test-results/m4s1b-qa/red3-unit.log`.
+- `up01`: each case was `refused: NOTESTEAD_DATA_API_URL must be scheme://host[:port] without a path`; the base was expected.
+- `up02`: the client sent `http://h:8080/notes?fields=id&limit=1&token=<T>`, so it **drops the prefix**. `viaConfig` was refused, as in `up01`.
+- `up05`: no path was refused, and each was **sent**. `/../mcp`, `/%2e%2e/mcp`, `/%2E%2E/mcp`, `/.%2e/mcp` and `/notes/../../mcp` were each requested as `/mcp`. Today's client lets a dot segment reach a different route, so the escape guard is needed even without a prefix.
+- `up03` and `up04` (both GUARD) pass.
+- `corepack yarn lint`: clean (`test-results/m4s1b-qa/lint3.log`).
 
 ## Questions
 Ruled by the architect in ADR-0004 R-S1b (2026-12-24), merged at `9060c46`. Each ruling is copied below with the QA change it caused.
