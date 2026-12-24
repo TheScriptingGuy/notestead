@@ -1,18 +1,23 @@
 // M4-S1b integration suite (docs/test-plans/M4-S1b.md; M4.md M4-AC1 stdio part; ADR-0004 R-M4 §1): the stdio `bin` of packages/mcp
 // against a real pinned CLI `server start` standing in for desktop Joplin (fresh profile, a fixture port, a throwaway token). No
 // containers. The official SDK client spawns the bin (tests/fixtures/m4-s1b/stdio-client.mjs); the token travels in the environment
-// or a file, never in argv. Config names are QA's reading (test plan Q2): NOTESTEAD_DATA_API_URL, NOTESTEAD_DATA_API_TOKEN,
-// NOTESTEAD_DATA_API_TOKEN_FILE.
+// or a file, never in argv. Config per ADR-0004 R-S1b §2: NOTESTEAD_DATA_API_URL and exactly one of NOTESTEAD_DATA_API_TOKEN,
+// NOTESTEAD_DATA_API_TOKEN_FILE (one trailing \n or \r\n stripped); bad configuration exits 64.
 //   st00 harness control: the stand-in is real: GET /ping → JoplinClipperServer; GET /folders with the token → 200, with a wrong
 //        token → 403 (so a later row can't pass against a server that accepts anything).
 //   st01 packages/mcp/package.json has `bin: { "notestead-mcp": <file> }` and the file exists.
 //   st02 the token from the environment: initialize, tools/list, ping succeed; the server is `notestead-mcp` with the `tools`
 //        capability; tools/list holds neither `sync_now` nor `sync_status`; ping → {}. The bin's stderr does not hold the token.
-//   st03 the token from a file: the same.
+//   st03 the token from a file (one trailing \n), the URL with a trailing `/`: the same.
+//   st03b control: a CRLF-terminated token file works (exactly one trailing \r\n stripped).
 //   st04 stdout is the protocol only: initialize then ping written raw; every stdout line is a JSON-RPC 2.0 message, and the two
 //        answers carry the request ids.
-//   st05 NEG configuration missing: no URL, or no token → the bin exits non-zero without answering, one stderr line names the missing
-//        variable, stdout is empty; the token is not printed.
+//   st05* NEG bad configuration (R-S1b §2): exit 64 while stdin stays open (so before stdin is read), exactly one stderr line naming
+//        the variable, nothing on stdout, and neither the token nor the offending value on stderr:
+//        a/b/b2 missing URL, missing token, empty token variable; c both token variables; d a URL with a query, a fragment, user info,
+//        a non-http(s) scheme, or a relative URL; e a token file with a trailing space; f an empty token file; g an unreadable token
+//        file (missing, a directory); h a token holding whitespace or a control character (in the variable; in a file with two
+//        trailing newlines, which proves only one is stripped).
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -124,10 +129,10 @@ describe('M4-S1b stdio bin against a CLI server start (integration)', () => {
 		expect(r.stderr.includes(token)).toBe(false);
 	});
 
-	test('st03 token from a file: initialize, tools/list, ping succeed', () => {
+	test('st03 token from a file (one trailing newline), the URL with a trailing slash: initialize, tools/list, ping succeed', () => {
 		const file = join(profile, 'stdio-token');
 		writeFileSync(file, `${token}\n`, { mode: 0o600 });
-		const r = viaSdk({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN_FILE: file });
+		const r = viaSdk({ NOTESTEAD_DATA_API_URL: `${url}/`, NOTESTEAD_DATA_API_TOKEN_FILE: file });
 		expect({ ok: r.ok, error: r.error, serverName: r.serverName, ping: r.ping }).toEqual({ ok: true, error: undefined, serverName: 'notestead-mcp', ping: {} });
 		expect(r.stderr.includes(token)).toBe(false);
 	});
@@ -166,22 +171,99 @@ describe('M4-S1b stdio bin against a CLI server start (integration)', () => {
 		expect(parsed.map(p => (p as { id?: unknown }).id).filter(id => id !== undefined)).toEqual([1, 2]);
 	});
 
-	describe('negative controls: missing configuration', () => {
-		const run = (env: Record<string, string>): { code: number | null; stdout: string; stderr: string } => {
-			const r = spawnSync(process.execPath, [requireBin()], { cwd: mcpDir, env: { ...baseEnv(), ...env }, input: '', encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
-			return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+	test('st03b control: a CRLF-terminated token file works (exactly one trailing CRLF stripped)', () => {
+		const file = join(profile, 'stdio-token-crlf');
+		writeFileSync(file, `${token}\r\n`, { mode: 0o600 });
+		const r = viaSdk({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN_FILE: file });
+		expect({ ok: r.ok, error: r.error, serverName: r.serverName, ping: r.ping }).toEqual({ ok: true, error: undefined, serverName: 'notestead-mcp', ping: {} });
+		expect(r.stderr.includes(token)).toBe(false);
+	});
+
+	describe('negative controls: bad configuration exits 64 before stdin is read', () => {
+		// stdin stays open and nothing is written: a bin that waited for stdin would not exit, so the exit is the refusal itself.
+		const refuse = async (env: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> => {
+			const child = spawn(process.execPath, [requireBin()], { cwd: mcpDir, env: { ...baseEnv(), ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+			let stdout = '';
+			let stderr = '';
+			child.stdout.setEncoding('utf8');
+			child.stderr.setEncoding('utf8');
+			child.stdout.on('data', c => {
+				stdout += c;
+			});
+			child.stderr.on('data', c => {
+				stderr += c;
+			});
+			const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+			let code: number | null = null;
+			try {
+				await waitFor('the bin to refuse its configuration and exit', async () => (child.exitCode !== null || child.signalCode !== null ? true : undefined), { timeoutMs: 30_000, intervalMs: 100 });
+				code = await exited;
+			} finally {
+				if (child.exitCode === null && child.signalCode === null) {
+					child.kill('SIGKILL');
+					await exited;
+				}
+				child.stdin.destroy();
+			}
+			return { code, stdout, stderr };
+		};
+		const expectRefused = async (env: Record<string, string>, variable: string, secretValues: string[] = []): Promise<void> => {
+			const r = await refuse(env);
+			const lines = r.stderr.split('\n');
+			expect({ env: Object.keys(env).sort(), code: r.code, stdout: r.stdout, named: lines.filter(l => l.includes(variable)).length, leaked: [token, ...secretValues].filter(v => v.length > 0 && r.stderr.includes(v)).length })
+				.toEqual({ env: Object.keys(env).sort(), code: 64, stdout: '', named: 1, leaked: 0 });
+		};
+		const tokenFile = (name: string, content: string): string => {
+			const file = join(profile, name);
+			writeFileSync(file, content, { mode: 0o600 });
+			return file;
 		};
 
-		test('st05a NEG no NOTESTEAD_DATA_API_URL: non-zero exit, a stderr line names it, nothing on stdout, the token not printed', () => {
-			const r = run({ NOTESTEAD_DATA_API_TOKEN: token });
-			expect({ failed: r.code !== null && r.code !== 0, named: r.stderr.split('\n').some(l => l.includes('NOTESTEAD_DATA_API_URL')), stdout: r.stdout, leaked: r.stderr.includes(token) })
-				.toEqual({ failed: true, named: true, stdout: '', leaked: false });
+		test('st05a NEG no NOTESTEAD_DATA_API_URL → 64, one line names it', async () => {
+			await expectRefused({ NOTESTEAD_DATA_API_TOKEN: token }, 'NOTESTEAD_DATA_API_URL');
 		});
 
-		test('st05b NEG no token (neither variable): non-zero exit, a stderr line names the token variables, nothing on stdout', () => {
-			const r = run({ NOTESTEAD_DATA_API_URL: url });
-			expect({ failed: r.code !== null && r.code !== 0, named: r.stderr.split('\n').some(l => l.includes('NOTESTEAD_DATA_API_TOKEN')), stdout: r.stdout })
-				.toEqual({ failed: true, named: true, stdout: '' });
+		test('st05b NEG no token variable → 64, one line names NOTESTEAD_DATA_API_TOKEN', async () => {
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url }, 'NOTESTEAD_DATA_API_TOKEN');
+		});
+
+		test('st05b2 NEG an empty NOTESTEAD_DATA_API_TOKEN → 64, one line names it', async () => {
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN: '' }, 'NOTESTEAD_DATA_API_TOKEN');
+		});
+
+		test('st05c NEG both NOTESTEAD_DATA_API_TOKEN and NOTESTEAD_DATA_API_TOKEN_FILE → 64, one line names NOTESTEAD_DATA_API_TOKEN', async () => {
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN: token, NOTESTEAD_DATA_API_TOKEN_FILE: tokenFile('both', `${token}\n`) }, 'NOTESTEAD_DATA_API_TOKEN');
+		});
+
+		test('st05d NEG a URL with a query, a fragment, user info, a non-http(s) scheme, or relative → 64, one line names it, the value not echoed', async () => {
+			const marker = randomBytes(6).toString('hex');
+			const host = url.slice('http://'.length);
+			for (const bad of [`${url}/?token=${token}`, `${url}/?q${marker}=1`, `${url}/#f${marker}`, `http://u${marker}:p${marker}@${host}`, `file:///tmp/${marker}`, `${host}/${marker}`]) {
+				await expectRefused({ NOTESTEAD_DATA_API_URL: bad, NOTESTEAD_DATA_API_TOKEN: token }, 'NOTESTEAD_DATA_API_URL', [marker]);
+			}
+		});
+
+		test('st05e NEG a token file with a trailing space → 64, one line names NOTESTEAD_DATA_API_TOKEN_FILE', async () => {
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN_FILE: tokenFile('trailing-space', `${token} \n`) }, 'NOTESTEAD_DATA_API_TOKEN_FILE');
+		});
+
+		test('st05f NEG an empty token file (and one holding only a newline) → 64, one line names NOTESTEAD_DATA_API_TOKEN_FILE', async () => {
+			for (const [name, content] of [['empty', ''], ['only-newline', '\n']]) {
+				await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN_FILE: tokenFile(name, content) }, 'NOTESTEAD_DATA_API_TOKEN_FILE');
+			}
+		});
+
+		test('st05g NEG an unreadable token file (missing; a directory) → 64, one line names NOTESTEAD_DATA_API_TOKEN_FILE', async () => {
+			for (const file of [join(profile, `missing-${randomBytes(4).toString('hex')}`), mkdtempSync(join(profile, 'dir-'))]) {
+				await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN_FILE: file }, 'NOTESTEAD_DATA_API_TOKEN_FILE');
+			}
+		});
+
+		test('st05h NEG a token holding whitespace or a control character → 64 (variable; a file with two trailing newlines: only one is stripped)', async () => {
+			const half = token.slice(0, 16);
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN: `${half} ${token.slice(16)}` }, 'NOTESTEAD_DATA_API_TOKEN', [half]);
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN: `${half}\t${token.slice(16)}` }, 'NOTESTEAD_DATA_API_TOKEN', [half]);
+			await expectRefused({ NOTESTEAD_DATA_API_URL: url, NOTESTEAD_DATA_API_TOKEN_FILE: tokenFile('two-newlines', `${token}\n\n`) }, 'NOTESTEAD_DATA_API_TOKEN_FILE');
 		});
 	});
 });

@@ -1,7 +1,7 @@
 # M4-S1b test plan: web's `/mcp` route, the exposure gate, and stdio
 
 - **Story:** M4-S1b (`docs/backlog/M4.md` §M4-S1b), branch `feat/M4-S1b-mcp-web-stdio`, cut from `main` `023a159`.
-- **ADRs:** 0004 (Decision 1, R-M4 §1 stdio, §6 web route and exposure, the M4-S1 split), 0008 (MCP exposure), 0003 (A6 §4 no response-header timeout, A14 §2 switch values, A15 §1 LAN only, A17 the trusted-peer gate and its reference answer), 0006 (topology).
+- **ADRs:** 0004 (Decision 1, R-M4 §1 stdio, §6 web route and exposure, the M4-S1 split, R-S1b rulings), 0008 (MCP exposure), 0003 (A6 §4 no response-header timeout, A14 §2 switch values, A15 §1 LAN only, A17 the trusted-peer gate and its reference answer), 0006 (topology).
 - **Criteria in S1b:**
   - M4-AC18 (contract): all of it;
   - M4-AC1: the through-`web` part (contract) and the stdio part (integration, against a CLI `server start` standing in for desktop Joplin).
@@ -32,13 +32,14 @@
 | R-M4 §6: `Cache-Control` is the route's alone | `ac18-strip` | contract | the recorder answers `Cache-Control: max-age=600, public` | | the directives are exactly `no-store`, `no-transform` |
 | R-M4 §6 / A6 §4: no response-header timeout of 90 s or less | `ac18-slow` | contract | the recorder delays its answer 95 s (`X-Nst-Delay-S`) | | 200 after at least 95 s |
 | R-M4 §6 / CLAUDE.md: web's logs drop the query of `/mcp`; no token in any log | `ac18-scan` (GUARD) | contract | every log of the suite | the control: web's log holds `/mcp` access lines | no MCP token, no Data API token the suite read, no unredacted `token=` value in `web`, `web-pub`, `web-rec` or `headless`. `ac18-gate`'s `query-token` case sends the token in the query on purpose |
-| R-M4 §6 (Q1): the web switches take `true`/`false`/unset/empty; anything else exits 64 naming the variable, before Caddy starts | `mcp-entry01` (GUARD), `mcp-entry02` (`MCP_ENABLED`), `mcp-entry03` (`MCP_PUBLIC`) | unit | the real entrypoint, a stand-in `caddy` | `mcp-entry01` (the accepted values start Caddy) | exit code and the "Caddy started" marker |
+| R-M4 §6, R-S1b §1: the web switches take `true`/`false`/unset/empty; anything else exits 64 naming the variable, before Caddy starts | `mcp-entry01` (GUARD), `mcp-entry02` (`MCP_ENABLED`), `mcp-entry03` (`MCP_PUBLIC`, with `MCP_ENABLED=true`) | unit | the real entrypoint, a stand-in `caddy` | `mcp-entry01` (the accepted values start Caddy) | exit code and the "Caddy started" marker |
+| R-S1b §3: `MCP_PUBLIC=true` without `MCP_ENABLED=true` exits 64 with `MCP_PUBLIC=true needs MCP_ENABLED=true`, before Caddy starts | `mcp-entry04` (`MCP_ENABLED` unset, empty, `false`) | unit | as above | control in `mcp-entry01`: both `true` starts Caddy | exit code, the exact line once, the "Caddy started" marker |
 | M4-AC1 stdio: the stand-in is real | `st00` (harness control) | integration | the pinned CLI `server start`, a fresh profile, a throwaway token, a fixture port | a wrong token → 403 | `GET /folders` with the token → 200 |
 | M4-AC1 stdio: the `bin` exists | `st01` | integration | `packages/mcp/package.json` | | `bin["notestead-mcp"]` names a file that exists |
-| M4-AC1 stdio: `initialize`, `tools/list`, `ping` succeed over stdio, configured with a Data API URL and a token (env) | `st02` | integration | the SDK `StdioClientTransport` client (`tests/fixtures/m4-s1b/stdio-client.mjs`) spawns the bin; the token is in the env, never in argv | `st05a`/`st05b` | server name `notestead-mcp`, the `tools` capability, `ping` → `{}`; `tools/list` holds no `sync_now`/`sync_status` (vacuous in S1b, see above); the token is not on stderr |
-| M4-AC1 stdio: the token from a file | `st03` | integration | as above, `NOTESTEAD_DATA_API_TOKEN_FILE` (mode 0600, trailing newline) | | as above |
+| M4-AC1 stdio: `initialize`, `tools/list`, `ping` succeed over stdio, configured with a Data API URL and a token (env) | `st02` | integration | the SDK `StdioClientTransport` client (`tests/fixtures/m4-s1b/stdio-client.mjs`) spawns the bin; the token is in the env, never in argv | `st05a`–`st05h` | server name `notestead-mcp`, the `tools` capability, `ping` → `{}`; `tools/list` holds no `sync_now`/`sync_status` (vacuous in S1b, see above); the token is not on stderr |
+| M4-AC1 stdio: the token from a file; one trailing newline stripped (R-S1b §2) | `st03` (`\n`, and the URL with a trailing `/`), `st03b` (`\r\n`) | integration | as above, `NOTESTEAD_DATA_API_TOKEN_FILE` (mode 0600) | `st05e` (a trailing space), `st05h` (two trailing newlines: only one is stripped) | as above |
 | MCP stdio transport: stdout is the protocol only | `st04` | integration | the bin, raw newline-delimited JSON-RPC | | every stdout line is a JSON-RPC 2.0 message; the answers carry ids 1 and 2 |
-| M4-AC1 stdio NEG: missing configuration | `st05a` (no URL), `st05b` (no token) | integration | the bin, empty stdin | they **are** the negative controls of `st02` | non-zero exit, one stderr line naming the variable, empty stdout, no token printed |
+| M4-AC1 stdio NEG, R-S1b §2: missing or bad configuration exits 64 before stdin is read | `st05a` (no URL), `st05b` (no token variable), `st05b2` (an empty `NOTESTEAD_DATA_API_TOKEN`), `st05c` (both token variables), `st05d` (a URL with a query, a fragment, user info, a non-http(s) scheme, or relative), `st05e` (a token file with a trailing space), `st05f` (an empty file; a file holding only a newline), `st05g` (a missing file; a directory), `st05h` (a token holding a space or a tab; a file with two trailing newlines) | integration | the bin, with stdin **left open** and nothing written: a bin that read stdin first would not exit | they **are** the negative controls of `st02`/`st03`/`st03b` | exit **64**; exactly one stderr line naming the variable; empty stdout; neither the token nor the offending value (a random marker in it) on stderr |
 
 ## Interpretations (QA decisions the tests encode)
 - **I1, the reference answer** (A17 §1, as `m3-s6c/lan-only`): "web's static 404 for `/mcp` with the route off" is `web-off`'s answer to the same request from the same peer. Compared: the status, every header except `Date` (names lower case, sorted), and the body. Every reference status must be 404: if the static site answers `POST /mcp` or `OPTIONS /mcp` with something else (a 405 from `file_server`, for example), that is a **finding against M4-AC18's wording**, not a reason to change the comparison. See Q4.
@@ -50,7 +51,7 @@
 
 ## Seams (brief for the senior engineer)
 - **W1, the route switch** (Q1; the tests read the name from `tests/contract/m4-s1b/support.ts` `mcpRouteEnv`): `MCP_ENABLED`, default off. Values as `DATA_API_GATEWAY` (A14 §2): unset, empty and `false` mean off; `true` means on; anything else → exit 64 with one stderr line naming the variable, before Caddy starts. Off: `/mcp` and `/mcp/*` are the static site's 404, exactly as today.
-- **W2, `MCP_PUBLIC`:** the same values. `false` (the default): a request whose TCP peer is in `TRUSTED_PROXIES` never enters the route (the peer address, never `client_ip` or a header, as the `@data_api` matcher). `true` lifts only that condition.
+- **W2, `MCP_PUBLIC`:** the same values. `MCP_PUBLIC=true` while `MCP_ENABLED` is not `true` → exit 64 before Caddy starts, with one stderr line `MCP_PUBLIC=true needs MCP_ENABLED=true` (R-S1b §3; as `CLIENT_IP_HEADER` without `TRUSTED_PROXIES`). `false` (the default): a request whose TCP peer is in `TRUSTED_PROXIES` never enters the route (the peer address, never `client_ip` or a header, as the `@data_api` matcher). `true` lifts only that condition.
 - **W3, the route** (R-M4 §6, modeled on `@data_api`):
   - `path /mcp /mcp/*` → `reverse_proxy headless:8090`, path unchanged;
   - `Cache-Control "no-store, no-transform"` set by the route; the upstream's `Cache-Control` removed;
@@ -58,7 +59,12 @@
   - no `response_header_timeout` of 90 s or less, no active health check;
   - the access log drops the whole query of `/mcp` and `/mcp/*` (the existing rule 7 covers `/mcp`; check `/mcp/` too).
 - **S1, the stdio bin** (Q2): `packages/mcp/package.json` gets `"bin": { "notestead-mcp": "<file>" }`. The tests run it as `node <file>` from the repo with Node 24. A `.ts` file works here (type stripping outside `node_modules`). Note for the ci-cd-specialist (M5): a published package needs JS, because Node doesn't strip types under `node_modules`.
-- **S2, stdio configuration** (Q2): `NOTESTEAD_DATA_API_URL` (the base URL, e.g. `http://127.0.0.1:41184`), and a token from `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE` (its content with trailing whitespace trimmed). A missing URL or token: a non-zero exit before reading stdin, one stderr line naming the variable(s), nothing on stdout, never the token.
+- **S2, stdio configuration** (R-S1b §2):
+  - `NOTESTEAD_DATA_API_URL`: an absolute `http:` or `https:` URL (e.g. `http://127.0.0.1:41184`) with no query, fragment or user info; a trailing `/` is allowed and removed.
+  - exactly one of `NOTESTEAD_DATA_API_TOKEN` or `NOTESTEAD_DATA_API_TOKEN_FILE`. From a file, **one trailing newline** (`\n` or `\r\n`) is stripped, and the rest is used exactly (A14 §3).
+  - after the strip, the token must be non-empty and hold no whitespace or control character.
+  - any missing or bad configuration (a missing URL or token, a URL breaking the rule, both token variables, an empty or unreadable file, a bad token) gives **exit 64** before stdin is read, with one stderr line naming the variable and the rule, never the value, and nothing on stdout.
+  - no start probe of the Data API (R-S1b §4): a correct configuration starts even when Joplin isn't running.
 - **S3, stdout is the protocol:** logs go to stderr only, and never hold the token. In S1b the server name is `notestead-mcp` (the same as the HTTP server), with the `tools` capability.
 - **S4, in-package tests** (coordinator rule, 2026-12-24; M1-S1-T04): the bin and its configuration parsing live in `packages/mcp`, which already has `src/index.test.ts`. Add in-package unit tests for the configuration parsing (`packages/mcp/src/*.test.ts`). If you add a new workspace instead (say, `packages/mcp-stdio`), it **must** ship its own `src/*.test.ts`, or M1-S1-T04 fails at VERIFY.
 - **S5, the web image** needs no new file outside `deploy/web/`. The entrypoint exports the derived modes next to `DATA_API_GATEWAY_MODE`, and its start line may name them (it must not print a token).
@@ -73,6 +79,8 @@
 ## Out of scope
 - **The stdio bin's `?token=` on the wire** (R-M4 §1). S1b's bin has no tools, so it makes no Data API call. The per-call token is M4-AC19's unit row (S1a, `data-api-client`). M4-S2's plan adds a stdio row with a real tool call against a recorder, checking the `?token=` query and the absence of any token in the bin's logs.
 - **stdio against the headless gateway** (R-M4 §1: possible from the LAN). Not an S1b criterion; M4-S2 may add it with tools.
+- **For the M4-S2 plan (R-S1b §4, new M4-S2 criterion):** a stdio tool call against an unreachable URL, or with a token the Data API refuses (403), returns an `isError` tool result whose text names the cause and the variable to check (`NOTESTEAD_DATA_API_URL` / `NOTESTEAD_DATA_API_TOKEN`), never the token. Planned rows: an unreachable fixture port, and the CLI stand-in with a wrong token, each with a control (the right URL and token → a normal result), and a stderr scan for the token.
+- **`server.json` names** (R-S1b §2): a static check comparing `packaging/mcp/server.json` with these variable names, once that file exists (M5). Not an S1b row.
 - **A real Cloudflare tunnel or Access.** `.10` stands in for cloudflared, as in M1-AC11 and A17.
 - **The read-only and writes-limit contract rows:** M4-S2 (R-S1a §1).
 
@@ -94,12 +102,40 @@ Failure reasons, by row:
 - `ac18-scan` (GUARD) passes: no token in any log, and web logged `/mcp`.
 - The stdio client fixture was self-checked against a throwaway SDK stdio server (Fixtures).
 
+## RED2 evidence (arm64, the Pi, 2026-12-24, after R-S1b)
+Base `9060c46` (R-S1b merged). Only the unit and integration rows changed; the contract suite is unchanged (RED evidence above).
+
+| Layer | Command | Result | Log |
+|---|---|---|---|
+| unit + integration | `corepack yarn jest tests/unit/deploy/web-entrypoint-mcp.test.ts tests/integration/m4-s1b` | 17 failed, 2 passed (19) | `test-results/m4s1b-qa/red2-unit-int.log` |
+| lint | `corepack yarn lint` | clean | `test-results/m4s1b-qa/lint2.log` |
+
+- `mcp-entry04`: each case gives `{code: 0, caddyStarted: true, line: 0}`, expected `{code: 64, caddyStarted: false, line: 1}`. The entrypoint doesn't know the rule yet. `mcp-entry02` and `mcp-entry03` fail as in RED (exit 0, Caddy started).
+- `mcp-entry01` (GUARD, with the control that both `true` starts Caddy) passes.
+- `st01`: `{"missing": "Missing feature (M4-AC1 stdio, ADR-0004 R-M4 §1): packages/mcp/package.json has no bin \"notestead-mcp\""}`.
+- `st02`, `st03`, `st03b`, `st04`, `st05a`, `st05b`, `st05b2`, `st05c`, `st05d`, `st05e`, `st05f`, `st05g`, `st05h`: the same `Missing feature …` error (13 rows), thrown before the bin would run.
+- `st00` (the CLI stand-in) passes.
+
 ## Questions
-For the architect (QA defaults let RED proceed; a ruling changes one line in `support.ts` or the plan):
-- **Q1, which env turns web's `/mcp` route on?** ARCHITECTURE says `web` has "opt-in `/mcp` and `/api` routes", and M4-AC18 compares with "`/mcp` with the route off", but no doc names the switch. **QA default:** `MCP_ENABLED`, off by default, with `DATA_API_GATEWAY`'s values (W1). The alternative is a route that's always on, with MCP on or off decided only by the supervisor's `mcp_token` (R-S1a §2). Then the "route off" reference would need a ruling on what it is: a stock `web` without the route no longer exists.
-- **Q2, the stdio bin's name and configuration.** ADR-0004 names the npm package `notestead-mcp` and says "a base URL, and a token from a file or the environment", but gives no variable names. **QA default:** the bin `notestead-mcp`; `NOTESTEAD_DATA_API_URL`, `NOTESTEAD_DATA_API_TOKEN`, `NOTESTEAD_DATA_API_TOKEN_FILE`; a missing value is a start-time failure (S2). Does the MCP Registry `server.json` (channels.md §3.4) need the same names?
-- **Q3, `MCP_PUBLIC=true` with the route off.** QA default: accepted (exit 0) and without effect; the route stays off. No test pins it beyond `mcp-entry01`'s single-variable values. Should it be refused (exit 64) as a misconfiguration instead?
-- **Q4, "web's static 404": answered by evidence, no ruling needed.** In RED run 2, the static site answered all seven `ac18-gate` cases (`POST`, `GET`, `OPTIONS`, `/mcp/`, with and without a token) with 404, so M4-AC18's wording holds. The reference check stays in the test (I1).
-- **Q5, a start-time probe for stdio.** Should the bin check the Data API once at start (`GET /ping`, or an authenticated `GET /folders?limit=1`) and fail fast on a wrong URL or token? QA default: not required in S1b. A wrong token then surfaces at the first tool call (M4-S2).
+Ruled by the architect in ADR-0004 R-S1b (2026-12-24), merged at `9060c46`. Each ruling is copied below with the QA change it caused.
+- **Q1, which env turns web's `/mcp` route on?** QA default: `MCP_ENABLED`, off by default, with `DATA_API_GATEWAY`'s values (W1).
+  - **Answer (R-S1b §1): confirmed.** `MCP_ENABLED` in `web`, off by default, with `DATA_API_GATEWAY`'s values (A14 §2). A route that's always on is rejected: in a deployment without `headless` or without `mcp_token`, it would answer a 502 or the supervisor's JSON 404, and either tells a scanner something exists. `MCP_ENABLED` and `mcp_token` must agree; the M5-S4 guide sets both from one `.env` value. "`/mcp` with the route off" is the static handler's answer with `MCP_ENABLED` off.
+  - **QA change:** none; the tests already use the default.
+- **Q2, the stdio bin's name and configuration.** QA default: the bin `notestead-mcp`; `NOTESTEAD_DATA_API_URL`, `NOTESTEAD_DATA_API_TOKEN`, `NOTESTEAD_DATA_API_TOKEN_FILE`; a missing value is a start-time failure.
+  - **Answer (R-S1b §2): confirmed, with stricter validation.**
+    - The URL is an absolute `http:`/`https:` URL with no query, fragment or user info; a trailing `/` is allowed and removed.
+    - Exactly one token variable.
+    - Exit **64** before stdin is read, one stderr line naming the variable and the rule, never the value. That applies to a missing URL or token, a bad URL, both token variables, an empty or unreadable token file, and a token that is empty or holds whitespace or control characters after the strip.
+    - A token file has **one** trailing `\n` or `\r\n` stripped (A14 §3), not all trailing whitespace; a file with stray spaces is refused.
+    - `server.json` (ci-cd-specialist) uses the same names: the URL as a required variable, the token as a secret one (`isSecret: true`), the file variant in the README. A QA static check can compare it in M5; not an S1b row.
+  - **QA change:** `st05a`/`st05b` now expect exit 64 exactly, with stdin left open; added `st05b2`, `st05c`, `st05d`, `st05e`, `st05f`, `st05g`, `st05h`, the control `st03b` (CRLF), and a trailing `/` in `st03`'s URL; S2 rewritten.
+- **Q3, `MCP_PUBLIC=true` with the route off.** QA default: accepted and without effect.
+  - **Answer (R-S1b §3): changed.** `MCP_PUBLIC=true` while `MCP_ENABLED` is not `true` exits **64** before Caddy starts, with one line `MCP_PUBLIC=true needs MCP_ENABLED=true`. An operator who sets it expects MCP through the tunnel, and silently ignoring it leaves them debugging a 404. Precedent: `CLIENT_IP_HEADER` without `TRUSTED_PROXIES`. `MCP_PUBLIC` keeps the single-variable values.
+  - **QA change:** added `mcp-entry04` (`MCP_ENABLED` unset, empty and `false`). `mcp-entry01` no longer expects `MCP_PUBLIC=true` alone to start Caddy; it keeps the control that both `true` starts it. `mcp-entry03` sets `MCP_ENABLED=true`, so it tests the value rule alone. Fixtures checked: the contract suite sets `MCP_PUBLIC=true` only on `web-pub` and `web-rec`, both with `MCP_ENABLED=true`, so no fixture needed changing.
+- **Q4, "web's static 404": answered by evidence, no ruling needed.** In RED run 2, the static site answered all seven `ac18-gate` cases (`POST`, `GET`, `OPTIONS`, `/mcp/`, with and without a token) with 404, so M4-AC18's wording holds. The reference check stays in the test (I1). R-S1b §1 notes the evidence.
+- **Q5, a start-time probe for stdio.** QA default: not required in S1b.
+  - **Answer (R-S1b §4): confirmed.** MCP clients start their stdio servers at their own start, often before desktop Joplin runs; a bin that exits then is marked broken and not restarted. A server that starts and reports a clear tool error is the better contract. A warn-only probe is rejected (stdio's stderr is usually hidden).
+  - **New M4-S2 criterion:** an unreachable URL or a 403 token gives an `isError` tool result naming the cause and the variable to check, never the token. Noted for the S2 plan under Out of scope.
+  - **QA change:** none in S1b (no row probes for a start request).
 
 ## Disputes
