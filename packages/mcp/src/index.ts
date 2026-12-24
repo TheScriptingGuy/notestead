@@ -9,54 +9,14 @@
 // never holds a Data API token, and it never sends an HTTP request itself (packages/data-api-client does).
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { ApiAccess } from 'data-api-client';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { createLimiter } from './rateLimit.ts';
+import { createSdkServer } from './sdkServer.ts';
+import type { InFlightBudget, McpConfig, McpTool, WithApi } from './sdkServer.ts';
 
-export type { ApiAccess };
-
-export interface McpConfig {
-	// The bearer token (the `mcp_token` secret).
-	token: string;
-	// Exact origins (scheme, host, port) a browser client may come from; a request without Origin is always accepted.
-	allowedOrigins: string[];
-	readOnly: boolean;
-	// tools/call requests per sliding minute; writes are a second, smaller allowance.
-	callsPerMinute: number;
-	writesPerMinute: number;
-}
-
-export interface ToolResult {
-	content: { type: 'text'; text: string }[];
-	isError?: boolean;
-}
-
-export interface McpTool {
-	name: string;
-	description: string;
-	inputSchema: Record<string, unknown>;
-	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
-	// A tool that changes data: hidden by `readOnly`, counted by the writes limit, run with `withApi(fn, { write: true })`.
-	write: boolean;
-	run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>;
-}
-
-export interface CallOptions {
-	write?: boolean;
-	search?: boolean;
-	resource?: string;
-}
-
-export type WithApi = <T>(fn: (api: ApiAccess) => Promise<T>, options?: CallOptions) => Promise<T>;
-
-export interface InFlightBudget {
-	tryReserve: (bytes: number) => boolean;
-	release: (bytes: number) => void;
-	inFlight: () => number;
-}
+export type { ApiAccess, CallOptions, InFlightBudget, McpConfig, McpTool, ToolResult, WithApi } from './sdkServer.ts';
 
 export interface McpServerOptions {
 	dataApi: WithApi;
@@ -79,8 +39,6 @@ export interface McpServerHandle {
 export const mcpMaxBodyBytes = 10 * 1024 * 1024;
 export const reserveFactor = 4;
 const busyRetryAfterS = 5;
-const serverName = 'notestead-mcp';
-const serverVersion = '0.1.0';
 
 const sendJson = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void => {
 	const text = JSON.stringify(body);
@@ -136,31 +94,10 @@ export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 	const { config, budget } = options;
 	const now = options.now ?? Date.now;
 	const registry = options.tools ?? [];
-	const visible = (): McpTool[] => registry.filter(tool => !(config.readOnly && tool.write));
 	const calls = createLimiter(config.callsPerMinute);
 	const writes = createLimiter(config.writesPerMinute);
 
-	// One SDK server per request (stateless): its handlers are the registry, and each call is one `dataApi` call.
-	const sdkServer = (): Server => {
-		const server = new Server({ name: serverName, version: serverVersion }, { capabilities: { tools: {} } });
-		server.setRequestHandler(ListToolsRequestSchema, () => ({
-			tools: visible().map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: 'object' }, ...(tool.annotations ? { annotations: tool.annotations } : {}) })),
-		}));
-		server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
-			const tool = registry.find(t => t.name === request.params.name);
-			if (!tool) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool');
-			if (config.readOnly && tool.write) return { content: [{ type: 'text', text: 'This Notestead MCP server is read-only (MCP_READ_ONLY); nothing was changed.' }], isError: true };
-			const args = request.params.arguments ?? {};
-			try {
-				return { ...await options.dataApi(api => tool.run(args, api), { write: tool.write }) };
-			} catch (error) {
-				// Not relayed: the gate's or the CLI's text may name internals (R-M4 §2 gives the refusal texts to the tools' story).
-				options.log(`MCP tool ${tool.name} failed: ${error instanceof Error ? error.name : 'error'}`);
-				return { content: [{ type: 'text', text: 'Internal error' }], isError: true };
-			}
-		});
-		return server;
-	};
+	const sdkServer = (): Server => createSdkServer({ tools: registry, readOnly: config.readOnly, dataApi: options.dataApi, log: options.log });
 
 	// The rate limits (R-S1a §3): every tools/call counts, a known write tool counts a second time; a batch is judged as a whole.
 	const rateLimited = (parsed: unknown): number | null => {
