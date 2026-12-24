@@ -11,7 +11,7 @@ The orchestrator (main Claude session) maintains this file.
 | M1 Walking skeleton + test harness | **done 2026-10-16** | Stories S1–S9 and S6a merged, each approved in review (S2 in r3, the rest in r1). Every acceptance criterion passes on arm64 and x64 (`e2e.yml` 38881804121, `ci.yml` 38881804157). Close-out `docs/reviews/M1-closeout-r2.md` APPROVE r2; tag `m1-done` |
 | M2 Web app | **done 2026-12-16** (close-out `M2-closeout-r2` APPROVE, tag `m2-done`) | M2-S1, S2 (2026-10-21), S3 (11-19), S4 (11-20), S6 (11-21) S5 (11-28) and **DNS-2 (2026-12-01, `fef17a4`; AC4 PASS, signed off 2026-12-05 `370ff26`)** merged; **S7 (2026-12-05, `ece1134`, review `M2-S7-r1` APPROVE)** merged; **FLAKE-1 (2026-12-06, `127ceb3`, review `FLAKE-1-r1` APPROVE)** merged; **S8 (2026-12-06, review `M2-S8-r1` APPROVE)** merged; **S10 (2026-12-07, review `M2-S10-r2` APPROVE)** merged; **FLAKE-2 (2026-12-07, `db2f8a0`, review `FLAKE-2-r1` APPROVE)** merged; **S9 (2026-12-07, `1f7a619`, review `M2-S9-r1` APPROVE)** merged; **FLAKE-1 reopen (2026-12-08, `b5f373c`, review `FLAKE-1-r2` APPROVE)** merged; **SEARCH-1 increments 1 and 2 (AC35–AC37, 2026-12-08, `cd6e864`, reviews `SEARCH-1-r1`/`-r2` APPROVE)** merged; next SEARCH-1 M2-AC38 (architect finding, then two user decisions), S11, S12 (1a, 1b), S13. Earlier: M2-S1 and M2-S2 merged 2026-10-21. CI fix-forward CI-M2-S2 (rounds 1–4) and DNS-1 (proxy `dial_timeout 10s`) merged together 2026-10-25 (`37e5471`; reviews `CI-M2-S2-x64-arm64-r1..r5`, `DNS-1-r1` APPROVE). Proof run 5 (e2e 40102184409) green on arm64 and x64, so the M2-S1/M2-S2 x64 rows pass. DNS1-AC5 re-scoped by the user: AC5a passes, AC5b moved to DNS-2. Limitation L18. Next: M2-S3 (search, attachments, trash), WEB-SQLITE-1 first |
 | M3 Headless Data API | in progress (S1, S2 done 2026-12-18; S3 done 2026-12-19; S4 done 2026-12-19; F4 fix 2026-12-20; S5 done 2026-12-21; S6a+S6b, S6c done 2026-12-22; S6d done 2026-12-23; S7, S8, S9 done 2026-12-23; all stories done; close-out approved; **done 2026-12-23, tag `m3-done`**) | |
-| M4 MCP | in progress (readiness R-M4 2026-12-23; next S1a) | |
+| M4 MCP | in progress (readiness R-M4 2026-12-23; S1a done 2026-12-24; next S1b) | |
 | M5 Release | not started | |
 | M6 Upgrade automation | not started | |
 
@@ -248,3 +248,22 @@ Open, grouped by when they are due, following the classification in `docs/review
   - **Write path:** MCP never goes through the gateway; its own guards are M4-AC8 and M4-S7, with the A16 normaliser. It shares the in-flight budget per supervisor and answers 503 `Retry-After: 5` when short. The `attach_file` cap is now 7 MiB (L35). M4-AC18 uses the A17 `TRUSTED_PROXIES` mechanism.
   - **Stories:** S1 is split into S1a and S1b. New order: S1a → S1b → S2 → S6 → S7 → S3 → S4 → S5 → S8 → S9.
 - **User decision O20 (2026-12-23): B.** MCP writes may contain `https:` links by default. Remote images and embeds stay behind `MCP_ALLOW_REMOTE_LINKS=true`. The architect records it in M4-AC7 and ARCHITECTURE §14.2 before M4-S7.
+- **M4-S1a merged 2026-12-24 (`e4d40e1`; review `M4-S1a-r1` APPROVE `7cc8ff2`; QA arm64 VERIFY `4328110`, CI triage `4a858a4`).**
+  - **New packages:**
+    - `packages/data-api-client` is the only Data API sender. It uses `toAsciiJson` and takes `{baseUrl, token}` per call, never storing them.
+    - `packages/mcp` is the library plus the stdio bin, with `@modelcontextprotocol/sdk` pinned to 1.32.2 (MIT).
+  - **Where MCP runs:** mounted in the supervisor at `:8090/mcp`, only when the `mcp_token` secret is present. There are no tools yet (Q1): the read-only, writes-limit and `create_note` contract rows moved to S2.
+  - **Request checks:** bearer token (hash compared, `?token=` alone gets 401), exact Origin match, sliding-minute `MCP_RATE_LIMIT_CALLS`/`WRITES` with 429s and batches counted per R-S1a, 413 above 10 MiB including chunked bodies, and the shared in-flight budget per supervisor with 503 `Retry-After: 5`.
+  - **Start checks:** exit 64 on a bad token, a token equal to `gateway_token`, a bad limit or a bad origin, plus a start line.
+  - **Results:** Pi full jest 1586, lint, M1-S1-T04 acceptance 15/15, contract 6/6, M4-AC19 sensitivity recorded. CI on `4e3ce67`: ci 51468776535, e2e 51468776482 green; one flaky M2-AC5 retry for QA to classify.
+  - **First CI on `df13159`:**
+    - M1-S1-T04 failed because the new packages had no in-package tests; fixed by the SE in `8fb858c`. QA now runs T04 at VERIFY for any new workspace.
+    - x64 `m3-s2` `sb06` got EADDRINUSE on an ephemeral fixture port, a pre-existing harness race. QA follow-up **M4-H2**: integration fixtures take ports below 32768, in a block per Jest worker.
+    - M2-AC15-02 failed on both attempts. The diagnostic shows L25's race: the upstream COOP reload is network-served 4–7 ms before the worker activates.
+  - **Carry-forwards:**
+    - S2 must map gate errors to R-M4 §2's refusal texts (currently `Internal error`).
+    - Watch the SDK's roughly 60 transitive packages in the M5 SBOM.
+    - Lead minors: an oversized batch is told to retry; a read-only refusal uses up the writes allowance; the version `0.1.0` is hardcoded; `ApiAccess` is declared twice.
+- **User decision 2026-12-24: M2-AC15-02 is folded into the L25 tie.**
+  - From now on, a failure on both attempts on one runner of M2-AC15-01 or M2-AC15-02 is a HARD STOP.
+  - The `df13159` both-attempts failure predates this decision and is recorded, not counted as a HARD STOP.
