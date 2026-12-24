@@ -116,6 +116,64 @@ Base `9060c46` (R-S1b merged). Only the unit and integration rows changed; the c
 - `st02`, `st03`, `st03b`, `st04`, `st05a`, `st05b`, `st05b2`, `st05c`, `st05d`, `st05e`, `st05f`, `st05g`, `st05h`: the same `Missing feature …` error (13 rows), thrown before the bin would run.
 - `st00` (the CLI stand-in) passes.
 
+## read_body_idle: a gap in M3's gateway rows (ADR-0003 A21, VERIFY 2026-12-24)
+- **The finding (SE, `683d086`).** Caddy 2.11's default `read_body_idle` (1 min) aborts a request whose body hasn't been read, and `reverse_proxy` doesn't read it while it waits for the upstream. So `ac18-slow` got 499 at 60 s. The SE fixed it with `servers { timeouts { read_body_idle 150s } }`.
+- **QA's decision: yes, a gap in M3's tests.** A gateway call queued behind a sync cycle can wait up to `CYCLE_QUEUE_TIMEOUT` (at most 90 s, A6 §4), but no M3 row held a call through `web` past 60 s: `m3-s6` `ac11-cycle-wait` asserts at least 5 s, and the CYCLE_QUEUE_TIMEOUT rows use 1 s. The architect ruled A21: every timeout on the `web`→`headless` path that can expire while a request waits for its answer is at least 120 s. QA adds the gateway twin of `ac18-slow` that A21 asks for, with a standing negative control.
+- **Why a recorder rather than a real cycle.** The cut is in `web`, not in the supervisor's queue, whose wait is covered by M3's unit and contract rows. A recorder answering after 95 s (more than the 90 s ceiling) puts the same wait in front of `web` deterministically, in 97 s, without an E2EE stack and a slowed sync.
+- **Rows** (`tests/contract/m4-s1b/slow-answer.test.ts`; `web` and `web-neg` both run `DATA_API_GATEWAY=true` and `MCP_ENABLED=true`, on the recorder's network, with clients at the LAN peer):
+
+| Test ID | What | Negative control | Data level |
+|---|---|---|---|
+| `sa-static` | the image's Caddyfile has `timeouts { read_body_idle N }` with N at least 120 s (A21); removing the block changes the file | | the file itself |
+| `sa-gateway` | through `web`, at the same time: GET, POST and PUT `/api/*`, and POST `/mcp`, each answered after 95 s → 200 after at least 95 s | `sa-neg` | the recorder's echo: each request arrived once, with its method and path |
+| `sa-neg` | NEG, the same four through `web-neg` (the same image, its Caddyfile minus the `timeouts` block, so Caddy's defaults): POST and PUT `/api/*` and POST `/mcp` → **499 between 55 and 80 s**; the bodyless GET → 200 after 95 s | it **is** the control | statuses and timing windows, exact |
+
+- **RED-then-green.** `sa-neg` is the RED, rerun on every run: Caddy's defaults are the configuration before `683d086`, whose diff to `deploy/web/Caddyfile` is exactly that block plus its comment. Observed (arm64): `[{"GET /api/notes",200,95 s},{"POST /api/notes",499,60 s},{"PUT /api/notes/:id",499,60 s},{"POST /mcp",499,60 s}]`. Green is `sa-gateway` against the image's own file. The GET result confirms the cause: the abort needs an unread body, so GET gateway calls (most reads) were never cut; any write or MCP call was.
+- **Standing rule** (`docs/testing/strategy.md` §5): at every upstream pin bump and every Caddy bump, run the m4-s1b contract suite (`ac18-slow`, `sa-gateway`, `sa-neg`).
+
+## Results (VERIFY, arm64, the Pi, 2026-12-24)
+Head `119515c` (SE: `ae55f6b`, `9753e29`, `e9712a3`, `683d086`, `119515c`) plus QA's VERIFY additions (the slow-answer suite, the client's `all` step) in this commit. Logs are in `test-results/m4s1b-qa/verify/`; contract container logs are in `test-results/contract/m4-s1b/`.
+
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn test` | 192 of 192 suites, 1614 of 1614 tests (includes `packages/mcp/src/stdioConfig.test.ts`, `tests/unit/deploy/web-entrypoint-mcp.test.ts`, `tests/integration/m4-s1b/stdio.test.ts`), after the Caddyfile change | 263 s | `yarn-test.log` |
+| `corepack yarn lint` | clean (again after the VERIFY additions: `lint-final.log`) | | `lint.log` |
+| `node --test --test-reporter=spec --test-name-pattern 'M1-S1-T04' tests/acceptance/m1-s1/ac1-scaffold.test.mts` | pass (every package runs a real unit test file) | 257 s | `t04.log` |
+| `corepack yarn test:contract --verbose tests/contract/m4-s1b` | 13 of 13, first run | 700 s | `contract.log` |
+| `corepack yarn test:contract --verbose tests/contract/m4-s1b/slow-answer.test.ts` (after pinning `sa-neg`'s exact shape and A21's 120 s floor) | 3 of 3 | 200 s | `contract-slow2.log` |
+
+Per criterion:
+
+| Criterion (part) | Tests | Status | Duration |
+|---|---|---|---|
+| M4-AC1 through `web` | `ac1-web` | **PASS** | 16.3 s |
+| M4-AC18 gate (`MCP_PUBLIC=false`, the trusted peer gets the route-off 404, the supervisor sees nothing) | `ac18-gate` | **PASS** | 8.3 s |
+| M4-AC18 LAN peer → 200 | `ac18-lan` | **PASS** | 1.8 s |
+| M4-AC18 `MCP_PUBLIC=true` → 200, `no-store, no-transform` | `ac18-public` | **PASS** | 2.3 s |
+| M4-AC18 NEG: no token / forged Access JWT → 401 | `ac18-neg` | **PASS** | 2.3 s |
+| M4-AC18 Origin on both paths | `ac18-origin` | **PASS** | 3.9 s |
+| M4-AC18 rate limits on both paths | `ac18-rate` | **PASS** | 5.5 s |
+| R-M4 §6 header strip, `Cache-Control` | `ac18-strip` | **PASS** | 1.7 s |
+| R-M4 §6 / A6 §4 / A21 no cut on a slow answer (`/mcp`) | `ac18-slow` | **PASS** | 96.5 s |
+| A21 gateway twin, and its NEG | `sa-static`, `sa-gateway`, `sa-neg` | **PASS** | 0.01 s, 97.0 s, 96.6 s |
+| R-M4 §6 / CLAUDE.md no token in logs | `ac18-scan` | **PASS** | 0.9 s |
+| R-M4 §6, R-S1b §1, §3 web switches | `mcp-entry01`–`04` | **PASS** | in `yarn-test.log` |
+| M4-AC1 stdio (R-S1b §2) | `st00`–`st05h` (15 rows) | **PASS** | 49.7 s (suite) |
+| In-package tests (coordinator rule) | M1-S1-T04 | **PASS** | 257 s |
+
+- **x64:** CI on `119515c` is running (the coordinator will pass the results). This commit adds `slow-answer.test.ts`, which the next CI run carries.
+- **`tests/**` untouched by the SE:** `git log b0e4600..119515c -- tests/` is empty.
+- **Disputes:** none raised.
+
+### Review of the worklog's follow-ups
+- **"A published package needs a JS build" (M5):** agreed; it is already in the plan (S1). It belongs to the ci-cd-specialist's M5 packaging story; the M5 release smoke test (`npx` on both arches) catches it if it's missed.
+- **"`?token=` and the unreachable-URL `isError` text come with M4-S2":** agreed. Both are in Out of scope as M4-S2 plan items (R-S1b §4).
+- **"Rerun m3-s6/m3-s6c against the new `read_body_idle`":** agreed, and it's in progress on CI (the full regression on both runners, per the coordinator). QA reads those results before sign-off counts for x64.
+- **New, QA finding F1 (for the lead and the architect; not a test failure):** `parseDataApiUrl` also refuses a URL **with a path** (`must be scheme://host[:port] without a path`). R-S1b §2 forbids only a query, a fragment and user info, yet the worklog says "ADR deviations: None". It matters for stdio against our own gateway, which is reached through `web` at `/api` (R-M4 §1, A14): a user can't set `NOTESTEAD_DATA_API_URL=http://<web>:8080/api`. Either the architect confirms the tighter rule and says how stdio reaches the gateway (then QA adds a row pinning the refusal), or the SE allows a path prefix (then QA adds a row with a path and checks the calls keep it, in M4-S2 when calls exist). No S1b row covers either reading today.
+
+### QA sign-off (arm64)
+**Signed off on arm64** for M4-AC18 and M4-AC1's stdio and through-`web` parts: every row passes, with its negative controls, on the image as built. x64 is pending on CI. F1 is a follow-up for the architect's ruling; it doesn't block S1b.
+
 ## Questions
 Ruled by the architect in ADR-0004 R-S1b (2026-12-24), merged at `9060c46`. Each ruling is copied below with the QA change it caused.
 - **Q1, which env turns web's `/mcp` route on?** QA default: `MCP_ENABLED`, off by default, with `DATA_API_GATEWAY`'s values (W1).

@@ -8,6 +8,7 @@
 //                                    www-authenticate, cache-control}, body }
 //     options (M4-S1b): allHeaders: true returns every response header (names lower case, `date` left out, ADR-0003 A17 §1);
 //     timeoutMs (default 60000) bounds the request; the result then also carries elapsedMs.
+//   { op: 'all', steps }             the steps at the same time → an array of their results, in order.
 // Errors are reported with their message only (an SDK error carries the status and the server's text, never our headers).
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -51,6 +52,8 @@ const http = async step => {
 	}
 };
 
+const one = step => (step.op === 'sdk' ? sdk(step) : http(step));
 const results = [];
-for (const step of input.steps) results.push(step.op === 'sdk' ? await sdk(step) : await http(step));
+// { op: 'all', steps } runs its steps at the same time and gives one entry per step, in order (M4-S1b, the slow-answer rows).
+for (const step of input.steps) results.push(step.op === 'all' ? await Promise.all(step.steps.map(one)) : await one(step));
 process.stdout.write(`RESULT ${JSON.stringify(results)}\n`);
