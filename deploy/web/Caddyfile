@@ -24,6 +24,12 @@
 		trusted_proxies static {$TRUSTED_PROXIES}
 		trusted_proxies_strict
 		client_ip_headers {$CLIENT_IP_HEADER}
+		# Caddy 2.11 aborts a request whose body hasn't been read for `read_body_idle` (default 1m), and the proxy doesn't read it while it waits
+		# for the upstream: a call queued behind a sync cycle (CYCLE_QUEUE_TIMEOUT is up to 90 s, ADR-0003 A6 §4; the Cloudflare front waits
+		# 125 s) was cut at 60 s with a 499. Measured against a plain reverse_proxy; write_idle is not the cause. 150 s covers the longest wait.
+		timeouts {
+			read_body_idle 150s
+		}
 	}
 	# Rule 7 for Caddy's own error entries (they carry the request too).
 	log default {
