@@ -14,6 +14,10 @@
 //        Passes before §6 (the old rule refused every path); with up01 it proves the new rule is a prefix rule, not "any path".
 //   up05 NEG on an /api base the client refuses route paths that leave the prefix (`/../mcp`, `/%2e%2e/mcp`, `/%2E%2E/mcp`,
 //        `/.%2e/mcp`, `/notes/../../mcp`, `/./notes`) with a DataApiError, and sends no request. Control: up02 on the same base.
+//   up06 NEG (QA decision at VERIFY, beyond §6's text): an escaped slash or backslash in a route path (`/notes%2f..%2fmcp`,
+//        `/notes%2F..%2Fmcp`, `/notes%5c..%5cmcp`) is refused and nothing is sent. No route the client offers has free text in its
+//        path (route names and 32-hex ids only), and a server that decodes before routing would turn it into a `/` or `\`.
+//        Control: free text in the query (`/`, `%2f`, `\`, `..`) is sent, under /api/search, as the exact query value, token last.
 import { describe, expect, jest, test } from '@jest/globals';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -146,5 +150,26 @@ describe('M4-S1b R-S1b §6: the Data API URL path prefix (stdio config and data-
 			outcomes.push({ path, refused, sent: fetchMock.mock.calls.slice(before).map(([u]) => new URL(String(u)).pathname) });
 		}
 		expect(outcomes).toEqual(escapes.map(path => ({ path, refused: 'DataApiError', sent: [] })));
+	});
+
+	test('up06 NEG an escaped slash or backslash in a route path is refused and not sent; control: the same characters in the query are sent intact', async () => {
+		const { client, fetchMock, urls } = await recordingClient();
+		const escapes = ['/notes%2f..%2fmcp', '/notes%2F..%2Fmcp', '/notes%5c..%5cmcp', '/notes%5C..%5Cmcp'];
+		const outcomes: Record<string, unknown>[] = [];
+		for (const path of escapes) {
+			const before = fetchMock.mock.calls.length;
+			let refused = '';
+			try {
+				await client.get({ baseUrl: 'http://h:8080/api', token }, path);
+			} catch (error) {
+				refused = (error as Error).constructor.name;
+			}
+			outcomes.push({ path, refused, sent: fetchMock.mock.calls.length - before });
+		}
+		expect(outcomes).toEqual(escapes.map(path => ({ path, refused: 'DataApiError', sent: 0 })));
+		const text = 'a/b %2f c\\d ../x';
+		await client.get({ baseUrl: 'http://h:8080/api', token }, '/search', { query: text, fields: 'id' });
+		const sent = new URL(urls().pop() ?? 'http://invalid/');
+		expect({ path: sent.pathname, query: sent.searchParams.get('query'), last: [...sent.searchParams.keys()].pop() }).toEqual({ path: '/api/search', query: text, last: 'token' });
 	});
 });

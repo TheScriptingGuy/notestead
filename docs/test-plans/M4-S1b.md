@@ -172,7 +172,7 @@ Per criterion:
 - **New, QA finding F1 (for the lead and the architect; not a test failure; ruled in R-S1b §6, see below):** `parseDataApiUrl` also refuses a URL **with a path** (`must be scheme://host[:port] without a path`). R-S1b §2 forbids only a query, a fragment and user info, yet the worklog says "ADR deviations: None". It matters for stdio against our own gateway, which is reached through `web` at `/api` (R-M4 §1, A14): a user can't set `NOTESTEAD_DATA_API_URL=http://<web>:8080/api`. Either the architect confirms the tighter rule and says how stdio reaches the gateway (then QA adds a row pinning the refusal), or the SE allows a path prefix (then QA adds a row with a path and checks the calls keep it, in M4-S2 when calls exist). No S1b row covers either reading today.
 
 ### QA sign-off (arm64)
-**Superseded on 2026-12-24 by R-S1b §6:** S1b is open again for the path-prefix rows (RED3 below); a new VERIFY follows the SE's change. The text below was the sign-off for `119515c`.
+**Superseded on 2026-12-24 by R-S1b §6:** S1b was opened again for the path-prefix rows (RED3 below). See "QA sign-off (arm64), VERIFY 2". The text below was the sign-off for `119515c`.
 
 **Signed off on arm64** for M4-AC18 and M4-AC1's stdio and through-`web` parts: every row passes, with its negative controls, on the image as built. x64 is pending on CI. F1 is a follow-up for the architect's ruling; it doesn't block S1b.
 
@@ -190,6 +190,7 @@ Per criterion:
 | `up02` | on that base, `GET /notes {fields: id, limit: 1}` requests exactly `http://h:8080/api/notes?fields=id&limit=1&token=<T>`, with `token` the last parameter, directly and with the base from `loadStdioConfig` | `up05` | the recorded request URLs |
 | `up03` (GUARD) | a base without a path is unchanged (with and without a trailing `/`), and `/notes` goes to `<origin>/notes?…&token=<T>` | | as above |
 | `up04` (GUARD) | `…/api/../x`, `…/a%2Fb`, `…//api`, `…/./api`, `…/api\x`: `parseDataApiUrl` refuses each, naming the variable without echoing the value; the bin exits **64** for each with stdin open and nothing written, with one stderr line naming `NOTESTEAD_DATA_API_URL`, empty stdout and no token | it **is** `up01`'s control | exit code, stderr, stdout |
+| `up06` (NEG, QA decision at VERIFY 2) | an escaped slash or backslash in a route path (`/notes%2f..%2fmcp`, `%2F`, `%5c`, `%5C`) is refused and nothing is sent | control: the same characters (`/`, `%2f`, `\`, `..`) in the **query** of `GET /search` are sent intact, under `/api/search`, token last | the recorded requests |
 | `up05` (NEG) | on an `/api` base, the client refuses `/../mcp`, `/%2e%2e/mcp`, `/%2E%2E/mcp`, `/.%2e/mcp`, `/notes/../../mcp`, `/./notes` with a `DataApiError`, and **no request is sent** | control: `up02` on the same base is sent | the recorded requests: none |
 
 - **Why `up03` and `up04` pass before §6.** The old rule refused every path, so the bad prefixes were already refused. `up04` becomes a real check once `up01` passes: together they prove the new rule is a prefix rule, not "any path". `up04`'s `…/api\x` matters because WHATWG `URL` turns `\` into `/` for `http:`, so the check must read the raw string.
@@ -207,6 +208,34 @@ Base `437c944` (the lead's r1 APPROVE `2eb37f5` plus the R-S1b §6 merge). `core
 - `up05`: no path was refused, and each was **sent**. `/../mcp`, `/%2e%2e/mcp`, `/%2E%2E/mcp`, `/.%2e/mcp` and `/notes/../../mcp` were each requested as `/mcp`. Today's client lets a dot segment reach a different route, so the escape guard is needed even without a prefix.
 - `up03` and `up04` (both GUARD) pass.
 - `corepack yarn lint`: clean (`test-results/m4s1b-qa/lint3.log`).
+
+## Results, VERIFY 2 (arm64, the Pi, 2026-12-24, after R-S1b §6)
+Head `f7e6258` (SE: R-S1b §6) on `437c944`, plus `up06` in this commit. Logs are in `test-results/m4s1b-qa/verify2/`.
+- **`tests/**` untouched by the SE:** `git log 1e569bf..f7e6258 -- tests/` is empty.
+
+| Command | Result | Duration | Log |
+|---|---|---|---|
+| `corepack yarn test` | 193 of 193 suites, 1625 of 1625 tests | 254 s | `yarn-test.log` |
+| `corepack yarn lint` | clean, on the final tree with `up06` | | `lint-final.log` |
+| M1-S1-T04 (`node --test --test-reporter=spec --test-name-pattern 'M1-S1-T04' tests/acceptance/m1-s1/ac1-scaffold.test.mts`) | pass; it ran after `up06` was written | 273 s | `t04.log` |
+| `corepack yarn jest tests/unit/m4-s1b` | 7 of 7 (`up01`–`up06`) | | (console) |
+| `corepack yarn test:contract --verbose tests/contract/m4-s1b tests/contract/m4-s1a` | **19 of 19**: m4-s1a 6 of 6 (`ac1-http`, `ac2-auth`, `ac2-origin`, **`ac19-client`**, `ac2-rate`, `ac2-scan`); m4-s1b `web-route` 10 of 10 (**`ac1-web`** …); `slow-answer` 3 of 3 (`sa-neg` shape unchanged) | 776 s | `contract.log` |
+
+Both contract suites ran because the client change sits on the in-container path (`baseUrl` `http://127.0.0.1:8091`, no prefix). `ac19-client` (the 1 MiB write through `data-api-client`, read back directly) and `ac1-web` pass, so the text join didn't change that path.
+
+### The SE's extra refusal of `%2f`/`%5c` in route paths: accepted
+- **No route path the client sends legitimately contains an encoded slash or backslash.** Every route the client offers, now and in M4-S2's tools, is fixed route names plus item ids: `/notes/:id`, `/folders/:id`, `/tags/:id/notes`, `/notes/:id/tags/:tagId`, `/resources/:id/file`, `/search`, `/mcp`. Joplin ids are 32 hex characters. Free text (a search query, a title, a body) travels in the query (built with `searchParams`, separately from the path) or in the JSON body, never in the path.
+- **The risk it closes is real.** A server that decodes before routing turns `%2f` into `/` and `%5c` into `\`, which is the A14 §4 class (no normalising before the check) and the same reasoning as `%2e` in §6.
+  - Before `f7e6258`, the client sent `/notes%2f..%2fmcp` and `/notes%5c..%5cmcp` unchanged. QA probed the `1e569bf` client from a scratch copy: "sent as /notes%2f..%2fmcp".
+- **QA pins it** with `up06`: a NEG, plus the control that the same characters in the query are sent intact. A future M4-S2 tool that needs free text in a path segment would fail `up06` and must come back as a dispute; none is planned.
+- **The removed in-package row was the only case that became valid.** It was `http://h:1/x` in `stdioConfig.test.ts`'s bad-URL list, now a legal prefix. The SE added prefix rows next to it in both packages.
+- **One wording note for the lead (not a defect).** The client's refusal message for a bad base, `the base URL must be scheme://host[:port] with an optional plain path prefix`, is the client's own. It isn't the stdio message, which `up04` checks, so nothing user-facing changed.
+
+### QA sign-off (arm64), VERIFY 2
+**Signed off on arm64** at `f7e6258` (plus QA's `up06`) for M4-AC18, M4-AC1's stdio and through-`web` parts, and R-S1b §1–§3 and §6.
+- Every row passes, with its negative controls; the full suite, lint and M1-S1-T04 are green.
+- x64: CI on `f7e6258` is running (ci on `119515c` was green), and the coordinator will pass the results.
+- The §6 gateway contract row and §4's `isError` row are M4-S2 items (noted above).
 
 ## Questions
 Ruled by the architect in ADR-0004 R-S1b (2026-12-24), merged at `9060c46`. Each ruling is copied below with the QA change it caused.
