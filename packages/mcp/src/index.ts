@@ -12,11 +12,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { createDataApiClient } from 'data-api-client';
 import { createLimiter } from './rateLimit.ts';
+import { createRegistry } from './registry.ts';
 import { createSdkServer } from './sdkServer.ts';
 import type { InFlightBudget, McpConfig, McpTool, WithApi } from './sdkServer.ts';
 
-export type { ApiAccess, CallOptions, InFlightBudget, McpConfig, McpTool, ToolResult, WithApi } from './sdkServer.ts';
+export type { ApiAccess, CallOptions, InFlightBudget, McpConfig, McpTool, ToolContent, ToolResult, WithApi } from './sdkServer.ts';
+export { ToolError } from './sdkServer.ts';
 
 export interface McpServerOptions {
 	dataApi: WithApi;
@@ -25,13 +28,20 @@ export interface McpServerOptions {
 	log: (line: string) => void;
 	// The supervisor's one budget, shared with the gateway (R-M4 §6).
 	budget: InFlightBudget;
-	// The registry. Empty by default: S1a ships no tools (R-S1a §1).
+	// Replaces the S2 registry (tests of the transport and the limits). Absent: the ten tools of ADR-0004 Decision 2.
 	tools?: McpTool[];
+	// false (MCP_PASSTHROUGH=false): nothing is ever sent to upstream's `/mcp`; the REST fallback serves every tool. Default true.
+	passthrough?: boolean;
+	// ADR-0004 R-S2 §5: what the supervisor knows about its gate's refusals. The text of a refusal it recognises, else undefined.
+	describeRefusal?: (error: unknown) => string | undefined;
 	now?: () => number;
 }
 
 export interface McpServerHandle {
 	handle: (req: IncomingMessage, res: ServerResponse) => void;
+	// ADR-0004 R-S2 §2: ask upstream's `/mcp` for its tool list (one `withApi` call) and serve its descriptions from then on. false, and
+	// the previous list stays, when upstream does not answer or MCP_PASSTHROUGH is false. The supervisor calls it after each `server start`.
+	captureUpstream: () => Promise<boolean>;
 }
 
 // ADR-0008: request bodies are capped at 10 MiB; a request reserves 4 x its body (parsed JSON, the escaped copy and the SDK's
@@ -93,11 +103,12 @@ const knownMethods = new Set(['initialize', 'ping', 'tools/list', 'tools/call'])
 export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 	const { config, budget } = options;
 	const now = options.now ?? Date.now;
-	const registry = options.tools ?? [];
+	const s2 = createRegistry({ client: createDataApiClient(), passthrough: options.passthrough ?? true, dataApi: options.dataApi, log: options.log });
+	const currentTools = (): McpTool[] => options.tools ?? s2.tools();
 	const calls = createLimiter(config.callsPerMinute);
 	const writes = createLimiter(config.writesPerMinute);
 
-	const sdkServer = (): Server => createSdkServer({ tools: registry, readOnly: config.readOnly, dataApi: options.dataApi, log: options.log });
+	const sdkServer = (): Server => createSdkServer({ tools: currentTools(), readOnly: config.readOnly, dataApi: options.dataApi, log: options.log, describeRefusal: options.describeRefusal });
 
 	// The rate limits (R-S1a §3): every tools/call counts, a known write tool counts a second time; a batch is judged as a whole.
 	const rateLimited = (parsed: unknown): number | null => {
@@ -108,7 +119,7 @@ export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 			if (typeof message !== 'object' || message === null || (message as { method?: unknown }).method !== 'tools/call') continue;
 			callCount++;
 			const name = (message as { params?: { name?: unknown } }).params?.name;
-			if (registry.some(tool => tool.write && tool.name === name)) writeCount++;
+			if (currentTools().some(tool => tool.write && tool.name === name)) writeCount++;
 		}
 		if (callCount === 0) return null;
 		const t = now();
@@ -123,6 +134,7 @@ export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 		.map(m => (typeof m === 'object' && m !== null && typeof (m as { method?: unknown }).method === 'string' && knownMethods.has((m as { method: string }).method) ? (m as { method: string }).method : 'other')).join(',');
 
 	return {
+		captureUpstream: () => s2.captureUpstream(),
 		handle: (req, res) => {
 			let what = '-';
 			// One access line per request, without the path's query, the token or the body.

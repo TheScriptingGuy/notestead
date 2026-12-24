@@ -27,6 +27,8 @@ const tokenRule = 'must be one or more visible ASCII characters without spaces';
 export const parseDataApiUrl = (raw: string | undefined): string => {
 	const name = stdioEnvNames.url;
 	if (raw === undefined || raw === '') throw new StdioConfigError(`${name} is required: the Data API address, for example http://127.0.0.1:41184`);
+	// A backslash anywhere in the raw value: URL would turn it into `/` and the prefix would silently change (R-S1b §6).
+	if (raw.includes('\\')) throw new StdioConfigError(`${name} must not contain a backslash`);
 	let url: URL;
 	try {
 		url = new URL(raw);
