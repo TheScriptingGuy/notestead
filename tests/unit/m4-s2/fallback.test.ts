@@ -10,6 +10,9 @@
 //        and manage_tags.
 //   fb05 update_note's `append` concatenates with no separator (the S4 quirk upstream has); `body` replaces.
 //   fb06 delete_note moves to the trash: DELETE /notes/:id without `permanent`.
+//   fb07 (R-S2 §9) the CLI's error body never reaches a tool result: every REST answer is a 500 whose JSON `error` carries a marker
+//        (and, for read_note, a 404 whose body carries one): each tool's result is isError and holds no marker; the 404 still gives
+//        the fallback's own `Note not found: <id>`.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { toolTable } from '../../support/m4s2Tools.ts';
 import { mcpRequests, startS2, texts, tool, writeRequests } from './support.ts';
@@ -133,5 +136,28 @@ describe('M4-S2 REST fallback (unit, stub Data API, passthrough off)', () => {
 		await tool(s, 'delete_note', { id: note });
 		const deletes = writeRequests(s.stub).filter(r => r.method === 'DELETE');
 		expect(deletes.map(r => ({ path: r.path, permanent: r.query.permanent ?? null }))).toEqual([{ path: `/notes/${note}`, permanent: null }]);
+	});
+
+	test('fb07 (R-S2 §9) a CLI 500 or 404 body with a marker never appears in a fallback result; the 404 gives the fallback\'s own text', async () => {
+		s = await startS2({ passthrough: false });
+		const note = 'a0000000000000000000000000000007';
+		const args: Record<string, Record<string, unknown>> = {
+			search_notes: { query: 'x' }, read_note: { id: note }, read_image: { id: 'b0000000000000000000000000000007' }, list_notebooks: {}, list_tags: {},
+			create_note: { title: 'fb07', notebook_id: 'f0000000000000000000000000000007' }, update_note: { id: note, title: 'x' }, delete_note: { id: note }, manage_tags: { note_id: note, add: ['t'] }, create_notebook: { title: 'fb07' },
+		};
+		s.stub.set({ restAnswer: { status: 500, body: '{"error":"Error: SQLITE_ERROR at /data/profile/database.sqlite nstcli500marker"}' } });
+		const out: Record<string, unknown>[] = [];
+		for (const row of toolTable) {
+			const a = await tool(s, row.name, args[row.name]);
+			out.push({ name: row.name, isError: a.result?.isError === true, leaked: a.raw.includes('nstcli500marker') || a.raw.includes('SQLITE') });
+		}
+		s.stub.set({ restAnswer: { status: 404, body: '{"error":"Not Found nstcli404marker"}' } });
+		const missing = await tool(s, 'read_note', { id: note });
+		// Control: the stub really answered with the marker (the calls reached REST).
+		expect(s.stub.requests.filter(r => r.path !== '/mcp').length).toBeGreaterThan(0);
+		expect({ out, missing: { isError: missing.result?.isError, text: texts(missing), leaked: missing.raw.includes('nstcli404marker') } }).toEqual({
+			out: toolTable.map(row => ({ name: row.name, isError: true, leaked: false })),
+			missing: { isError: true, text: [`Note not found: ${note}`], leaked: false },
+		});
 	});
 });

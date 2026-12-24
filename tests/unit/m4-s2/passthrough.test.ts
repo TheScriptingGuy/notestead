@@ -2,6 +2,9 @@
 // registry of packages/mcp against the stub Data API (support.ts): the captured upstream list, the forward, the allow-list.
 //   pt00 harness control: the stub is what the rows assume: upstream tools/list holds the ten snapshot entries plus the never-served
 //        tools; `down` answers 500; REST POST then GET round-trips; a missing id is 404; every request is recorded.
+//   tt01 (R-S2 §2) the product's annotation table equals tests/support/m4s2Tools.ts (openWorldHint false on every tool), read through
+//        tools/list in every mode: the passthrough before and after a capture, and the fallback only; its write flags equal the
+//        table's: MCP_READ_ONLY lists exactly the table's read tools.
 //   pt01 before the first capture, tools/list serves the REST fallback's descriptors: exactly the ten allow-listed names, each with
 //        the annotations of the tool table; tools/list makes no request to upstream (the capture is not a request-time fetch).
 //   pt02 after captureUpstream() (true), tools/list serves upstream's entries verbatim (name, description, inputSchema; a description
@@ -21,7 +24,7 @@
 //        reaches REST, not /mcp.
 //   pt09 no token in any log line or response of the passthrough (R-M4 §1).
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { allowList, expectedEntry, loadSnapshot, neverServed, toolTable } from '../../support/m4s2Tools.ts';
+import { allowList, expectedEntry, loadSnapshot, neverServed, readTools, toolTable } from '../../support/m4s2Tools.ts';
 import { call, defaultUpstreamTools, isUnknownTool, listNames, mcpRequests, startS2, tool } from './support.ts';
 import type { S2UnderTest } from './support.ts';
 
@@ -61,6 +64,23 @@ describe('M4-S2 passthrough to upstream /mcp (unit, stub Data API)', () => {
 			read: { status: read.status, title: ((await read.json()) as { title: string }).title },
 			missing: missing.status, down: down.status, recorded: s.stub.requests.length,
 		}).toEqual({ names: [...loadSnapshot().tools.map(t => t.name), ...neverServed], read: { status: 200, title: 'pt00' }, missing: 404, down: 500, recorded: 5 });
+	});
+
+	test('tt01 (R-S2 §2) the annotations in every mode equal the tool table, openWorldHint false included; MCP_READ_ONLY lists exactly the read tools', async () => {
+		const table = Object.fromEntries(toolTable.map(t => [t.name, t.annotations]));
+		const annotations = async (u: S2UnderTest): Promise<Record<string, unknown>> => Object.fromEntries(((await call(u, 'tools/list')).result?.tools ?? []).map(t => [t.name, t.annotations]));
+		const seen: Record<string, unknown> = {};
+		s = await startS2();
+		seen.beforeCapture = await annotations(s);
+		expect(await s.capture()).toBe(true);
+		seen.afterCapture = await annotations(s);
+		await s.close();
+		s = await startS2({ passthrough: false });
+		seen.fallbackOnly = await annotations(s);
+		await s.close();
+		s = await startS2({ readOnly: true, passthrough: false });
+		seen.readOnly = Object.keys(await annotations(s)).sort();
+		expect(seen).toEqual({ beforeCapture: table, afterCapture: table, fallbackOnly: table, readOnly: [...readTools].sort() });
 	});
 
 	test('pt01 before the first capture, tools/list serves the fallback descriptors for exactly the ten names, with the table\'s annotations; no request to upstream', async () => {

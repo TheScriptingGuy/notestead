@@ -25,6 +25,8 @@ export interface StubRequest {
 export interface StoreItem {
 	id: string;
 	title: string;
+	mime?: string;
+	size?: number;
 	body?: string;
 	parent_id?: string;
 	is_todo?: number;
@@ -51,6 +53,9 @@ export interface Stub {
 	tags: Map<string, StoreItem>;
 	// tag id → note ids (POST /tags/:id/notes, DELETE /tags/:id/notes/:nid); upstream's list_tags lists only tags with notes.
 	tagNotes: Map<string, Set<string>>;
+	// resource id → its bytes (GET /resources/:id/file); the metadata is in `resources`.
+	resources: Map<string, StoreItem>;
+	files: Map<string, Buffer>;
 	set: (o: Partial<StubOptions>) => void;
 	close: () => Promise<void>;
 }
@@ -75,7 +80,9 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 	const folders = new Map<string, StoreItem>();
 	const tags = new Map<string, StoreItem>();
 	const tagNotes = new Map<string, Set<string>>();
-	const collection = (kind: string): Map<string, StoreItem> | undefined => ({ notes, folders, tags } as Record<string, Map<string, StoreItem>>)[kind];
+	const resources = new Map<string, StoreItem>();
+	const files = new Map<string, Buffer>();
+	const collection = (kind: string): Map<string, StoreItem> | undefined => ({ notes, folders, tags, resources } as Record<string, Map<string, StoreItem>>)[kind];
 
 	const handler = (req: IncomingMessage, res: ServerResponse, raw: string): void => {
 		const url = new URL(req.url ?? '/', 'http://stub');
@@ -113,6 +120,12 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 			if (id && sub) {
 				if (!items.get(id)) return send(res, 404, { error: 'Not Found' });
 				const nid = url.pathname.split('/')[4];
+				if (kind === 'resources' && sub === 'file' && req.method === 'GET') {
+					const bytes = files.get(id) ?? Buffer.alloc(0);
+					res.writeHead(200, { 'Content-Type': items.get(id)?.mime ?? 'application/octet-stream', 'Content-Length': bytes.length });
+					res.end(bytes);
+					return;
+				}
 				if (kind === 'tags' && sub === 'notes') {
 					const set = tagNotes.get(id) ?? new Set<string>();
 					tagNotes.set(id, set);
@@ -160,7 +173,7 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address() as AddressInfo;
 	return {
-		url: `http://127.0.0.1:${port}`, requests, notes, folders, tags, tagNotes,
+		url: `http://127.0.0.1:${port}`, requests, notes, folders, tags, tagNotes, resources, files,
 		set: o => {
 			opts = { ...opts, ...o };
 		},
@@ -202,6 +215,8 @@ export interface S2Options {
 	reject?: () => Error | undefined;
 	// Injected tools (the S1a `tools` option) instead of the S2 registry: isolates a rule from the registry (rt05).
 	tools?: McpTool[];
+	// ADR-0004 R-S2 §5: the refusal mapper the supervisor injects (absent: every error is `Internal error`).
+	describeRefusal?: (error: unknown) => string | undefined;
 }
 
 export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
@@ -227,6 +242,7 @@ export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
 		budget: { tryReserve: () => true, release: () => undefined, inFlight: () => 0 },
 		...(opts.passthrough === undefined ? {} : { passthrough: opts.passthrough }),
 		...(opts.tools ? { tools: opts.tools } : {}),
+		...(opts.describeRefusal ? { describeRefusal: opts.describeRefusal } : {}),
 	});
 	const server = createServer((req, res) => handle.handle(req, res));
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

@@ -1,9 +1,11 @@
 // M4-AC3's settings and M4-AC4's snapshot gate at the unit layer (docs/test-plans/M4-S2.md; ADR-0004 Decision 2). The real
 // config loader and `importSettings` of packages/headless (the JSON `config --import` applies on every start).
-//   se01 with MCP on (an mcp_token secret), the import sets `mcp.enabled: true` and exactly the ten allow-listed
-//        `ai.tool.<id>.enabled: true`; no other `ai.*` key is true, `ai.tool.semantic_search_notes.enabled` is not true.
-//   se02 with MCP_PASSTHROUGH=false (plan Q1, the "forced false" switch of M4-AC4), `mcp.enabled` is false and no `ai.tool.*`
-//        key is true; MCP itself stays on (the fallback serves). With MCP off (no mcp_token), `mcp.enabled` is false.
+//   se01 with MCP on (an mcp_token secret), the import's `mcp.enabled`/`ai.*` part is exactly: `mcp.enabled: true`, the ten
+//        allow-listed `ai.tool.<id>.enabled: true`, `ai.tool.semantic_search_notes.enabled: false` (R-S2 §3); and no key names an
+//        editor tool (the CLI has no such setting: naming one makes the whole import fail).
+//   se02 (R-S2 §1, §3) with MCP_PASSTHROUGH=false, and with MCP off (no mcp_token): `mcp.enabled: false`, every allow-listed
+//        `ai.tool.<id>.enabled: false` explicitly, `semantic_search_notes` false, no editor key; with the switch, MCP itself stays
+//        on (the fallback serves). The planted-profile half (a profile with them true is corrected) is integration `se05`.
 //   se03 MCP_PASSTHROUGH takes the switch values (unset, empty, true, false); anything else refuses the start (ConfigError naming
 //        the variable).
 //   se04 GUARD the snapshot gate (M4-AC4): a reviewed snapshot exists for the PINNED CLI version
@@ -15,7 +17,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
-import { allowList, loadSnapshot, pinnedCliVersion, snapshotPath } from '../../support/m4s2Tools.ts';
+import { allowList, loadSnapshot, neverServedSettings, noSettingKeys, pinnedCliVersion, snapshotPath } from '../../support/m4s2Tools.ts';
 
 interface HeadlessConfigModule {
 	loadConfig: (env: NodeJS.ProcessEnv, secretsDir?: string) => Record<string, unknown>;
@@ -30,7 +32,6 @@ const load = async (): Promise<{ loadConfig: HeadlessConfigModule['loadConfig'];
 });
 
 const aiKeys = (s: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(s).filter(([k]) => k === 'mcp.enabled' || k.startsWith('ai.')));
-const enabledTools = (s: Record<string, unknown>): string[] => Object.entries(s).filter(([k, v]) => /^ai\.tool\..+\.enabled$/.test(k) && v === true).map(([k]) => k.slice('ai.tool.'.length, -'.enabled'.length)).sort();
 
 describe('M4-S2 upstream MCP settings and the snapshot gate (unit)', () => {
 	let dir = '';
@@ -44,26 +45,32 @@ describe('M4-S2 upstream MCP settings and the snapshot gate (unit)', () => {
 	const base = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'user@example.com' };
 	const withMcp = (): void => writeFileSync(join(dir, 'mcp_token'), `${'a'.repeat(40)}\n`);
 
-	test('se01 with MCP on, the import enables mcp.enabled and exactly the ten allow-listed ai.tool.<id>.enabled', async () => {
+	// R-S2 §3: the exact `mcp.enabled` / `ai.*` part of an import, for a mode. Explicit values, true or false.
+	const aiPart = (on: boolean): Record<string, boolean> => ({
+		'mcp.enabled': on,
+		...Object.fromEntries(allowList.map(n => [`ai.tool.${n}.enabled`, on])),
+		...Object.fromEntries(neverServedSettings.map(n => [`ai.tool.${n}.enabled`, false])),
+	});
+
+	test('se01 with MCP on, the import sets mcp.enabled and the ten allow-listed ai.tool.<id>.enabled true, semantic_search_notes false, no editor-tool key', async () => {
 		const { loadConfig, importSettings } = await load();
 		withMcp();
 		const settings = importSettings(loadConfig(base, dir), 'b'.repeat(64), 41184);
-		const ai = aiKeys(settings);
-		expect({ mcpEnabled: ai['mcp.enabled'], tools: enabledTools(settings), semantic: ai['ai.tool.semantic_search_notes.enabled'] === true, otherTrue: Object.entries(ai).filter(([k, v]) => v === true && k !== 'mcp.enabled' && !allowList.some(n => k === `ai.tool.${n}.enabled`)).map(([k]) => k) })
-			.toEqual({ mcpEnabled: true, tools: [...allowList].sort(), semantic: false, otherTrue: [] });
+		expect({ ai: aiKeys(settings), editorKeys: Object.keys(settings).filter(k => noSettingKeys.some(n => k.includes(n))) }).toEqual({ ai: aiPart(true), editorKeys: [] });
 	});
 
-	test('se02 MCP_PASSTHROUGH=false forces mcp.enabled false with no ai.tool enabled, MCP stays on; with MCP off, mcp.enabled is false', async () => {
+	test('se02 (R-S2 §3) MCP_PASSTHROUGH=false, and MCP off: the import sets mcp.enabled and every allow-listed ai.tool.<id>.enabled explicitly false, semantic_search_notes false, no editor-tool key; MCP stays on with the switch', async () => {
 		const { loadConfig, importSettings } = await load();
 		withMcp();
 		const forced = loadConfig({ ...base, MCP_PASSTHROUGH: 'false' }, dir);
 		const forcedSettings = importSettings(forced, 'b'.repeat(64), 41184);
 		rmSync(join(dir, 'mcp_token'));
 		const offSettings = importSettings(loadConfig(base, dir), 'b'.repeat(64), 41184);
+		const editor = (x: Record<string, unknown>): string[] => Object.keys(x).filter(k => noSettingKeys.some(n => k.includes(n)));
 		expect({
-			forced: { mcpOn: forced.mcpEnabled, mcpEnabled: forcedSettings['mcp.enabled'], tools: enabledTools(forcedSettings) },
-			off: { mcpEnabled: offSettings['mcp.enabled'], tools: enabledTools(offSettings) },
-		}).toEqual({ forced: { mcpOn: true, mcpEnabled: false, tools: [] }, off: { mcpEnabled: false, tools: [] } });
+			forced: { mcpOn: forced.mcpEnabled, ai: aiKeys(forcedSettings), editorKeys: editor(forcedSettings) },
+			off: { ai: aiKeys(offSettings), editorKeys: editor(offSettings) },
+		}).toEqual({ forced: { mcpOn: true, ai: aiPart(false), editorKeys: [] }, off: { ai: aiPart(false), editorKeys: [] } });
 	});
 
 	test('se03 MCP_PASSTHROUGH accepts unset, empty, true and false; anything else refuses the start naming the variable', async () => {

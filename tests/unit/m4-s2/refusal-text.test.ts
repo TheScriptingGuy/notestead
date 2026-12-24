@@ -1,19 +1,20 @@
-// R-M4 §2 refusal texts at the unit layer (docs/test-plans/M4-S2.md, carry-forward 4; M4-AC20/AC21's text rule). withApi rejects
-// with the gate's OWN error objects (packages/headless/src/apiQueue.ts SyncingError and ShuttingDownError, constructed here exactly
-// as the gate does), and the MCP tool result must be an isError result (HTTP 200) with the error's text then ` Nothing was
-// changed.`. Today every gate error is `Internal error` (sdkServer.ts).
+// R-M4 §2 refusal texts at the unit layer, with ADR-0004 R-S2 §5's seam (docs/test-plans/M4-S2.md, carry-forward 4; M4-AC20/AC21's
+// text rule). `createMcpServer({ describeRefusal })`: the supervisor injects a mapper that recognises the gate's classes by
+// `instanceof` and returns the refusal's first part; `mcp` appends ` Nothing was changed.`; `undefined` (or no mapper) gives the
+// fixed `Internal error`. withApi rejects with the gate's OWN error objects (packages/headless/src/apiQueue.ts), constructed as the
+// gate does. Today every gate error is `Internal error` (sdkServer.ts).
 //   rt01 SyncingError(12) → `Notestead is syncing with the Joplin Server; retry in 12 s. Nothing was changed.`
 //   rt02 the search hold, SyncingError(7, 'The search index is still catching up after the sync') →
 //        `The search index is still catching up after the sync; retry in 7 s. Nothing was changed.` (M4-AC21's exact text)
 //   rt03 ShuttingDownError → `Notestead is shutting down. Nothing was changed.`
 //   rt04 control: any other error (a TypeError naming internals) → `Internal error`, never the error's text.
-//   Each in both modes, HTTP 200 and a JSON-RPC result (never a JSON-RPC error).
-//   rt06 (R-S1b §6) the REST fallback maps the gateway's 503 answers the same way: `{"error":"The gateway is busy with other large
-//        requests; retry in 5 s"}` (Retry-After: 5) and `{"error":"Notestead is syncing with the Joplin Server; retry in 12 s"}` →
-//        isError with that text plus ` Nothing was changed.`, for a read and a write tool. Control: a 500 whose body names internals →
-//        `Internal error`, the body not relayed.
-//   rt05 the same mapping for an injected tool (the S1a `tools` option), read and write: the rule lives in the server, not in
-//        the S2 registry. Today: `Internal error` for all four.
+//   rt01–rt04 in both modes with the supervisor's real mapper (headless `describeRefusal`), HTTP 200 and a JSON-RPC result.
+//   rt05 (R-S2 §5, the `mcp` row) an injected tool, read and write: an injected mapper's text plus the suffix is the result; a mapper
+//        answering undefined gives `Internal error`; with NO mapper even the gate's real SyncingError gives `Internal error` (mcp
+//        recognises nothing by itself: no duck typing).
+//   rt06 (R-S2 §5, NEG of duck typing) in the supervisor's server (fallback, the real mapper), a Data API answer of 503 with a JSON
+//        `error` (the gateway's shape) or a 500 naming internals is not a refusal: `Internal error`, the body not relayed. (stdio's own
+//        mapper for the gateway's 503s is `sd02`.)
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
@@ -25,8 +26,15 @@ import type { McpTool } from '../m4-s1a/support.ts';
 interface GateModule {
 	SyncingError: new (retryAfter: number, what?: string) => Error;
 	ShuttingDownError: new () => Error;
+	describeRefusal?: (error: unknown) => string | undefined;
 }
 const gate = async (): Promise<GateModule> => (await import(join(findRepoRoot(), 'packages', 'headless', 'src', 'apiQueue.ts'))) as GateModule;
+// The supervisor's mapper (plan §Seams M6: exported by packages/headless/src/apiQueue.ts beside the classes it recognises).
+const supervisorMapper = async (): Promise<(error: unknown) => string | undefined> => {
+	const m = await gate();
+	if (typeof m.describeRefusal !== 'function') throw new Error('Missing seam (M4-S2 plan §Seams M6, ADR-0004 R-S2 §5): packages/headless/src/apiQueue.ts exports no describeRefusal(error): string | undefined');
+	return m.describeRefusal;
+};
 
 describe('M4-S2 R-M4 §2 refusal texts (unit)', () => {
 	let s: S2UnderTest | undefined;
@@ -35,46 +43,55 @@ describe('M4-S2 R-M4 §2 refusal texts (unit)', () => {
 		s = undefined;
 	});
 
-	test('rt05 the mapping holds for injected tools too (read and write): the rule is the server\'s, not the registry\'s', async () => {
-		const { SyncingError, ShuttingDownError } = await gate();
+	test('rt05 (R-S2 §5) an injected mapper\'s text plus the suffix is the result; undefined is "Internal error"; no mapper: even a real SyncingError is "Internal error"', async () => {
+		const { SyncingError } = await gate();
+		class NstRefusal extends Error {}
 		let next: Error | undefined;
 		const injected = (name: string, write: boolean): McpTool => ({
 			name, description: name, inputSchema: { type: 'object', properties: {} }, write,
 			run: async () => ({ content: [{ type: 'text' as const, text: 'ran' }] }),
 		});
-		s = await startS2({ reject: () => next, tools: [injected('nst_read', false), injected('nst_write', true)] });
-		const cases: [Error, string, string][] = [
-			[new SyncingError(12), 'nst_read', refusalText('Notestead is syncing with the Joplin Server; retry in 12 s')],
-			[new SyncingError(7, 'The search index is still catching up after the sync'), 'nst_read', refusalText('The search index is still catching up after the sync; retry in 7 s')],
-			[new ShuttingDownError(), 'nst_write', refusalText('Notestead is shutting down')],
-			[new TypeError('nstleak'), 'nst_write', 'Internal error'],
-		];
+		const tools = [injected('nst_read', false), injected('nst_write', true)];
+		s = await startS2({ reject: () => next, tools, describeRefusal: e => (e instanceof NstRefusal ? `nst mapped refusal ${e.message}` : undefined) });
 		const out: Record<string, unknown>[] = [];
-		for (const [error, name] of cases) {
+		for (const [error, name] of [[new NstRefusal('one'), 'nst_read'], [new NstRefusal('two'), 'nst_write'], [new TypeError('nstleak'), 'nst_write']] as [Error, string][]) {
 			next = error;
 			const a = await tool(s, name);
-			out.push({ name, status: a.status, isError: a.result?.isError, text: texts(a) });
+			out.push({ name, status: a.status, isError: a.result?.isError, text: texts(a), leaked: a.raw.includes('nstleak') });
 		}
-		expect(out).toEqual(cases.map(([, name, want]) => ({ name, status: 200, isError: true, text: [want] })));
+		await s.close();
+		s = await startS2({ reject: () => next, tools });
+		next = new SyncingError(12);
+		const unmapped = await tool(s, 'nst_read');
+		expect({ out, unmapped: { isError: unmapped.result?.isError, text: texts(unmapped) } }).toEqual({
+			out: [
+				{ name: 'nst_read', status: 200, isError: true, text: ['nst mapped refusal one. Nothing was changed.'], leaked: false },
+				{ name: 'nst_write', status: 200, isError: true, text: ['nst mapped refusal two. Nothing was changed.'], leaked: false },
+				{ name: 'nst_write', status: 200, isError: true, text: ['Internal error'], leaked: false },
+			],
+			unmapped: { isError: true, text: ['Internal error'] },
+		});
 	});
 
-	test('rt06 (R-S1b §6) the fallback maps the gateway\'s 503 bodies to their text plus " Nothing was changed."; control: a 500 is "Internal error"', async () => {
-		s = await startS2({ passthrough: false });
-		const cases: [{ status: number; body: string; headers?: Record<string, string> }, string][] = [
-			[{ status: 503, body: '{"error":"The gateway is busy with other large requests; retry in 5 s"}', headers: { 'Retry-After': '5' } }, refusalText('The gateway is busy with other large requests; retry in 5 s')],
-			[{ status: 503, body: '{"error":"Notestead is syncing with the Joplin Server; retry in 12 s"}', headers: { 'Retry-After': '12' } }, refusalText('Notestead is syncing with the Joplin Server; retry in 12 s')],
-			[{ status: 500, body: '{"error":"SQLITE_BUSY /data/profile/database.sqlite nstleak"}' }, 'Internal error'],
+	test('rt06 (R-S2 §5 NEG) in the supervisor\'s server a Data API 503 with a JSON error, or a 500, is not a refusal: "Internal error", nothing relayed', async () => {
+		s = await startS2({ passthrough: false, describeRefusal: await supervisorMapper() });
+		const answers = [
+			{ status: 503, body: '{"error":"The gateway is busy with other large requests; retry in 5 s nstleak"}', headers: { 'Retry-After': '5' } },
+			{ status: 503, body: '{"error":"Notestead is syncing with the Joplin Server; retry in 12 s nstleak"}', headers: { 'Retry-After': '12' } },
+			{ status: 500, body: '{"error":"SQLITE_BUSY /data/profile/database.sqlite nstleak"}' },
 		];
 		const out: Record<string, unknown>[] = [];
 		const want: Record<string, unknown>[] = [];
-		for (const [answer, expected] of cases) {
+		for (const answer of answers) {
 			s.stub.set({ restAnswer: answer });
 			for (const [name, args] of [['list_notebooks', {}], ['create_notebook', { title: 'rt06' }]] as [string, Record<string, unknown>][]) {
 				const a = await tool(s, name, args);
 				out.push({ status: answer.status, name, http: a.status, isError: a.result?.isError, text: texts(a), leaked: a.raw.includes('nstleak') });
-				want.push({ status: answer.status, name, http: 200, isError: true, text: [expected], leaked: false });
+				want.push({ status: answer.status, name, http: 200, isError: true, text: ['Internal error'], leaked: false });
 			}
 		}
+		// Control: the stub really answered (the calls reached REST).
+		expect(s.stub.requests.filter(r => r.path !== '/mcp').length).toBeGreaterThan(0);
 		expect(out).toEqual(want);
 	});
 
