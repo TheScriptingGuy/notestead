@@ -28,6 +28,8 @@ export interface SupervisorConfig {
 	mcpToken: string;
 	mcpAllowedOrigins: string[];
 	mcpReadOnly: boolean;
+	// ADR-0008 (O20 = B), R-S7 §3: true lets MCP bodies hold https images and embeds; https links are always allowed.
+	mcpAllowRemoteLinks: boolean;
 	// ADR-0004 R-S2 §1: false (MCP_PASSTHROUGH=false) serves the MCP tools through the REST fallback only; upstream's `/mcp` is off.
 	mcpPassthrough: boolean;
 	// Whole seconds; validated whether or not MCP is on.
@@ -208,6 +210,7 @@ export const loadConfig = (
 		mcpToken,
 		mcpAllowedOrigins: parseOrigins(env, 'MCP_ALLOWED_ORIGINS'),
 		mcpReadOnly: parseFlag(env, 'MCP_READ_ONLY'),
+		mcpAllowRemoteLinks: parseFlag(env, 'MCP_ALLOW_REMOTE_LINKS'),
 		mcpPassthrough: parseSwitchDefaultOn(env, 'MCP_PASSTHROUGH'),
 		mcpSyncWaitMaxS: parseSeconds(env, 'MCP_SYNC_WAIT_MAX'),
 		mcpRateLimitCalls: parseRateLimit(env, 'MCP_RATE_LIMIT_CALLS', 60),
