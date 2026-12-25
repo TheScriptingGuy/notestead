@@ -15,7 +15,7 @@ const valid = readFileSync(validDns2Fixture, 'utf8');
 const invalidDir = join(dns2Fixtures, 'invalid');
 
 describe('DNS2-AC1 runner evidence step', () => {
-	it('dns2-a1-01 e2e.yml has the read-only step runner-dns-evidence after podman and before contract, written to the rule', () => {
+	it('dns2-a1-01 e2e.yml has the read-only step runner-dns-evidence after podman and before its first test step (contract or e2e; M4-CI1 A7), written to the rule', () => {
 		const violations = checkRunnerEvidenceStep(readFileSync(e2eWorkflow, 'utf8'));
 		assert.deepEqual(violations, [], `.github/workflows/e2e.yml (docs/test-plans/DNS-2.md dns2-a1-01):\n${describeViolations(violations)}`);
 	});

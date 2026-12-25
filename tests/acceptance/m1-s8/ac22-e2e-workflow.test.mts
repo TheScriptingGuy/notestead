@@ -42,6 +42,8 @@ interface Job {
 	id: string;
 	runners: string[];
 	needs: string[];
+	// matrix.shard of a contract shard job (M4-CI1, ADR-0007 A7); [] elsewhere
+	shards: string[];
 	steps: Step[];
 	timeoutMinutes?: unknown;
 	permissions: unknown;
@@ -79,7 +81,8 @@ const loadWorkflow = (file: string): { doc: Dict; jobs: Job[] } => {
 			env: { ...jobEnv, ...envOf(s.env) },
 		}));
 		const needs = Array.isArray(raw.needs) ? raw.needs.map(n => str(n) ?? '') : str(raw.needs) ? [str(raw.needs) ?? ''] : [];
-		jobs.push({ workflow: file, id, runners: jobRunners, needs, steps, timeoutMinutes: raw['timeout-minutes'], permissions: raw.permissions });
+		const shards = Array.isArray(matrix.shard) ? (matrix.shard as unknown[]).map(v => str(v) ?? '') : [];
+		jobs.push({ workflow: file, id, runners: jobRunners, needs, shards, steps, timeoutMinutes: raw['timeout-minutes'], permissions: raw.permissions });
 	}
 	return { doc, jobs };
 };
@@ -98,8 +101,17 @@ const playwrightCommands = (step: Step): string[][] => commands(step.run).filter
 	const t = tokens(c);
 	return t.slice(t.indexOf('test') + 1);
 });
+// M4-CI1 W2: a shard step's file list comes from the shard map (`--runTestsByPath $(node … files "${{ matrix.shard }}")`). It is
+// removed before tokenizing (it is not a Jest regex), and the step covers what the script lists for each shard of its job.
+const shardFileList = /\$\(\s*node\s+\.github\/scripts\/contract-shards\.ts\s+files\s+"?\$\{\{\s*matrix\.shard\s*\}\}"?\s*\)/;
+const isShardStep = (step: Step): boolean => shardFileList.test(step.run ?? '');
+const shardFiles = (shard: string): string[] => {
+	const r = spawnSync(process.execPath, [join(repoRoot, '.github', 'scripts', 'contract-shards.ts'), 'files', shard], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+	assert.equal(r.status, 0, `node .github/scripts/contract-shards.ts files ${shard} exited ${r.status}: ${r.stdout}${r.stderr}`);
+	return r.stdout.split('\n').map(l => l.trim()).filter(Boolean);
+};
 const contractCommands = (step: Step): string[][] => commands(step.run).filter(c => /\btest:contract\b|jest\s+(-c|--config)[ =]jest\.contract\.config\.js/.test(c)).map(c => {
-	const t = tokens(c);
+	const t = tokens(c.replace(shardFileList, ' '));
 	const at = t.findIndex(x => x === 'test:contract' || x.startsWith('jest.contract.config') || x.endsWith('jest.contract.config.js'));
 	return t.slice(at + 1);
 });
@@ -188,11 +200,16 @@ describe('M1-AC22 e2e.yml (static)', () => {
 				assert.deepEqual(bad, [], `${where(job, step)} narrows the run`);
 				assert.ok(args.includes('--json') && args.some(a => a.startsWith('--outputFile=test-results/') || a === '--outputFile'), `${where(job, step)}: no Jest JSON results under test-results/ (--json --outputFile=test-results/…)`);
 				const fs = filters(args, jestValued);
-				if (contractFiles().some(f => f.startsWith('tests/contract/m1-s7/') && covers(fs, f))) {
+				if (contractFiles().some(f => f.startsWith('tests/contract/m1-s7/') && (isShardStep(step) ? job.shards.some(sh => shardFiles(sh).includes(f)) : covers(fs, f)))) {
 					assert.ok((step.env.NOTESTEAD_WEB_ARTIFACT ?? '') !== '', `${where(job, step)} runs tests/contract/m1-s7 without NOTESTEAD_WEB_ARTIFACT`);
 				}
+				if (isShardStep(step)) {
+					assert.ok(args.includes('--runTestsByPath'), `${where(job, step)}: a shard's file list needs --runTestsByPath (M4-CI1 W2)`);
+					assert.deepEqual(fs, [], `${where(job, step)}: a shard step passes no other path filter`);
+				}
 			}
-			const missing = contractFiles().filter(f => !cs.some(c => covers(filters(c.args, jestValued), f)));
+			const coveredBy = (c: { job: Job; step: Step; args: string[] }, f: string): boolean => (isShardStep(c.step) ? c.job.shards.some(sh => shardFiles(sh).includes(f)) : covers(filters(c.args, jestValued), f));
+			const missing = contractFiles().filter(f => !cs.some(c => coveredBy(c, f)));
 			assert.deepEqual(missing, [], `contract test files not run on ${runner}`);
 		});
 

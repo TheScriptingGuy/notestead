@@ -1,0 +1,42 @@
+{
+ "runners": [
+  "ubuntu-26.04",
+  "ubuntu-26.04-arm"
+ ],
+ "shards": [
+  {
+   "name": "a",
+   "paths": [
+    "tests/contract/m1-s4/",
+    "tests/contract/m1-s6/",
+    "tests/contract/m2-s12a/",
+    "tests/contract/m3-f4/",
+    "tests/contract/m3-s1/",
+    "tests/contract/m3-s2/",
+    "tests/contract/m3-s4/",
+    "tests/contract/m3-s5/",
+    "tests/contract/m3-s6d/",
+    "tests/contract/m3-s8/",
+    "tests/contract/m3-s9/",
+    "tests/contract/m4-s2/"
+   ]
+  },
+  {
+   "name": "b",
+   "paths": [
+    "tests/contract/dns-1/",
+    "tests/contract/dns-2/",
+    "tests/contract/m1-s5/",
+    "tests/contract/m1-s6a/",
+    "tests/contract/m1-s7/",
+    "tests/contract/m2-s8/",
+    "tests/contract/m3-s3/",
+    "tests/contract/m3-s6/",
+    "tests/contract/m3-s6c/",
+    "tests/contract/m3-s7/",
+    "tests/contract/m4-s1a/",
+    "tests/contract/m4-s1b/"
+   ]
+  }
+ ]
+}
