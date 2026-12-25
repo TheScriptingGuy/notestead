@@ -170,6 +170,9 @@ export interface BootOptions {
 	secrets: Secret[];
 	// More secret files by name (M4-S2: `mcp_token`, `gateway_token`), written as given (no newline added).
 	extraSecrets?: Record<string, string>;
+	// The CLI entry point the runner starts (default: the real pinned CLI). M4-S6: tests/fixtures/m3-s2/slow-cli.mjs, the real CLI with
+	// an artificially slow `sync` (its control file is <dir>/slow-cli.json, next to the profile).
+	binPath?: string;
 }
 
 export const bootSupervisor = async (hs: HeadlessStack, opts: BootOptions, running: Running[]): Promise<Running> => {
@@ -188,11 +191,11 @@ export const bootSupervisor = async (hs: HeadlessStack, opts: BootOptions, runni
 	if (opts.master) redactor.addSecret(opts.master.value);
 	mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 	// The runner's own log goes to `lines` unredacted by the test: what the supervisor wrote is what is scanned (NEG).
-	const runner = new CliRunner({ nodePath: process.execPath, binPath: realCli, profileDir, redactor, log: line => lines.push(`${new Date().toISOString()} ${line}`), env: process.env });
+	const runner = new CliRunner({ nodePath: process.execPath, binPath: opts.binPath ?? realCli, profileDir, redactor, log: line => lines.push(`${new Date().toISOString()} ${line}`), env: process.env });
 	const port = await freePort();
 	const sup = await runSupervisor({
 		env: { JOPLIN_SERVER_URL: `http://127.0.0.1:${hs.web.internalPort}/joplin-server`, JOPLIN_USERNAME: opts.user.email, PATH: process.env.PATH, HOME: process.env.HOME, SYNC_INTERVAL: '3600', WRITE_DEBOUNCE: '3600', ...(opts.env ?? {}) },
-		cliBinPath: realCli,
+		cliBinPath: opts.binPath ?? realCli,
 		cli: recording(runner, events, opts.master?.value ?? null),
 		secretsDir,
 		profileDir,

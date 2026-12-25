@@ -12,7 +12,9 @@ export const labelGrammar = /^(?:target:(?:unreachable|http|auth|rate-limited):[
 
 // M3-AC9: the keys `/status` always carries, and the two it carries only sometimes (`reason` exactly while `state` is
 // `degraded`, M3-AC22; `outageSince` exactly while the Data API is down after the first success, A7 §5).
-export const alwaysKeys = ['state', 'apiUp', 'cliVersion', 'syncVersion', 'searchReady', 'lastSync', 'lastSuccessAt', 'nextSyncAt', 'queuedRequests', 'outageMsP50', 'outageMsP95'] as const;
+// `cycle` (ADR-0004 R-M4 §2, M4-S6): the number of the last cycle started since the supervisor started, an integer from 0, always present
+// (an additive key: M3-AC9's keys are unchanged).
+export const alwaysKeys = ['state', 'apiUp', 'cliVersion', 'syncVersion', 'searchReady', 'lastSync', 'lastSuccessAt', 'nextSyncAt', 'queuedRequests', 'outageMsP50', 'outageMsP95', 'cycle'] as const;
 export const optionalKeys = ['reason', 'outageSince'] as const;
 
 // M3-AC22 (A10 §4, A11 §4): the reasons a `degraded` state can carry.
