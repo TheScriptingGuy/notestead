@@ -6,9 +6,11 @@
 //   hm02 NEG: a 500 on the POST itself (nothing made) is `Internal error`, as before; no note exists.
 //   hm03 manage_tags: one tag attached, then a 500 creating the next → exactly `Tags hm03a were changed on note <id>; hm03b were not:
 //        Internal error. Call manage_tags again for the rest.`
-//   hm04 (VERIFY, follow-up (a)) manage_tags with one new tag: POST /tags created it, then attaching it answers 500. A write succeeded (the
-//        tag exists), so by M4-AC24 the result must not say "Nothing was changed"; it is isError and names the tag. The exact text is the
-//        architect's (Q5 in the plan); the row checks the rule only.
+//   hm04 (VERIFY, follow-up (a); R-S7 §6) manage_tags with one new tag: POST /tags created it, then attaching it answers 500 →
+//        `Tag hm04new was created but not added to note <id>; no other tags were changed: Internal error. Call manage_tags again for the rest.`
+//        ("no other tags were changed" is the SE's wording for the empty remainder §6 left open; QA accepted it in round 2.)
+//   hm05 (round 2) one attached, one created but not attached, one not tried → §6's three-part text.
+//   hm06 (round 2) the call repeated without the failure attaches the existing tag: one tag of that name, attached.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { startS2, texts, tool } from '../m4-s2/support.ts';
 import type { S2UnderTest } from '../m4-s2/support.ts';
@@ -56,13 +58,34 @@ describe('M4-AC24 a partial success is never "Nothing was changed" (unit, in-pro
 			.toEqual({ isError: true, text: [`Tags hm03a were changed on note ${note}; hm03b were not: Internal error. Call manage_tags again for the rest.`] });
 	});
 
-	test('hm04 manage_tags: the new tag was created, then attaching it fails → not "Nothing was changed"; the tag is named', async () => {
+	test('hm04 manage_tags: the new tag was created, then attaching it fails → R-S7 §6\'s "created but not added" text; the tag is kept', async () => {
 		s = await start(r => r.method === 'POST' && /^\/tags\/[0-9a-f]{32}\/notes$/.test(r.path));
 		const a = await tool(s, 'manage_tags', { note_id: note, add: ['hm04new'] });
 		const created = [...s.stub.tags.values()].filter(t => t.title === 'hm04new');
-		const text = texts(a).join('\n');
-		expect(created.length).toBe(1);
-		expect({ isError: a.result?.isError === true, nothingChanged: /nothing was changed/i.test(text), namesTag: text.includes('hm04new'), leaked: a.raw.includes('nstcli500marker') })
-			.toEqual({ isError: true, nothingChanged: false, namesTag: true, leaked: false });
+		expect({ created: created.length, isError: a.result?.isError === true, text: texts(a), leaked: a.raw.includes('nstcli500marker'), deletes: s.stub.requests.filter(r => r.method === 'DELETE').length })
+			.toEqual({ created: 1, isError: true, text: [`Tag hm04new was created but not added to note ${note}; no other tags were changed: Internal error. Call manage_tags again for the rest.`], leaked: false, deletes: 0 });
+	});
+
+	test('hm05 manage_tags: one attached, the next created but not attached, one not tried → R-S7 §6\'s three-part text', async () => {
+		const tagA = 'b0000000000000000000000000000095';
+		s = await start(r => r.method === 'POST' && /^\/tags\/[0-9a-f]{32}\/notes$/.test(r.path) && !r.path.includes(tagA));
+		s.stub.tags.set(tagA, { id: tagA, title: 'hm05a' });
+		const a = await tool(s, 'manage_tags', { note_id: note, add: ['hm05a', 'hm05new', 'hm05c'] });
+		expect({ attachedA: s.stub.tagNotes.get(tagA)?.has(note) === true, created: [...s.stub.tags.values()].filter(t => t.title === 'hm05new').length, triedC: [...s.stub.tags.values()].some(t => t.title === 'hm05c') })
+			.toEqual({ attachedA: true, created: 1, triedC: false });
+		expect({ isError: a.result?.isError === true, text: texts(a) })
+			.toEqual({ isError: true, text: [`Tags hm05a were changed on note ${note}; tag hm05new was created but not added; hm05c were not: Internal error. Call manage_tags again for the rest.`] });
+	});
+
+	test('hm06 R-S7 §6: calling manage_tags again finds the created tag by name and attaches it; no duplicate tag', async () => {
+		let failing = true;
+		s = await start(r => failing && r.method === 'POST' && /^\/tags\/[0-9a-f]{32}\/notes$/.test(r.path));
+		const first = await tool(s, 'manage_tags', { note_id: note, add: ['hm06new'] });
+		expect(first.result?.isError).toBe(true);
+		failing = false;
+		const again = await tool(s, 'manage_tags', { note_id: note, add: ['hm06new'] });
+		const made = [...s.stub.tags.values()].filter(t => t.title === 'hm06new');
+		expect({ isError: again.result?.isError === true, tags: made.length, attached: made[0] !== undefined && s.stub.tagNotes.get(String(made[0].id))?.has(note) === true })
+			.toEqual({ isError: false, tags: 1, attached: true });
 	});
 });

@@ -68,6 +68,9 @@ describe('M4-AC7 the body sanitizer (unit, table-driven)', () => {
 			closeParen: ']('.repeat(size / 2),
 			imageOpen: '![x]('.repeat(Math.floor(size / 5)),
 			cssUrl: `<p style="${'url('.repeat(Math.floor(size / 4))}">x</p>`,
+			// round 2: the shapes the every-`]:` definition reading made the slowest (about 1.3 s each at 2 MiB on the Pi)
+			definitions: '[a]: x\n'.repeat(Math.floor(size / 7)),
+			quotedDefinitions: '> [a]:\n'.repeat(Math.floor(size / 7)),
 		};
 		const out: Record<string, string> = {};
 		for (const [name, body] of Object.entries(bodies)) {
@@ -76,7 +79,7 @@ describe('M4-AC7 the body sanitizer (unit, table-driven)', () => {
 			const ms = Date.now() - started;
 			out[name] = ms < 5_000 ? 'within 5 s' : `${ms} ms`;
 		}
-		expect(out).toEqual({ closeParen: 'within 5 s', imageOpen: 'within 5 s', cssUrl: 'within 5 s' });
+		expect(out).toEqual({ closeParen: 'within 5 s', imageOpen: 'within 5 s', cssUrl: 'within 5 s', definitions: 'within 5 s', quotedDefinitions: 'within 5 s' });
 	}, 600_000);
 
 	test('sz-cover GUARD the table covers every class M4-AC7 and R-M4 §6 name', () => {

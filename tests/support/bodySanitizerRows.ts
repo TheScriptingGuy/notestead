@@ -204,6 +204,9 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('w02', 'allow-list: a resource id that is not 32 hex', 'never', '![](:/0123456789abcdefw02)', '0123456789abcdefw02'),
 	row('w03', 'allow-list: vbscript:', 'never', '[x](vbscript:msgbox(w03))', 'msgbox(w03)'),
 	row('w05', 'VERIFY: allow-list: a relative image whose definition matches only under case folding', 'never', '![SS]\n\n[ẞ]: w05-picture.png', 'w05-picture.png'),
+	// O21 (decided by the user, 2026-12-25: refuse): drift guards, so a later widening of the allow-list is a visible change.
+	row('n48', 'O21: a mailto: link', 'never', '[write](mailto:n48@example.com)', 'mailto:n48@example.com'),
+	row('n49', 'O21: a joplin:// openNote callback link', 'never', `[open](joplin://x-callback-url/openNote?id=${rid})`, 'joplin://x-callback-url/openNote'),
 	row('w04', 'allow-list: a backslash-slash host (/\\host)', 'never', `![](/${bs}img.example/w04.png)`, 'img.example/w04.png'),
 ];
 
