@@ -26,6 +26,7 @@ and the Firefox characterisation (25) keep their limits. CI-T-02 keeps the E2E s
 - **The initial split** (QA, from e2e run 51681036958): shard `a` has 27 files, 39.6 min of file time on arm64 and 36.5 on x64; shard `b` has
   20 files, 39.5 and 37.7. Expected step time with the image build: about 41 min on arm64.
 - **Added since:** `tests/contract/m4-s6/` (1 file, about 3 min on the Pi) went to shard `a`, the shard with the lower arm64 step time (36.5 against 41.7 min in e2e 51701405394).
+- **Added since (continued):** `tests/contract/m4-s7/` (about 2 min on CI, QA's estimate) went to shard `b`, because `a` took more on the last run (about 46 against 42 min).
 - **Per-directory arm64 times** (s): `m3-s2` 772, `m3-s3` 558, `m3-s6` 499, `m3-s8` 444, `m1-s5` 396, `m3-s4` 332, `m4-s1b` 309, `m3-f4` 251.
 
 ## Per-shard measurement plan (M4-CI1-AC2)
