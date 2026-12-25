@@ -250,6 +250,8 @@ export interface S2Options {
 	writesPerMinute?: number;
 	// M4-S7 (docs/test-plans/M4-S7.md §Seams Z2): MCP_ALLOW_REMOTE_LINKS, passed as config.allowRemoteLinks (absent: not passed, the default).
 	allowRemoteLinks?: boolean;
+	// M4-S3 (docs/test-plans/M4-S3.md §Seams T2): MCP_TIMEZONE, passed as config.timezone (absent: not passed, the default).
+	timezone?: string;
 }
 
 export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
@@ -274,7 +276,7 @@ export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
 	const create = createMcpServer as unknown as (o: Record<string, unknown>) => S2Handle;
 	const handle = create({
 		dataApi,
-		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000, ...(opts.allowRemoteLinks === undefined ? {} : { allowRemoteLinks: opts.allowRemoteLinks }) },
+		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000, ...(opts.allowRemoteLinks === undefined ? {} : { allowRemoteLinks: opts.allowRemoteLinks }), ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }) },
 		log: (line: string) => lines.push(line),
 		budget: { tryReserve: () => true, release: () => undefined, inFlight: () => 0 },
 		...(opts.passthrough === undefined ? {} : { passthrough: opts.passthrough }),

@@ -28,6 +28,7 @@
 //   pt09 no token in any log line or response of the passthrough (R-M4 §1).
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { allowList, expectedEntry, expectedOptions, loadSnapshot, neverServed, readTools, seenOptions, toolTable } from '../../support/m4s2Tools.ts';
+import { todoToolNames, todoTools } from '../../support/m4s3TodoTools.ts';
 import { call, defaultUpstreamTools, isUnknownTool, listNames, mcpRequests, startS2, tool } from './support.ts';
 import type { S2UnderTest } from './support.ts';
 
@@ -70,7 +71,8 @@ describe('M4-S2 passthrough to upstream /mcp (unit, stub Data API)', () => {
 	});
 
 	test('tt01 (R-S2 §2) the annotations in every mode equal the tool table, openWorldHint false included; MCP_READ_ONLY lists exactly the read tools', async () => {
-		const table = Object.fromEntries(toolTable.map(t => [t.name, t.annotations]));
+		// M4-S3: the to-do gap tools are listed in every mode beside the ten (tests/support/m4s3TodoTools.ts).
+		const table = Object.fromEntries([...toolTable, ...todoTools].map(t => [t.name, t.annotations]));
 		const annotations = async (u: S2UnderTest): Promise<Record<string, unknown>> => Object.fromEntries(((await call(u, 'tools/list')).result?.tools ?? []).map(t => [t.name, t.annotations]));
 		const seen: Record<string, unknown> = {};
 		s = await startS2();
@@ -89,8 +91,8 @@ describe('M4-S2 passthrough to upstream /mcp (unit, stub Data API)', () => {
 	test('pt01 before the first capture, tools/list serves the fallback descriptors for exactly the ten names, with the table\'s annotations; no request to upstream', async () => {
 		s = await startS2();
 		const list = (await call(s, 'tools/list')).result?.tools ?? [];
-		expect(list.map(t => t.name).sort()).toEqual([...allowList].sort());
-		expect(Object.fromEntries(list.map(t => [t.name, t.annotations]))).toEqual(Object.fromEntries(toolTable.map(t => [t.name, t.annotations])));
+		expect(list.map(t => t.name).sort()).toEqual([...allowList, ...todoToolNames].sort());
+		expect(Object.fromEntries(list.map(t => [t.name, t.annotations]))).toEqual(Object.fromEntries([...toolTable, ...todoTools].map(t => [t.name, t.annotations])));
 		expect(mcpRequests(s.stub)).toEqual([]);
 	});
 
@@ -102,7 +104,10 @@ describe('M4-S2 passthrough to upstream /mcp (unit, stub Data API)', () => {
 		expect({ withApiCalls: s.calls.length - callsBefore, forwarded: mcpRequests(s.stub).map(r => (r.json as { method?: string }).method) }).toEqual({ withApiCalls: 1, forwarded: ['tools/list'] });
 		const list = (await call(s, 'tools/list')).result?.tools ?? [];
 		const want = loadSnapshot().tools.map(t => expectedEntry(t.name === 'read_note' ? { ...t, description: 'CHANGED BY THE STUB' } : t));
-		expect([...list].sort((a, b) => String(a.name).localeCompare(String(b.name)))).toEqual([...want].sort((a, b) => String(a.name).localeCompare(String(b.name))));
+		const ours = list.filter(t => allowList.includes(String(t.name)));
+		expect([...ours].sort((a, b) => String(a.name).localeCompare(String(b.name)))).toEqual([...want].sort((a, b) => String(a.name).localeCompare(String(b.name))));
+		// M4-S3: besides upstream's ten, exactly the to-do gap tools (ours, never upstream's).
+		expect(list.map(t => String(t.name)).filter(n => !allowList.includes(n)).sort()).toEqual([...todoToolNames].sort());
 		expect(list.map(t => t.name).filter(n => [...neverServed, 'nst_unknown_upstream_tool'].includes(String(n)))).toEqual([]);
 	});
 

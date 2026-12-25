@@ -16,6 +16,7 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { allowList, readTools, writeTools } from '../../support/m4s2Tools.ts';
 import { resultObject, syncItems, syncItemShape, syncToolNames, syncTools } from '../../support/m4s6SyncTools.ts';
+import { todoToolNames } from '../../support/m4s3TodoTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import { call, isUnknownTool, listNames, startS2, tool } from '../m4-s2/support.ts';
 import type { RpcAnswer, S2Options, S2UnderTest } from '../m4-s2/support.ts';
@@ -115,7 +116,7 @@ describe('M4-S6 sync tools and the write-result item in packages/mcp (unit, stub
 			limited: answers.map(a => ({ status: a.status, isError: a.result?.isError === true })),
 			readOnly: roNames.sort(),
 		}).toEqual({
-			names: [...allowList, ...syncToolNames].sort(),
+			names: [...allowList, ...todoToolNames, ...syncToolNames].sort(),
 			listed: syncTools.map(row => ({ name: row.name, annotations: row.annotations, schemaType: 'object' })),
 			waitProp: 'boolean',
 			limited: answers.map(() => ({ status: 200, isError: false })),

@@ -51,6 +51,7 @@ import { joinDevice, stopSupervisor } from '../m3-s3/support.ts';
 import { largeBody } from '../../e2e/support/noteBodies.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { allowList, expectedEntry, loadSnapshot, neverServed, readOnlyText, readTools, toolTable } from '../../support/m4s2Tools.ts';
+import { todoTools } from '../../support/m4s3TodoTools.ts';
 import { bootMcp, clipperRequests, mcpToken, restWrite, functionalScenario, json, leaks, listTools, noteTitlesIn, restGet, text, tool, unknownTool, upstreamMcp, writesIn } from './support.ts';
 import type { Answer, Mcp } from './support.ts';
 import { syncToolNames, syncTools } from '../../support/m4s6SyncTools.ts';
@@ -145,9 +146,10 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const s2 = list.filter(t => allowList.includes(String(t.name)));
 		expect(byName(s2.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }))))
 			.toEqual(byName(loadSnapshot().tools.map(expectedEntry)));
-		// M4-S6 (docs/test-plans/M4-S6.md): besides the ten, the supervisor lists exactly the two sync tools, with their annotations.
+		// M4-S6 (docs/test-plans/M4-S6.md): besides the ten, the supervisor lists exactly the two sync tools, with their annotations;
+		// M4-S3: and the three to-do gap tools.
 		expect(byName(list.filter(t => !allowList.includes(String(t.name))).map(t => ({ name: t.name, annotations: t.annotations }))))
-			.toEqual(byName(syncTools.map(t => ({ name: t.name, annotations: t.annotations }))));
+			.toEqual(byName([...todoTools, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))));
 	}, 30 * minute);
 
 	test('ac3-neg NEG semantic_search_notes and the editor tools are "unknown tool" and never reach upstream /mcp', async () => {
@@ -235,7 +237,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const upTools = ((up.body.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
 		const list = await listTools(m);
 		expect({ upstreamServes: up.status === 200 && upTools > 0, ours: byName(list.map(t => ({ name: t.name, annotations: t.annotations }))) })
-			.toEqual({ upstreamServes: false, ours: byName([...toolTable, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))) });
+			.toEqual({ upstreamServes: false, ours: byName([...toolTable, ...todoTools, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))) });
 	}, 30 * minute);
 
 	test('func-fb the functional scenario through the REST fallback; create_note is POST /notes then PUT /notes/:id; no POST /mcp', async () => {

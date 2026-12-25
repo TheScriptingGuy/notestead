@@ -14,7 +14,6 @@
 // sync tools never carry it, and stdio (no supervisor, no `sync`) never does (R-S6 §6). `synced` is always false over HTTP (R-S6 §5).
 // `next_sync_eta` is the scheduler's own next start (Triggers.nextDueAt() right after the write is noted); `etaUpperBound` is only an
 // upper bound (R-S6 §5: the interval timer may be due earlier).
-import { allowList } from './m4s2Tools.ts';
 
 export interface SyncToolRow {
 	name: 'sync_now' | 'sync_status';
@@ -29,8 +28,7 @@ export const syncTools: SyncToolRow[] = [
 ];
 export const syncToolNames = syncTools.map(t => t.name);
 
-// The supervisor's tools/list (HTTP at :8090/mcp): the ten S2 tools plus the two sync tools. stdio lists the ten only (R-M4 §1, sx01).
-export const supervisorToolNames = [...allowList, ...syncToolNames];
+// The supervisor's tools/list is tests/support/m4s3TodoTools.ts httpToolNames since M4-S3 (the ten, the to-do tools, the two sync tools).
 
 // MCP_SYNC_WAIT_MAX (gate 1, ADR-0006: the Cloudflare front's 125 s): whole seconds, default and maximum 90 (R-S6 §7: minimum 1, digits only).
 export const syncWaitMax = { defaultS: 90, minS: 1, maxS: 90 } as const;

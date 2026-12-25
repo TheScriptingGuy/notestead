@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { holdsFor, waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { fixturePort } from '../../support/fixturePort.ts';
-import { allowList } from '../../support/m4s2Tools.ts';
+import { stdioToolNames } from '../../support/m4s3TodoTools.ts';
 
 jest.setTimeout(240_000);
 
@@ -150,7 +150,7 @@ describe('M4-S2 stdio bin: errors, M4-AC19 and stdin end against a CLI server st
 			create: { isError: create?.isError, status: back.status, title: back.json.title, parent: back.json.parent_id, sha: back.json.body === undefined ? null : sha256(String(back.json.body)) },
 			leak: r.raw.includes(token) || r.stderr.includes(token),
 		}).toEqual({
-			ok: true, error: undefined, tools: [...allowList].sort(),
+			ok: true, error: undefined, tools: [...stdioToolNames].sort(),
 			list: { isError: false, hasFolder: true },
 			read: { isError: false, hasBody: true },
 			create: { isError: false, status: 200, title, parent: folderId, sha: sha256(big) },
@@ -163,7 +163,7 @@ describe('M4-S2 stdio bin: errors, M4-AC19 and stdin end against a CLI server st
 		const r = run({ [urlVar]: dead, [tokenVar]: token }, [{ name: 'list_notebooks' }, { name: 'read_note', arguments: { id: noteId } }]);
 		const calls = (r.calls ?? []).map(c => ({ rpcError: c.rpcError ?? null, isError: c.isError, namesVar: text(c).includes(urlVar), cause: /reach|refused|connect/i.test(text(c)) }));
 		expect({ ok: r.ok, error: r.error, listed: (r.tools ?? []).length, calls, leak: r.raw.includes(token) || r.stderr.includes(token) }).toEqual({
-			ok: true, error: undefined, listed: allowList.length,
+			ok: true, error: undefined, listed: stdioToolNames.length,
 			calls: [0, 1].map(() => ({ rpcError: null, isError: true, namesVar: true, cause: true })),
 			leak: false,
 		});
