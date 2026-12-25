@@ -18,7 +18,8 @@
     "tests/contract/m3-s6d/",
     "tests/contract/m3-s8/",
     "tests/contract/m3-s9/",
-    "tests/contract/m4-s2/"
+    "tests/contract/m4-s2/",
+    "tests/contract/m4-s6/"
    ]
   },
   {
