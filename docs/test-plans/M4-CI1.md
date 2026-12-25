@@ -183,4 +183,60 @@ The split is by story directory, which keeps the map short and a new story's fil
   - These light runs used the main checkout's `node_modules` through a temporary symlink (removed afterwards), because this worktree has no install.
   - The rows use only `yaml`, Jest's `--listTests` and Node. CI's `ci.yml` acceptance step is the authoritative run.
 
+## Results (VERIFY, 2026-12-25)
+- **What was verified:**
+  - branch head `c7699ff`;
+  - implementation commits `9c0552c` (map and script), `a58f0b7` (`e2e.yml` and `e2e-summary.ts`), `e7b77a7` and `c7699ff` (docs);
+  - CI on `e7b77a7`: e2e 51701405394 (green, 54 min), ci 51701405370 (green), web-bundle 51701405466 (green). No test file changed since then: `c7699ff` is docs only.
+- **`tests/**` untouched by the implementer:** `git log --format='%h %s%n%b' f48c543..c7699ff -- tests/` is empty.
+- **Local runs (arm64, the Pi, light; no container):**
+  - The M4-CI1 rows and every `e2e.yml` guard: **117/117 pass**, 191 s. Log: `test-results/acceptance/m4-ci1/verify.log`. The guards are:
+    - DNS-2 (`ac1`, `ac2`, `guards`), CI-BG;
+    - M1-S8 `ac22` (with E03's shard form) and `ac30-ac32`;
+    - CC-char, M2-S7 Firefox, CI-T timeouts, M2-S4 network tag, M2-S12b drift tag.
+  - After the W8 tightening (F1 below), the M4-CI1 file again: **11/11 pass**, 9 s. Log: `test-results/acceptance/m4-ci1/verify-cs.log`.
+  - eslint and `tsc -p tests/acceptance/tsconfig.json`: clean.
+  - These runs used the main checkout's `node_modules` through a temporary symlink, removed afterwards.
+- **ci.yml 51701405370:**
+  - CS-00 to CS-10 pass on `ubuntu-24.04` and `ubuntu-24.04-arm`: acceptance 391/391 on each, unit 1693/1693.
+  - **`fu-s6a-1-lint-sleep-modules`** (M1-S8-L01, L02-require/import/scheduler/atomics, L03-allowed) passes on both runners. The worklog's local failure came from the borrowed `node_modules`, not from the change.
+  - The one red node:test block in the arm64 job is the designed T90 interlock NEG (the build must refuse to start), and its step is green.
+
+| Criterion | Result | Evidence | Command | Duration |
+|---|---|---|---|---|
+| **M4-CI1-AC1:** at least two shards per runner, disjoint, covering every contract file | **PASS** | CS-03, CS-04, CS-06, CS-08 (local and ci.yml, both runners). In e2e 51701405394, the four `jest-results.json` files list, per runner, shard `a` = 27 files / 116 tests and `b` = 20 files / 118 tests, each set equal to `contract-shards.ts files <shard>`. The union is the 47 files, each exactly once (no duplicate, none missing), on both runners: 234/234 passed, none pending. | the `node --test …` command above; the artifact comparison: `gh run download 51701405394 -n test-results-contract-<shard>-<runner>`, then the file lists of `testResults[].name` compared with `files a`/`files b` | 191 s local; contract steps below |
+| **AC1:** a check fails the workflow when a file is in no shard or in two; **NEG** | **PASS** | CS-01, CS-02, CS-05 (the NEG: `check --root` exits 1 naming `tests/contract/zz-m4ci1-neg/left-out.test.ts`; control exits 0), CS-07 W3. In the run, the step "Check the shard map covers every contract file once" ran in each of the four shard jobs before the bundle download, with no `if:` and no `continue-on-error`. Locally, `node .github/scripts/contract-shards.ts check` exits 0. | same | |
+| **AC2:** each shard's step under 80 min on the merging run | **PASS** (on `e7b77a7`; the orchestrator re-reads the merge commit's run) | Contract step (job): `a` x64 40.2 (41.1), `a` arm64 36.5 (37.3), `b` x64 38.3 (39.1), `b` arm64 41.7 (54.0) min. The step limit is 90 (W6) and the trigger is 70. `b` arm64's job took 54.0 min because "Playwright's Chromium" took 11.6 min in that run (apt), outside the contract step. E2E jobs: x64 37.3 min (E2E 32.9), arm64 43.1 min (E2E 38.6). | `gh api repos/TheScriptingGuy/notestead/actions/jobs/<id>` step timings for jobs 159823500530, 159823500461, 159823500428, 159823500560, 159823500503, 159823500413 | run 54 min end to end |
+| **AC2:** `ci-step-budgets.md` records the per-shard times and the next trigger | **PASS** | The shard row (90 min step limit), the 70 min trigger, the four measured rows of 51701405394, the slowest-shard note and the rebalance rule. | review of `docs/delivery/ci-step-budgets.md` at `c7699ff` | |
+| **A7 §1:** the aggregating job reads every result and fails on a missing one | **PASS** | CS-07 W8, CS-09, CS-10. In the run, job `results` needed `[bundle, shard, test]` and ran with `if: !cancelled()`. It downloaded 6 artifacts, filtered by `pattern: test-results-*` out of 7 (the `web-bundle-x64` artifact was left out). `BUNDLE_RESULT` was `success`, so the check ran rather than the skip branch, and it exited 0. **Replayed on the run's own six artifacts:** exit 0; with `test-results-contract-b-ubuntu-26.04-arm` removed, exit 1 with `missing result artifact: test-results-contract-b-ubuntu-26.04-arm`; with the x64 E2E JUnit also removed, it adds `no e2e/junit.xml with a <testsuite> in artifact: test-results-e2e-ubuntu-26.04`. | `node .github/scripts/contract-shards.ts results --dir <copy of the downloaded artifacts>` | < 1 s |
+| **W9:** the DNS-2 evidence in every shard job | **PASS** | All four shard jobs and both E2E jobs ran `runner-dns-evidence` (podman 5.7.0; `netavark 1.16.1` with the runner's own arch package; event logger `journald`; aardvark-dns), `dns-timeline` and `aardvark-journal`. Each shard artifact has `test-results/dns-timeline.json`. | job logs of the six jobs | |
+
+### Review of the ci-cd-specialist's choices (QA view; the lead decides)
+- **The file list before `--json` with `# shellcheck disable=SC2046`:** accepted.
+  - The word splitting is the intent: one path per word.
+  - Jest accepts options after the paths. CS-06 proves the shard's exact set, and M1-S8-E03 reads this form.
+  - No contract path contains whitespace (0 of 47). See F2 for the empty-list case.
+- **The skipped-bundle handling in `results`:** accepted.
+  - The bundle job is skipped only on a same-repo pull request, whose push run carries the tests. The shard and E2E jobs are then skipped too.
+  - The early exit is taken only when `needs.bundle.result` is exactly `skipped`. A failed bundle job leaves the artifacts missing, so `results` goes red.
+  - In this run `BUNDLE_RESULT` was `success`.
+  - W8 now pins exactly this form (F1).
+- **The upload gate kept per producing job:** accepted, and required. The gate has to run where the unredacted files are, before the upload. M1-S8-E08 is green for each shard and E2E job, and `results` uploads nothing (W8).
+
+### Findings
+- **F1 (QA, fixed in this VERIFY):**
+  - **The gap:** W8 would have accepted an unconditional `exit 0` placed before `contract-shards.ts results`, making the aggregating job green without reading a result.
+  - **The fix:** W8 now allows an `exit` in the results step only as `if [ "$BUNDLE_RESULT" = skipped ]; then …; exit 0; fi`, with `BUNDLE_RESULT: ${{ needs.bundle.result }}`.
+  - **The tests:** CS-07 gains that form as a positive control, and three NEGs: an unconditional exit, an exit guarded by another variable, and one guarded by another value.
+  - **The mutation check:** `exit 0` inserted into the real `e2e.yml` text, in memory only, gives `W8: results step 5 (?) can exit before the check: exit 0`. The current `e2e.yml` passes.
+- **F2 (ci-cd-specialist, minor, not blocking AC1):**
+  - **The problem:** `$(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}")` sits inside the argument list. If `files` exits 1 (an unknown name, or a map that doesn't parse), the substitution is empty and the step still runs: `--runTestsByPath` with no path runs every contract file. Verified locally: `jest -c jest.contract.config.js --listTests --runTestsByPath $(… files nst-no-such)` lists **47** files.
+  - **Why it's minor today:** W1 binds the matrix names to the map, and the shard-check step comes first. But the contract step's `if:` doesn't require `steps.shard-check.outcome == 'success'`, so with a malformed map every shard runs the whole layer. The job is red either way, but it wastes about 80 min per job and may hit the 90 min limit.
+  - **Suggested fix:** either assign the list first (`files=$(node … files "$SHARD")`, which fails the step under `bash -e`) and pass `$files`, or add the shard-check outcome to the contract step's `if:`.
+  - **Follow-up** `F-CI1-1`, before or after the merge, as the lead decides.
+- **F3 (ci-cd-specialist, cosmetic):** `results` prints nothing on success. A line such as `6 of 6 expected result artifacts present` would make the run log show what was checked, without a replay. Follow-up `F-CI1-2`.
+- **Process:** the worklog states that `fu-s6a-1` wasn't run locally, and names ci.yml as the authority. That is confirmed above: it is green on both runners.
+
+**QA sign-off: M4-CI1 PASS** (AC1, AC2 and A7 §1), with F2 and F3 as follow-ups.
+
 ## Disputes
