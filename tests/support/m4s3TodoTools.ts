@@ -6,6 +6,7 @@
 //   write  every one changes data: hidden by MCP_READ_ONLY, counted by the writes limit, one withApi(fn, { write: true }) (R-M4 §1).
 //   guard  M4-AC22's probe: the argument holding an existing item's id and the kind its text names (QA's I4 for create_todo's notebook).
 import { allowList, loadSnapshot, neverServed } from './m4s2Tools.ts';
+import { folderTagReadNames, folderTagToolNames, folderTagTools } from './m4s4FolderTagTools.ts';
 import { syncToolNames } from './m4s6SyncTools.ts';
 
 export interface TodoToolRow {
@@ -25,9 +26,16 @@ export const todoTools: TodoToolRow[] = [
 ];
 export const todoToolNames = todoTools.map(t => t.name);
 
-// Every tools/list: the ten S2 names plus the to-do tools; the supervisor (HTTP) adds the two sync tools, stdio doesn't (R-M4 §1).
-export const stdioToolNames = [...allowList, ...todoToolNames];
-export const httpToolNames = [...allowList, ...todoToolNames, ...syncToolNames];
+// Every gap tool (ours on every transport): the to-do tools (M4-S3) and the notebook, tag and ordering tools (M4-S4,
+// tests/support/m4s4FolderTagTools.ts). The rows that list our tools take their names and annotations from here.
+export const gapTools: { name: string; write: boolean; annotations: TodoToolRow['annotations'] }[] = [...todoTools, ...folderTagTools];
+export const gapToolNames: string[] = [...todoToolNames, ...folderTagToolNames];
+// The gap tools MCP_READ_ONLY still lists (M4-S4: list_all_tags).
+export const gapReadNames: string[] = [...folderTagReadNames];
+
+// Every tools/list: the ten S2 names plus the gap tools; the supervisor (HTTP) adds the two sync tools, stdio doesn't (R-M4 §1).
+export const stdioToolNames = [...allowList, ...gapToolNames];
+export const httpToolNames = [...allowList, ...gapToolNames, ...syncToolNames];
 
 // The R-S2 bump gate's companion (ADR-0004 "If upstream adds gap tools"): a gap tool's name must not be one upstream serves or we never
 // serve. A pinned-CLI bump that adds `create_todo` upstream then fails here as well as in the snapshot gate, and the switch is reviewed.

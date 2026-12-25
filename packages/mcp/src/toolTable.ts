@@ -44,7 +44,23 @@ export const toolTable: ToolRow[] = [
 	{ name: 'create_todo', write: true, search: false, ours: true, annotations: change(false, false) },
 	{ name: 'set_todo_due', write: true, search: false, ours: true, guardId: 'note_id', annotations: change(false, true) },
 	{ name: 'set_todo_completed', write: true, search: false, ours: true, guardId: 'note_id', annotations: change(false, true) },
+	// R-S4: our own REST tools on every transport (upstream's `/mcp` has none of them at the pin). Their guards run inside the tool.
+	{ name: 'rename_notebook', write: true, search: false, ours: true, annotations: change(false, true) },
+	{ name: 'move_notebook', write: true, search: false, ours: true, annotations: change(false, true) },
+	// `destructiveHint` whatever MCP_ALLOW_PERMANENT_DELETE says (R-S4 §1): the descriptor must not depend on a server setting.
+	{ name: 'delete_notebook', write: true, search: false, ours: true, annotations: change(true, true) },
+	{ name: 'list_all_tags', write: false, search: false, ours: true, annotations: readOnly },
+	{ name: 'rename_tag', write: true, search: false, ours: true, annotations: change(false, true) },
+	{ name: 'delete_tag', write: true, search: false, ours: true, annotations: change(true, true) },
+	{ name: 'reorder_note', write: true, search: false, ours: true, annotations: change(false, true) },
 ];
+
+// R-S4 §7: upstream's built-in folders (cli-v3.7.1 models/utils/getConflictFolderId.ts, services/trash/getTrashFolderId.ts). REST answers
+// `GET /folders/:id` with a built-in record for both, so the probe does not refuse them; the notebook tools do, by id.
+export const builtInFolders: Record<string, string> = {
+	c04f1c7c04f1c7c04f1c7c04f1c7c04f: 'Conflicts',
+	de1e7ede1e7ede1e7ede1e7ede1e7ede: 'Trash',
+};
 
 export const isItemId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 

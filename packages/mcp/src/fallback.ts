@@ -24,11 +24,11 @@ const imageMimes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'
 type Args = Record<string, unknown>;
 type Run = (args: Args, api: ApiAccess) => Promise<ToolResult>;
 
-const json = (value: unknown): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+export const json = (value: unknown): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 // A caller's id in one of our texts: shortened, so a huge argument is not echoed whole.
-const shown = (value: unknown): string => String(value).slice(0, 100);
+export const shown = (value: unknown): string => String(value).slice(0, 100);
 
-const requireString = (args: Args, name: string): string => {
+export const requireString = (args: Args, name: string): string => {
 	const value = args[name];
 	if (typeof value !== 'string' || value === '') throw new ToolError(`Missing "${name}" parameter`);
 	return value;

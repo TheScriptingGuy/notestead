@@ -6,7 +6,7 @@ import { ToolError } from './sdkServer.ts';
 import type { ToolContent } from './sdkServer.ts';
 import { isItemId } from './toolTable.ts';
 
-export const encryptedText = (kind: 'Note' | 'Notebook', id: string): string =>
+export const encryptedText = (kind: 'Note' | 'Notebook' | 'Tag', id: string): string =>
 	`${kind} ${id} is still encrypted on this Notestead server (its decryption has not succeeded yet), so it can't be read or changed. Retry after the next successful sync; if it persists, /healthz shows why.`;
 export const encryptedListText = (n: number, kind: 'notebooks' | 'tags' | 'notes'): string =>
 	`${n} of the listed ${kind} are still encrypted on this Notestead server; their titles show as empty.`;

@@ -31,7 +31,7 @@
 //                PUT /notes/:id, and no POST /mcp at all.
 //   ac19-fb      the 1 MiB non-ASCII create_note through the fallback: sha256 equal.
 //   ro-01        MCP_READ_ONLY (S1a rows moved here): tools/list holds the five read tools only (plus M4-S6's two sync tools, which are not
-//                write tools); create_note → isError with the
+//                write tools, and M4-S4's list_all_tags, a read gap tool); create_note → isError with the
 //                read-only text; no note created (REST) and no write in the CLI's log. Control: list_notebooks works.
 //   wl-01        the writes limit (S1a row moved here): MCP_RATE_LIMIT_WRITES=2: three create_notebook → 200, 200, 429 with a whole-second
 //                Retry-After; a read right after → 200; exactly two notebooks exist (REST).
@@ -51,7 +51,7 @@ import { joinDevice, stopSupervisor } from '../m3-s3/support.ts';
 import { largeBody } from '../../e2e/support/noteBodies.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { allowList, expectedEntry, loadSnapshot, neverServed, readOnlyText, readTools, toolTable } from '../../support/m4s2Tools.ts';
-import { todoTools } from '../../support/m4s3TodoTools.ts';
+import { gapReadNames, gapTools } from '../../support/m4s3TodoTools.ts';
 import { bootMcp, settledClipper, mcpToken, restWrite, functionalScenario, json, leaks, listTools, noteTitlesIn, restGet, text, tool, unknownTool, upstreamMcp, writesIn } from './support.ts';
 import type { Answer, Mcp } from './support.ts';
 import { syncToolNames, syncTools } from '../../support/m4s6SyncTools.ts';
@@ -147,9 +147,9 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		expect(byName(s2.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }))))
 			.toEqual(byName(loadSnapshot().tools.map(expectedEntry)));
 		// M4-S6 (docs/test-plans/M4-S6.md): besides the ten, the supervisor lists exactly the two sync tools, with their annotations;
-		// M4-S3: and the three to-do gap tools.
+		// M4-S3, M4-S4: and the gap tools.
 		expect(byName(list.filter(t => !allowList.includes(String(t.name))).map(t => ({ name: t.name, annotations: t.annotations }))))
-			.toEqual(byName([...todoTools, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))));
+			.toEqual(byName([...gapTools, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))));
 	}, 30 * minute);
 
 	test('ac3-neg NEG semantic_search_notes and the editor tools are "unknown tool" and never reach upstream /mcp', async () => {
@@ -237,7 +237,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const upTools = ((up.body.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
 		const list = await listTools(m);
 		expect({ upstreamServes: up.status === 200 && upTools > 0, ours: byName(list.map(t => ({ name: t.name, annotations: t.annotations }))) })
-			.toEqual({ upstreamServes: false, ours: byName([...toolTable, ...todoTools, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))) });
+			.toEqual({ upstreamServes: false, ours: byName([...toolTable, ...gapTools, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))) });
 	}, 30 * minute);
 
 	test('func-fb the functional scenario through the REST fallback; create_note is POST /notes then PUT /notes/:id; no POST /mcp', async () => {
@@ -258,7 +258,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		expect({ status: a.status, isError: a.result?.isError === true, sha: typeof note.body === 'string' ? sha(note.body) : null }).toEqual({ status: 200, isError: false, sha: sha(body) });
 	}, 30 * minute);
 
-	test('ro-01 MCP_READ_ONLY: five read tools only; create_note → the read-only isError; nothing written; control: list_notebooks works', async () => {
+	test('ro-01 MCP_READ_ONLY: the read tools only; create_note → the read-only isError; nothing written; control: list_notebooks works', async () => {
 		const { m } = await live('RO');
 		const folder = String(((await restGet(m.r, '/folders?fields=id&limit=1')).body.items as { id: string }[] | undefined)?.[0]?.id ?? '');
 		const names = (await listTools(m)).map(t => String(t.name)).sort();
@@ -269,7 +269,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const control = await tool(m, 'list_notebooks');
 		const titles = folder ? await noteTitlesIn(m.r, folder) : [];
 		expect({ names, refused: { status: refused.status, isError: refused.result?.isError, text: text(refused) }, writes, created: titles.includes(title), control: control.result?.isError === true })
-			.toEqual({ names: [...readTools, ...syncToolNames].sort(), refused: { status: 200, isError: true, text: readOnlyText }, writes: [], created: false, control: false });
+			.toEqual({ names: [...readTools, ...gapReadNames, ...syncToolNames].sort(), refused: { status: 200, isError: true, text: readOnlyText }, writes: [], created: false, control: false });
 	}, 30 * minute);
 
 	test('wl-01 MCP_RATE_LIMIT_WRITES=2: create_notebook 200, 200, 429 (whole-second Retry-After); a read is 200; two notebooks exist', async () => {

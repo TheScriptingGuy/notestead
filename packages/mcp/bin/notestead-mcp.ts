@@ -29,7 +29,7 @@ const main = async (): Promise<void> => {
 	const log = (line: string): void => {
 		process.stderr.write(`notestead-mcp: ${line}\n`);
 	};
-	const registry = createRegistry({ client: createDataApiClient(), passthrough: false, dataApi, log, allowRemoteLinks: config.allowRemoteLinks, timezone: config.timezone });
+	const registry = createRegistry({ client: createDataApiClient(), passthrough: false, dataApi, log, allowRemoteLinks: config.allowRemoteLinks, timezone: config.timezone, allowPermanentDelete: config.allowPermanentDelete });
 	const server = createSdkServer({ tools: registry.tools(), readOnly: false, dataApi, log, describeRefusal: stdioDescribeRefusal(config.dataApiUrl) });
 	const transport = new StdioServerTransport();
 	await server.connect(transport);

@@ -49,6 +49,7 @@ describe('config', () => {
 			mcpAllowedOrigins: [],
 			mcpReadOnly: false,
 			mcpAllowRemoteLinks: false,
+			mcpAllowPermanentDelete: false,
 			mcpTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 			mcpTimezoneFrom: 'process',
 			mcpPassthrough: true,

@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { allowList, refusalText, toolTable } from '../../support/m4s2Tools.ts';
-import { todoTools } from '../../support/m4s3TodoTools.ts';
+import { gapTools } from '../../support/m4s3TodoTools.ts';
 import { startStub } from './support.ts';
 import type { Stub } from './support.ts';
 
@@ -96,8 +96,8 @@ describe('M4-S2 R-S2 §4/§5 stdio serves the REST fallback only (unit, the bin 
 			rest: ['GET /folders', 'GET /notes/:id', 'GET /search'].map(p => paths.includes(p)),
 			mcp: paths.filter(p => p.endsWith(' /mcp')),
 		}).toEqual({
-			// M4-S3: plus the to-do gap tools (REST, served by stdio as well).
-			tools: [...toolTable, ...todoTools].map(t => ({ name: t.name, annotations: t.annotations })).sort((a, b) => a.name.localeCompare(b.name)),
+			// M4-S3, M4-S4: plus the gap tools (REST, served by stdio as well).
+			tools: [...toolTable, ...gapTools].map(t => ({ name: t.name, annotations: t.annotations })).sort((a, b) => a.name.localeCompare(b.name)),
 			answered: calls.map(() => ({ error: null, isError: false })),
 			rest: [true, true, true],
 			mcp: [],
