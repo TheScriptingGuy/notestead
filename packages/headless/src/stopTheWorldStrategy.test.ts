@@ -8,7 +8,7 @@ import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { StopTheWorldOptions } from './stopTheWorldStrategy.ts';
 
-const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900, gatewayEnabled: false, gatewayToken: '', gatewayAllowFileUrls: false, mcpEnabled: false, mcpToken: '', mcpAllowedOrigins: [], mcpReadOnly: false, mcpPassthrough: true, mcpRateLimitCalls: 60, mcpRateLimitWrites: 10 };
+const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900, gatewayEnabled: false, gatewayToken: '', gatewayAllowFileUrls: false, mcpEnabled: false, mcpToken: '', mcpAllowedOrigins: [], mcpReadOnly: false, mcpPassthrough: true, mcpSyncWaitMaxS: 90, mcpRateLimitCalls: 60, mcpRateLimitWrites: 10 };
 const completed = ['Starting synchronisation...', 'Completed: 05/10/2026 18:15 (6s)'];
 const up: ProbeResult = { ok: true, detail: 'ok' };
 const refused: ProbeResult = { ok: false, detail: 'ECONNREFUSED' };
@@ -100,7 +100,7 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 	test('imports the settings on stdin, syncs, decrypts, serves, then reports ready with lastSync', async () => {
 		const cli = new FakeCli();
 		const { strategy, redactor } = make(cli);
-		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false, searchReady: false, nextSyncAt: null, queuedRequests: 0, outageMsP50: null, outageMsP95: null });
+		expect(strategy.status()).toEqual({ state: 'starting', apiUp: false, searchReady: false, cycle: 0, nextSyncAt: null, queuedRequests: 0, outageMsP50: null, outageMsP95: null });
 		await settle(strategy.start());
 		expect(cli.calls.map(c => c.command)).toEqual(['config --import', 'sync', 'e2ee decrypt --force', 'server start --quiet']);
 		expect(JSON.parse(cli.calls[0].input as string)).toEqual({

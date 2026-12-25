@@ -217,6 +217,12 @@ export interface S2Options {
 	tools?: McpTool[];
 	// ADR-0004 R-S2 §5: the refusal mapper the supervisor injects (absent: every error is `Internal error`).
 	describeRefusal?: (error: unknown) => string | undefined;
+	// M4-S6 (docs/test-plans/M4-S6.md §Seams S1): the supervisor's sync seam, passed to createMcpServer as `sync` (absent: stdio's shape).
+	sync?: unknown;
+	// M4-S6: the withApi stand-in appends `withApi:end` here when a call's fn has settled (the order of a write and its next_sync_eta read).
+	events?: string[];
+	// M4-S6: MCP_RATE_LIMIT_WRITES for this server (default 1000, out of the way).
+	writesPerMinute?: number;
 }
 
 export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
@@ -232,17 +238,22 @@ export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
 		tokens.push(a.token);
 		const refusal = opts.reject?.();
 		if (refusal) throw refusal;
-		return fn(a);
+		try {
+			return await fn(a);
+		} finally {
+			opts.events?.push('withApi:end');
+		}
 	};
 	const create = createMcpServer as unknown as (o: Record<string, unknown>) => S2Handle;
 	const handle = create({
 		dataApi,
-		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: 1000 },
+		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000 },
 		log: (line: string) => lines.push(line),
 		budget: { tryReserve: () => true, release: () => undefined, inFlight: () => 0 },
 		...(opts.passthrough === undefined ? {} : { passthrough: opts.passthrough }),
 		...(opts.tools ? { tools: opts.tools } : {}),
 		...(opts.describeRefusal ? { describeRefusal: opts.describeRefusal } : {}),
+		...(opts.sync ? { sync: opts.sync } : {}),
 	});
 	const server = createServer((req, res) => handle.handle(req, res));
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

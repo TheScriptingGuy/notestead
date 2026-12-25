@@ -61,6 +61,8 @@ export interface StopTheWorldOptions {
 	probeResource?: ResourceProbe;
 	// The Data API has just come up (after `server start`): the supervisor asks upstream's `/mcp` for its tool list. Not awaited.
 	onServerStarted?: () => void;
+	// An attempt has ended and its record is `/status.lastSync`.
+	onAttempt?: (record: AttemptRecord) => void;
 	// Called before a CLI child starts while no server runs: the CLI's temp directory is emptied (A15 §4 (a)).
 	beforeCli?: () => void;
 }
@@ -181,6 +183,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private state_: SyncState = 'starting';
 	private lastSync_: string | undefined;
 	private lastAttempt_: AttemptRecord | undefined;
+	private cycle_ = 0;
 	private stopping_ = false;
 	private current_: CliProcess | null = null;
 	private server_: CliProcess | null = null;
@@ -241,6 +244,7 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			...(this.state_ === 'degraded' && this.degradedReason_ ? { degradedReason: this.degradedReason_ } : {}),
 			...(this.outageSince_ !== null && this.lastSync_ ? { outageSince: new Date(this.outageSince_).toISOString() } : {}),
 			...(this.lastAttempt_ ? { lastAttempt: this.lastAttempt_ } : {}),
+			cycle: this.cycle_,
 			// Idle: absent, the scheduler's due time applies (A13 §3).
 			...(nextSyncAt === undefined ? {} : { nextSyncAt }),
 			queuedRequests: this.gate_.queuedCount(),
@@ -443,6 +447,9 @@ export class StopTheWorldStrategy implements SyncStrategy {
 	private async attempt(kind: 'initial' | 'cycle'): Promise<Outcome> {
 		const now = this.options_.now ?? (() => new Date());
 		const startedAt = now();
+		// R-S6 §1: a number per attempt of a cycle; the initial attempt and its retries stay 0. A serve-back or a join is not an attempt.
+		if (kind === 'cycle') this.cycle_++;
+		const cycle = this.cycle_;
 		this.startedServerInAttempt_ = false;
 		let outcome = await this.runAttempt(kind);
 		if (outcome.failure) outcome = await this.serveOnly(outcome);
@@ -451,7 +458,9 @@ export class StopTheWorldStrategy implements SyncStrategy {
 			finishedAt: now().toISOString(),
 			result: outcome.failure ? 'failed' : 'ok',
 			...(outcome.failure ? { error: outcome.label } : {}),
+			cycle,
 		};
+		this.options_.onAttempt?.(this.lastAttempt_);
 		return outcome;
 	}
 

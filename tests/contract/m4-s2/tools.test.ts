@@ -13,8 +13,9 @@
 //                not "(Disabled tool)…"), semantic_search_notes is listed disabled: the settings import enabled exactly the allow-list.
 //   ac4-snap     those ten upstream entries equal the committed snapshot tests/contract/m4-s2/mcp-upstream/cli-<pin>.json exactly (name,
 //                description, inputSchema). A pin bump that changes one fails here until the snapshot is reviewed (M4-AC4).
-//   ac3-list     our tools/list: exactly the ten names, each upstream's name, description and inputSchema plus the annotations of the
-//                tool table (tests/support/m4s2Tools.ts).
+//   ac3-list     our tools/list: the ten names, each upstream's name, description and inputSchema plus the annotations of the
+//                tool table (tests/support/m4s2Tools.ts); since M4-S6, besides them exactly sync_now and sync_status with their
+//                annotations (tests/support/m4s6SyncTools.ts).
 //   ac3-neg      NEG semantic_search_notes, editor_replaceSelection, editor_readNoteBody → "unknown tool"; the CLI logged no POST /mcp
 //                for them (never forwarded).
 //   func-pt      the functional scenario (support.ts functionalScenario: every tool once, each checked through REST); the CLI's request
@@ -25,11 +26,12 @@
 //   ac21-01      M4-AC21: a note another device created before the cycle; search_notes sent during the cycle's outage and one sent the
 //                moment the cycle ends both find it, with no retry; NEG read_note sent at that moment returns within 2 s of the end.
 //   ac4-off      precondition of the fallback rows: with MCP_PASSTHROUGH=false upstream /mcp answers no tools/list (not 200 with
-//                tools), yet our tools/list holds the ten names with the table's annotations.
+//                tools), yet our tools/list holds the ten names with the table's annotations (plus M4-S6's two sync tools).
 //   func-fb      the same functional scenario through the REST fallback; the CLI's log shows create_note as POST /notes then
 //                PUT /notes/:id, and no POST /mcp at all.
 //   ac19-fb      the 1 MiB non-ASCII create_note through the fallback: sha256 equal.
-//   ro-01        MCP_READ_ONLY (S1a rows moved here): tools/list holds the five read tools only; create_note → isError with the
+//   ro-01        MCP_READ_ONLY (S1a rows moved here): tools/list holds the five read tools only (plus M4-S6's two sync tools, which are not
+//                write tools); create_note → isError with the
 //                read-only text; no note created (REST) and no write in the CLI's log. Control: list_notebooks works.
 //   wl-01        the writes limit (S1a row moved here): MCP_RATE_LIMIT_WRITES=2: three create_notebook → 200, 200, 429 with a whole-second
 //                Retry-After; a read right after → 200; exactly two notebooks exist (REST).
@@ -51,6 +53,7 @@ import type { Running } from '../m3-s3/support.ts';
 import { allowList, expectedEntry, loadSnapshot, neverServed, readOnlyText, readTools, toolTable } from '../../support/m4s2Tools.ts';
 import { bootMcp, clipperRequests, mcpToken, restWrite, functionalScenario, json, leaks, listTools, noteTitlesIn, restGet, text, tool, unknownTool, upstreamMcp, writesIn } from './support.ts';
 import type { Answer, Mcp } from './support.ts';
+import { syncToolNames, syncTools } from '../../support/m4s6SyncTools.ts';
 
 const minute = 60_000;
 const hex = (): string => randomBytes(4).toString('hex');
@@ -139,8 +142,12 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 	test('ac3-list our tools/list: the ten names with upstream\'s name, description and inputSchema plus the table\'s annotations', async () => {
 		const { m } = await live('P');
 		const list = await listTools(m);
-		expect(byName(list.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }))))
+		const s2 = list.filter(t => allowList.includes(String(t.name)));
+		expect(byName(s2.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }))))
 			.toEqual(byName(loadSnapshot().tools.map(expectedEntry)));
+		// M4-S6 (docs/test-plans/M4-S6.md): besides the ten, the supervisor lists exactly the two sync tools, with their annotations.
+		expect(byName(list.filter(t => !allowList.includes(String(t.name))).map(t => ({ name: t.name, annotations: t.annotations }))))
+			.toEqual(byName(syncTools.map(t => ({ name: t.name, annotations: t.annotations }))));
 	}, 30 * minute);
 
 	test('ac3-neg NEG semantic_search_notes and the editor tools are "unknown tool" and never reach upstream /mcp', async () => {
@@ -228,7 +235,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const upTools = ((up.body.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
 		const list = await listTools(m);
 		expect({ upstreamServes: up.status === 200 && upTools > 0, ours: byName(list.map(t => ({ name: t.name, annotations: t.annotations }))) })
-			.toEqual({ upstreamServes: false, ours: byName(toolTable.map(t => ({ name: t.name, annotations: t.annotations }))) });
+			.toEqual({ upstreamServes: false, ours: byName([...toolTable, ...syncTools].map(t => ({ name: t.name, annotations: t.annotations }))) });
 	}, 30 * minute);
 
 	test('func-fb the functional scenario through the REST fallback; create_note is POST /notes then PUT /notes/:id; no POST /mcp', async () => {
@@ -260,7 +267,7 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const control = await tool(m, 'list_notebooks');
 		const titles = folder ? await noteTitlesIn(m.r, folder) : [];
 		expect({ names, refused: { status: refused.status, isError: refused.result?.isError, text: text(refused) }, writes, created: titles.includes(title), control: control.result?.isError === true })
-			.toEqual({ names: [...readTools].sort(), refused: { status: 200, isError: true, text: readOnlyText }, writes: [], created: false, control: false });
+			.toEqual({ names: [...readTools, ...syncToolNames].sort(), refused: { status: 200, isError: true, text: readOnlyText }, writes: [], created: false, control: false });
 	}, 30 * minute);
 
 	test('wl-01 MCP_RATE_LIMIT_WRITES=2: create_notebook 200, 200, 429 (whole-second Retry-After); a read is 200; two notebooks exist', async () => {

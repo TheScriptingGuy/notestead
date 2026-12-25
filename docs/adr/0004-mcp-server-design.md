@@ -1,7 +1,7 @@
 # ADR-0004: MCP server: our own endpoint over the REST Data API, with an allow-listed passthrough to upstream `/mcp`
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). On 2026-12-23 it was amended by R-S1a (M4-S1a rulings: no tools until M4-S2; `/mcp` on when the `mcp_token` secret is present, validated and distinct from `gateway_token`; what the rate limit counts; Bearer only, the 10 MiB cap and an exact `Origin`). On 2026-12-24 it was amended by R-S1b (M4-S1b rulings: `MCP_ENABLED` turns `web`'s `/mcp` route on; `MCP_PUBLIC=true` without it exits 64; the stdio bin `notestead-mcp` and its `NOTESTEAD_DATA_API_*` variables; no start probe for stdio), and the same day by R-S2 (M4-S2 rulings: `MCP_PASSTHROUGH` documented; annotations; upstream `/mcp` set off explicitly when unused; stdio uses the REST fallback only; an injected refusal mapper; a release gate until M4-S7; the AC22 fixture's conditions; `read_image` at most 5 MiB in the fallback; the fallback's own error texts; contract sharding as M4-CI1). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). On 2026-12-23 it was amended by R-S1a (M4-S1a rulings: no tools until M4-S2; `/mcp` on when the `mcp_token` secret is present, validated and distinct from `gateway_token`; what the rate limit counts; Bearer only, the 10 MiB cap and an exact `Origin`). On 2026-12-24 it was amended by R-S1b (M4-S1b rulings: `MCP_ENABLED` turns `web`'s `/mcp` route on; `MCP_PUBLIC=true` without it exits 64; the stdio bin `notestead-mcp` and its `NOTESTEAD_DATA_API_*` variables; no start probe for stdio), and the same day by R-S2 (M4-S2 rulings: `MCP_PASSTHROUGH` documented; annotations; upstream `/mcp` set off explicitly when unused; stdio uses the REST fallback only; an injected refusal mapper; a release gate until M4-S7; the AC22 fixture's conditions; `read_image` at most 5 MiB in the fallback; the fallback's own error texts; contract sharding as M4-CI1). On 2026-12-25 it was amended by R-S6 (M4-S6 rulings: `cycle` is one-to-one with the attempt record; `lastSync.cycle`, and done means `>=`; the sync tools are not write tools; `sync_now`'s `wait` and result; the write-result item and `next_sync_eta` as the scheduler's due time; no item over stdio; `MCP_SYNC_WAIT_MAX` in whole seconds; the 30 s spacing applies to the debounce). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
 
 ## Context
 - **Upstream's MCP (3.7, beta) is served at `POST /mcp`** on the Data API port.
@@ -68,7 +68,7 @@
 
 4. **Write semantics:**
    - After any write tool, the supervisor **debounces a sync** (default 30 s), so changes reach the user's devices without waiting for the timer.
-   - Every tool's result includes `synced: false|true` and `next_sync_eta`, so the LLM can tell the user when the change will appear on their devices.
+   - Every successful write tool's result over the HTTP transport includes `synced` and `next_sync_eta`, so the LLM can tell the user when the change will appear on their devices *(narrowed by R-S6 §5–§6: no item on `isError` results or over stdio; `synced` is always `false`)*.
 
 ## Alternatives considered
 - **Reuse upstream as-is: point MCP clients directly at the CLI's `/mcp`.**
@@ -554,3 +554,59 @@ This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's 
   - **At each CLI bump,** the reviewer re-reads `McpServer.handleToolsCall`. If upstream ever builds an `isError` result from an arbitrary exception (a `catch` that doesn't check `ToolError`), the passthrough must stop relaying `isError` text verbatim, and map it to `Internal error` instead. That would be a new story. The check joins §11's bump gate list.
   - **No code or test change.** The lead's m5 is answered.
 
+
+## Amendment R-S6 (2026-12-25, M4-S6 rulings)
+QA's eight questions in `docs/test-plans/M4-S6.md`. Read against M3 as built (`packages/headless/src/triggers.ts`, `stopTheWorldStrategy.ts`, `syncStrategy.ts`). Q1–Q4 and Q6–Q8 confirm QA's defaults, with the precisions below. Q5 changes how `next_sync_eta` is computed. None needs the user's decision.
+
+**1. Q1, what `cycle` counts: QA's default, stated as one-to-one with the attempt record.**
+- `cycle` grows by 1 exactly when an attempt starts that will write `/status.lastSync` (the strategy's `AttemptRecord`), after the first success. That covers a scheduled cycle, a retry after a failed cycle, and a cycle skipped by the target check (A2, recorded as failed). Whatever does not write its own record (a serve-back inside an attempt, a join) doesn't count.
+- The initial attempt and its retries before the first success are all cycle 0. The first attempt after the first success is cycle 1.
+- **Why a retry counts:** it is a new stop-the-world run with its own target check and its own outage, and `sync_now` must never report "cycle N failed" for two different runs.
+- Tying the counter to the record, rather than listing kinds of attempt, keeps Q2's `lastSync.cycle` consistent by construction: it is the counter's value when that record's attempt started.
+
+**2. Q2, "cycle N is done": QA's default, `lastSync.cycle`.**
+- `/status.lastSync` gains the additive key `cycle` (an integer, the attempt's number by §1). `sync_status` returns it under the same name, as R-M4 §2 requires.
+- **Cycle N is done when `lastSync.cycle >= N`.** Use `>=`, not `===`: a client that polls late can find cycle N+1 already recorded, and N is still done. Its own result is then no longer readable, which is acceptable for a status call. `sync_now {wait:true}` gives the exact result.
+- The alternatives are rejected. `nextSyncAt !== null` is opaque and is also `null` while stopping. A top-level `cycleRunning` would add a second source of truth next to `state` (`cycling`).
+- `/status` is still internal (O18), so the key is additive and needs no version change.
+
+**3. Q3, the sync tools are not write tools: QA's default.**
+- Both are served under `MCP_READ_ONLY`. A sync changes no note on the client's behalf. It only moves changes that are already there, and a read-only client wants fresh data.
+- Neither counts toward the writes limit, neither arms the write debounce (`sync_now` goes through `Triggers.request('manual')`, not `withApi`'s write path), and neither carries §5's item.
+- Annotations as QA proposed: `sync_status` `readOnlyHint: true, idempotentHint: true, openWorldHint: false`. `sync_now` `readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false`. `openWorldHint` is false although the Joplin Server is remote: the client's world is the user's own notes, the same reasoning as R-S2's annotations.
+- A `sync_now` loop can't exceed A2's login bound: requests coalesce, and the scheduler keeps 30 s between starts. No separate rate limit.
+
+**4. Q4, `sync_now`'s arguments and result: QA's default, with one precision.**
+- One optional argument `wait` (boolean, default `true`). Unknown arguments fail schema validation as for every tool.
+- **`wait:false`** answers at once with `{state:"running", cycle:N}`. N is the cycle that will satisfy the request: the running one if the strategy is busy (a join), otherwise the next one. The next one may not have started yet, because the 30 s spacing defers it (§8). `sync_status.cycle` can then still read N−1 for up to 30 s. That is expected, and "done" is still `lastSync.cycle >= N`. No third state (`queued`): the client polls the same way in both cases.
+- **`wait:true`** waits for that cycle, at most `MCP_SYNC_WAIT_MAX`. Time spent deferred by the spacing counts toward the cap. At the cap the answer is `wait:false`'s. Otherwise the answer is `{state:"done", cycle, startedAt, finishedAt, result, error?}`, the names and values of that cycle's `/status.lastSync` record (`error` is our label, A7 §5, never CLI or server text).
+- **A failed cycle is a plain result with `result:"failed"`, not `isError`.** The tool did what it was asked: it ran a cycle and reports its outcome. `isError` stays reserved for a call that did nothing: R-M4 §2's refusals (shutting down gives `Notestead is shutting down. Nothing was changed.`) and `Internal error`.
+- In any strategy state, `sync_now` never holds a call longer than `MCP_SYNC_WAIT_MAX` plus the answer's own time.
+
+**5. Q5, the write-result item: QA's shape and scope; `next_sync_eta` is the scheduler's own due time.**
+- **Shape:** one extra text content item, `{"synced":false,"next_sync_eta":"<ISO-8601 UTC>"}`, appended after the tool's own content, which stays first and unchanged (as M4-AC22's item). Passthrough and fallback results get the same item.
+- **Scope:** successful results of the tools that are write tools under the writes limit (the set that arms the debounce through `withApi`'s write path). Not on `isError` results, even those whose `fn` ran and armed the debounce (R-M4 §4). A clear rule for the model matters more, and `sync_status` reports the cycle anyway.
+- **`next_sync_eta` = `Triggers.nextDueAt()` read right after the write is noted (`noteWrite`).** That is the earliest due trigger, raised to the 30 s spacing, which is exactly when the scheduler starts the cycle that covers the write (any cycle that starts after a trigger was raised satisfies it, `triggers.ts`).
+  - QA's formula, `max(write + WRITE_DEBOUNCE, last start + 30 s)`, is an **upper bound**, not the value: the interval timer can be due earlier, and that cycle covers the write too. Tests assert `next_sync_eta <= max(write + WRITE_DEBOUNCE, last start + 30 s)` and that a cycle starts at `next_sync_eta`, not equality with the formula.
+  - It is never `null` while serving: `noteWrite` has just made a trigger due. It differs from `/status.nextSyncAt`, which is the strategy's own retry deadline and is `null` during an attempt.
+- **`synced` is always `false` over HTTP.** A write never waits for a cycle. The key is kept because Decision 4 names it and it costs nothing; a later `wait`-style option on writes could set it `true`. Decision 4's "`synced: false|true`" is read accordingly.
+
+**6. Q6, stdio: no item. QA's default; Decision 4 is narrowed.**
+- Decision 4 reads, from this amendment on: "Every **successful** write tool's result **over the HTTP transport** includes `synced` and `next_sync_eta`".
+- Over stdio there is no supervisor and no scheduler. Against desktop Joplin, the desktop app syncs by its own settings. Against Notestead's gateway, the gateway's writes arm the same debounce, but the stdio process can't see the scheduler. An `eta` it guessed would be wrong, and an absent item is honest. `wr03` stands.
+
+**7. Q7, `MCP_SYNC_WAIT_MAX` is whole seconds, digits only: QA's reading.**
+- Digits only, 1–90, default 90, as every whole-second setting (ADR-0003 A7 §1). `2s`, `0`, `91`, `-1` and an empty value exit 64 with a message naming the variable (`sv07`).
+- M4-AC14's NEG is reworded to `MCP_SYNC_WAIT_MAX=2` in `docs/backlog/M4.md`. The `2s` was a typo for "2 seconds".
+
+**8. Q8, the 30 s spacing applies to the debounce, as built in M3-S2: QA's reading.**
+- A2's spacing exists to bound session logins (≤ 4 a minute). It applies to every cycle the scheduler starts, `write` and `manual` included. A debounce that would fall due inside the window is deferred to its end.
+- M4-AC14's write bullet is reworded: the cycle that covers the write **starts at `next_sync_eta`** (within QA's scheduling tolerance) **and ends within the cycle time after it**; and `next_sync_eta <= max(write + WRITE_DEBOUNCE, last start + 30 s)` (§5). `sv08` and `ac14-write` test exactly that.
+
+**9. Placement and gates.**
+- **Contract shards.** M4-CI1 (ADR-0007 A7) is not yet merged into `main`. When it is, `tests/contract/m4-s6/` must be listed in `.github/contract-shards.json` like every contract directory. Whichever of M4-CI1 and M4-S6 merges second adds the entry. The shard-map completeness check (A7) fails the build if it is missing, which is the detection.
+- **R-S2 §6's release gate still holds.** No release, publish or deploy of an MCP-enabled build between the merges of M4-S2 and M4-S7. M4-S6 doesn't lift it.
+
+**Test changes for QA:** §5 changes `next_sync_eta`'s assertion from equality with QA's formula to "at most the formula, and a cycle starts at it" (add a row where the interval timer is due before the debounce, so the two differ; that row is also the negative control for the formula). §2 changes "done" from `===` to `>=` (add a late-poll row). §4 adds a row for `wait:false` inside the spacing window (`cycle` returned is `sync_status.cycle + 1`). The rest of QA's tests stand.
+
+**Verification:** the M4-S6 contract and unit rows in `docs/test-plans/M4-S6.md` (`sv07`, `sv08`, `ac14-write`, `wr03`), with the changes above.

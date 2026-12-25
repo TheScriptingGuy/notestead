@@ -7,6 +7,13 @@ Ten tools: `search_notes`, `read_note`, `read_image`, `list_notebooks`, `list_ta
 Each is answered by upstream's `/mcp` (after the supervisor captured its `tools/list`; `MCP_PASSTHROUGH`, see the headless README) or by the REST fallback, which
 uses the Data API only. Upstream's semantic search and editor tools are never served. Every tool carries our annotations, with `openWorldHint: false`.
 
+- **Sync tools (the supervisor's `/mcp` only; stdio lists neither):** `sync_status` returns the supervisor's `/status` body (`cycle` and `lastSync.cycle`
+  included). `sync_now {wait?}` runs, or joins, one sync cycle (the scheduler's 30 s spacing applies) and, with `wait` true (the default), answers when that
+  cycle ends with `{"state":"done","cycle","startedAt","finishedAt","result","error"?}`, a failed cycle included. After `MCP_SYNC_WAIT_MAX` (default 90 s) it answers
+  `{"state":"running","cycle":N}` and the cycle goes on; with `wait` false it answers that at once. Cycle N is done when `lastSync.cycle >= N`. Neither is a write
+  tool: both stay listed under `MCP_READ_ONLY`, neither counts toward the writes limit, and they answer during a cycle without waiting for the Data API.
+- **Write results (HTTP only):** every successful write tool result ends with one more text item `{"synced":false,"next_sync_eta":"<ISO-8601>"}`: the time the
+  scheduler will start the cycle that carries the write. Errors, read tools and stdio have no such item.
 - `delete_note` moves the note to the trash; there is no permanent delete.
 - A note or notebook that reads `encryption_applied: 1` (decryption has not succeeded yet) is refused by the tools that would act on it, and the lists say
   how many listed items are still encrypted (M4-AC22).

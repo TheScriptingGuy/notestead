@@ -10,6 +10,8 @@ import type { ResourceProbe, SearchProbe } from './dataApiProbes.ts';
 import { emptyCliTmpDir, prepareCliTmpDir } from './cliTmp.ts';
 import { prepareSnapshotsDir, snapshotAndRecord, snapshotPaths } from './profileSnapshot.ts';
 import { createMcpServer } from 'mcp';
+import { createSyncSeam } from './syncNow.ts';
+import { statusBody } from './healthServer.ts';
 import type { McpServerHandle } from 'mcp';
 import { describeRefusal } from './apiQueue.ts';
 import { createGateway, gatewayInFlightBudgetBytes } from './gateway.ts';
@@ -164,6 +166,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 			shuttingDown = (async () => {
 				log(`shutting down (exit ${code})`);
 				triggers.stop();
+				syncRef.seam?.release();
 				await strategy.stop();
 				await new Promise<void>(resolve => {
 					if (!health) return resolve();
@@ -186,6 +189,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	if (portWarning) log(portWarning);
 	// Set below, once the strategy exists (the MCP server runs its calls through it).
 	const mcpRef: { handle?: McpServerHandle } = {};
+	const syncRef: { seam?: ReturnType<typeof createSyncSeam> } = {};
 	const strategy = new StopTheWorldStrategy({
 		cli,
 		config,
@@ -201,6 +205,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		onWrite: () => triggers.noteWrite(),
 		beforeCli: emptyCliTmp,
 		// ADR-0004 R-S2 §2: after each `server start`, the passthrough's list is asked for again (the queue holds it during a cycle).
+		onAttempt: record => syncRef.seam?.onAttempt(record),
 		onServerStarted: () => {
 			if (config.mcpPassthrough) void mcpRef.handle?.captureUpstream();
 		},
@@ -218,6 +223,13 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	};
 	// One budget for the bodies held in memory, shared by the gateway and the MCP endpoint (ADR-0004 R-M4 §6).
 	const budget = createInFlightBudget(gatewayInFlightBudgetBytes);
+	const syncSeam = createSyncSeam({
+		triggers,
+		status,
+		body: () => statusBody(status(), { cliVersion: guard.cliVersion, syncVersion: guard.syncVersion }, Date.now(), config.healthStallAfterS * 1000),
+		waitMaxMs: config.mcpSyncWaitMaxS * 1000,
+	});
+	syncRef.seam = syncSeam;
 	const mcp = config.mcpEnabled ? createMcpServer({
 		dataApi: (fn, o) => strategy.withApi(fn, o),
 		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
@@ -225,6 +237,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		budget,
 		passthrough: config.mcpPassthrough,
 		describeRefusal,
+		sync: syncSeam.seam,
 	}) : undefined;
 	mcpRef.handle = mcp;
 	health = await startHealthServer({
