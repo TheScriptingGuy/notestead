@@ -1,6 +1,7 @@
 // Writes a Markdown summary of the e2e.yml results for $GITHUB_STEP_SUMMARY (M1-S8, CI evidence X2 and X3): the Jest
 // JSON of the contract layer (totals, and the status of each test file) and the totals of the Playwright JUnit file.
-// Usage: node .github/scripts/e2e-summary.ts <title> --jest <jest.json> --junit <junit.xml>
+// Usage: node .github/scripts/e2e-summary.ts <title> [--jest <jest.json>]... [--junit <junit.xml>]...
+// Each flag may repeat and at least one is required (M4-CI1: the aggregating job reads one artifact per shard and per E2E job).
 // e2e.yml runs it only after the upload gate succeeded, so it reads redacted files. It prints counts, file paths and
 // the names of failed tests, never a failure message. It never fails the job: the test steps do that.
 import { existsSync, readFileSync } from 'node:fs';
@@ -71,17 +72,17 @@ const junitSection = (file: string): string[] => {
 
 const main = (argv: string[]): number => {
 	const [title, ...rest] = argv;
-	let jest: string | undefined;
-	let junit: string | undefined;
+	const jest: string[] = [];
+	const junit: string[] = [];
 	for (let i = 0; i < rest.length; i++) {
-		if (rest[i] === '--jest') jest = rest[++i];
-		else if (rest[i] === '--junit') junit = rest[++i];
+		if (rest[i] === '--jest' && rest[i + 1] !== undefined) jest.push(rest[++i]);
+		else if (rest[i] === '--junit' && rest[i + 1] !== undefined) junit.push(rest[++i]);
 	}
-	if (!title || !jest || !junit) {
-		process.stderr.write('usage: node .github/scripts/e2e-summary.ts <title> --jest <jest.json> --junit <junit.xml>\n');
+	if (!title || jest.length + junit.length === 0) {
+		process.stderr.write('usage: node .github/scripts/e2e-summary.ts <title> [--jest <jest.json>]... [--junit <junit.xml>]...\n');
 		return 0;
 	}
-	process.stdout.write([`### ${title}`, '', ...jestSection(jest), ...junitSection(junit)].join('\n'));
+	process.stdout.write([`### ${title}`, '', ...jest.flatMap(jestSection), ...junit.flatMap(junitSection)].join('\n'));
 	return 0;
 };
 

@@ -1,7 +1,7 @@
 # ADR-0007: Test strategy and harness
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day, on 2026-10-16 for M1 as built, on 2026-11-29 (A5, ADR-0012: container CI on Ubuntu 26.04), and on 2026-12-01 (A6: Firefox is a non-gating characterisation) (see Amendments). Proposed in Phase A (2026-10-03). The QA specialist owns and expands it in `docs/testing/strategy.md` once the plan is approved.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day, on 2026-10-16 for M1 as built, on 2026-11-29 (A5, ADR-0012: container CI on Ubuntu 26.04), and on 2026-12-01 (A6: Firefox is a non-gating characterisation), and on 2026-12-25 (A7: the contract layer runs as shards, E2E runs in its own job, and an aggregating job reads all results; per-shard timeouts and the re-shard trigger) (see Amendments). Proposed in Phase A (2026-10-03). The QA specialist owns and expands it in `docs/testing/strategy.md` once the plan is approved.
 
 ## Context
 - **Upstream has no tests for the web build and no CI job builds it** (findings §1). Our suite is therefore the only gate between an upstream bump and the user's notes.
@@ -183,3 +183,51 @@ The worker's `respondWith() … non-Response value 'undefined'` is a separate, s
   - its outcome file is uploaded.
 - ci-cd implements it.
 - The user accepted O9 on 2026-12-01, so the merge of M2-S7 no longer waits on it.
+
+## Amendment A7 (2026-12-25, M4-CI1 rulings: contract shards and the E2E job)
+This rules on Q1 and Q2 in `docs/test-plans/M4-CI1.md` (ADR-0004 R-S2 §10 scheduled the sharding). It is an architect ruling about CI layout. No test changes what it asserts, and nothing user-facing changes. GitHub runners only; the Pi is not involved.
+
+**Context.**
+- The last green run's contract layer took 74.6 min (x64) and 79.5 min (arm64), in one serial step with a 120 min limit.
+- A full `e2e.yml` run takes about 2.5 h end to end.
+- QA's two-shard split by story directory gives about 41 min per shard on arm64.
+
+**1. Q1: E2E runs in its own job, one per runner, beside the contract shards. One aggregating job reads every job's results.**
+- **The layout per runner** (x64 and arm64):
+  - the contract shard jobs (`shard` × `runner`);
+  - **one** E2E job (`runner` only, no shard dimension), which carries the E2E layer (`id: e2e`) and the Firefox characterisation (A6).
+  - They run in parallel once the shared build has produced its artifacts.
+- **Why not E2E inside one shard's job.**
+  - That job would take about 87 min while its sibling takes 41, so the run would end with the slower of the two. A separate job brings the wall time down to about the longest single job (E2E about 46 min, a shard about 41 min).
+  - A red E2E and a red contract shard then show as separate checks.
+  - E2E keeps the same job shape whatever the shard map does.
+- **The job summary and the upload gate read all jobs, through one aggregating job.** A final job `needs:` every contract shard job and the E2E job, with `if: ${{ !cancelled() }}`. It downloads their result artifacts (per W5, each name includes the shard or `e2e` and the runner) and:
+  - builds the run's summary (`e2e-summary.ts`, over every shard's and E2E's `jest-results.json`);
+  - evaluates whatever gate reads the results;
+  - fails when any expected result artifact is missing. A shard that never produced results is a failure, not a smaller green.
+- **QA's change:** W4 is narrowed to the separate-job form. The E2E step lives in a job without a shard dimension. E2E pinned to one shard (`matrix.shard == '<name>'`) becomes a NEG. QA adds a rule that the aggregating job `needs:` every shard and E2E job and fails on a missing artifact, with a NEG.
+
+**2. Q2: AC2's 80 min is a measurement on the merging run, not the step limit. The limit is 90 min per shard, and the re-shard trigger is 70 min measured.**
+- **Why not a hard 80.** A step cut off at its limit fails the run and hides the files it hadn't reached (`ci-step-budgets.md`, the 75.2 min cut-off). Growth then shows up as a red run, not as a warning.
+  - The existing pattern for the unsharded layer kept the limit (120) well above the trigger (105), so growth is seen before it breaks anything. Shards keep that pattern.
+- **The values:**
+  - **Each shard's contract step:** `timeout-minutes: 90`. That is about twice today's 41 min. It catches a hung run in half the old limit without cutting healthy growth short.
+  - **The re-shard trigger:** a measured shard step time of **70 min** on any runner. The ci-cd-specialist records it in `ci-step-budgets.md` and rebalances or adds a shard before the next story merges.
+  - **AC2** stays as written: under 80 min on the run that merges M4-CI1, measured from the job's step timings and recorded.
+  - **The E2E job:** its own limit, the E2E step's current limit carried over unchanged.
+  - **Each job's `timeout-minutes`** is recomputed from its steps, per the CC-contract-budget comment.
+- **QA's change:** W6 becomes "each shard's contract step has `timeout-minutes` present and ≤ 90". AC2's 80 min is checked as CI evidence on the merging run, not by W6.
+
+**Alternatives considered.**
+- **Reuse the current layout (one serial contract step).** It fits today (74–80 of 120 min), but it leaves no headroom for the rest of M4 and keeps the 2.5 h turnaround. The sharding was scheduled for that reason (R-S2 §10).
+- **Q1: E2E pinned to one shard.** Rejected (§1).
+- **Q2: a hard 80 min limit.** Rejected (§2).
+- **More than two shards now.** Not needed. Each extra shard repeats about 1.5 min of setup and one runner slot. The 70 min trigger decides when a third one is due.
+
+**Consequences.**
+- `e2e.yml` gains the shard matrix, the E2E job and the aggregating job. That is the ci-cd-specialist's implementation in M4-CI1.
+- QA narrows W4, adjusts W6 and adds the aggregator rule.
+- `docs/backlog/M4.md` notes this under M4-CI1.
+
+**Verification:** `CS-07`/`CS-08` with the amended W rules; AC2's measured times on the merging run.
+

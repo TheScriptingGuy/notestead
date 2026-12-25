@@ -1,17 +1,52 @@
 # CI step budgets (`.github/workflows/e2e.yml`)
 
-The job `test` runs the steps one after the other on each runner (ubuntu-26.04 and ubuntu-26.04-arm). Each test step has its own
-`timeout-minutes`, and the job limit covers the sum of them plus the setup.
+`e2e.yml` (M4-CI1, ADR-0007 A7) has four kinds of job. Each test step has its own `timeout-minutes`, and each job's limit covers its
+steps plus the setup. Hosted runners allow up to 360 minutes.
 
-| Item | Limit | Measured | Note |
+| Job (per runner: ubuntu-26.04, ubuntu-26.04-arm) | Job limit | Step limits | Note |
 |---|---|---|---|
-| Job `test` | 300 min (was 240) | not applicable | 120 + 60 + 60 (nightly only) + 25 = 265, plus about 20 min of setup, bundle check and image pulls. GitHub-hosted maximum: 360. |
-| Contract layer | 120 min (was 75) | x64 about 78 min, arm64 about 82 min (run 51562565200, 44 files) | See below. |
-| E2E layer | 60 min | arm64 1645 s (CC-1); the run budget is 55 min, CI-T-02 keeps the step 4 min above it | Unchanged. |
-| E2E characterisation (nightly) | 60 min | not applicable | Unchanged. |
-| Firefox characterisation | 25 min | not applicable | Unchanged. |
+| `bundle` (x64) | 120 min | none | Unchanged. |
+| `shard` (matrix: runner x shard `a`, `b`) | 120 min | contract step 90 | 90 plus about 20 min of setup, the `web` image build and the upload, plus a margin. |
+| `test` (E2E, one per runner) | 180 min (was 300 with the contract layer) | E2E 60, nightly characterisation 60, Firefox characterisation 25 | 145 plus about 20 min of setup and the upload. |
+| `results` (one, ubuntu-24.04) | 15 min | none | Downloads the result artifacts, writes the run summary, fails on a missing result. |
 
-## Contract layer measurement (run 51562565200, commit f7e6258)
+The old single contract step (75, then 120 min in CC-contract-budget) is gone. The E2E layer (60), the nightly characterisation (60)
+and the Firefox characterisation (25) keep their limits. CI-T-02 keeps the E2E step 4 min above the run budget.
+
+## Shards (M4-CI1)
+
+- **The map** is `.github/contract-shards.json`: the test runners and the shards, each a list of `tests/contract/<dir>/` entries (or single
+  `.test.ts` files). `node .github/scripts/contract-shards.ts check` runs first in every shard job and fails it when a contract file is in
+  no shard or in two.
+- **Where a new contract directory goes.** The check fails until the new directory is in a shard. Put it in the shard whose measured contract
+  step time was lower on the last green `main` run (arm64 is the slower runner). Rebalance when the two shards differ by more than 15 min.
+- **The shard step limit is 90 min.** AC2's 80 min is a measurement on the merging run, not the limit.
+- **The re-shard trigger is a measured 70 min** contract step on either runner (job step timings). Then rebalance, or add a shard (a name in
+  the map and in the `shard:` list of the workflow; the check and the tests make a mismatch fail), before the next story merges.
+- **The initial split** (QA, from e2e run 51681036958): shard `a` has 27 files, 39.6 min of file time on arm64 and 36.5 on x64; shard `b` has
+  20 files, 39.5 and 37.7. Expected step time with the image build: about 41 min on arm64.
+- **Per-directory arm64 times** (s): `m3-s2` 772, `m3-s3` 558, `m3-s6` 499, `m3-s8` 444, `m1-s5` 396, `m3-s4` 332, `m4-s1b` 309, `m3-f4` 251.
+
+## Per-shard measurement plan (M4-CI1-AC2)
+
+On the e2e run of the commit that merges M4-CI1, for each of the four shard jobs (`a`, `b` on both runners), take the contract step's duration
+from the job's step timings: `gh api repos/<owner>/<repo>/actions/jobs/<job id>`, the step named "Contract layer, this shard's tests/contract
+files", `completed_at` minus `started_at`. The E2E job's duration comes the same way. Record the four times in the table below, and compare each
+with 80 min (AC2) and 70 min (the trigger).
+
+| Run | Shard | Runner | Contract step | Job | Tests | Files |
+|---|---|---|---|---|---|---|
+| e2e 51701405394 (`e7b77a7`) | a | ubuntu-26.04 | 40.2 min | 41.1 min | 116 | 27 |
+| | a | ubuntu-26.04-arm | 36.5 min | 37.3 min | 116 | 27 |
+| | b | ubuntu-26.04 | 38.3 min | 39.1 min | 118 | 20 |
+| | b | ubuntu-26.04-arm | 41.7 min | 54.0 min | 118 | 20 |
+
+- Measured from the job step timings (`started_at`, `completed_at` of the step "Contract layer, this shard's tests/contract files"), from the public jobs API.
+- **AC2:** every shard's contract step is under 80 min (the slowest is 41.7 min), and under the 70 min trigger by 28 min. The E2E jobs took 37.3 min (x64; E2E step 32.9, Firefox 3.3) and 43.1 min (arm64; E2E step 38.6, Firefox 3.1). The whole workflow took 54 min, down from about 2.5 h.
+- **Slowest shard: `b` on arm64.** Its contract step (41.7 min) is the longest, but its job took 54.0 min because "Playwright's Chromium" took 11.6 min that run (the apt step; the same step is under a minute elsewhere), which is not the contract layer. `a` and `b` differ by 1.9 min on x64 and 5.2 min on arm64, inside the 15 min rebalance rule. No rebalance is advisable now. The next look is at the first run where any shard's step passes 55 min, or the two shards differ by more than 15 min; the trigger stays 70 min.
+- `results` took 9 s.
+
+## History: the unsharded contract layer (run 51562565200, commit f7e6258)
 
 - The layer is serial. Per-file times add up to the step wall time (x64: 4489 s of file time in 4505 s of step time).
 - x64: the step began 11:16:46 and was cut off at 12:31:58 (75.2 min) after 40 of 44 files had passed. The four files still to run
@@ -20,10 +55,4 @@ The job `test` runs the steps one after the other on each runner (ubuntu-26.04 a
   short files, so the full layer is about 82 min.
 - Largest files: `m3-s6/gateway-container` 509 s, `m3-s2/cycles-container` 491 s, `m1-s5/headless` 367 s, `m3-s8/settings-integrity` 367 s.
 - M4-S1b added `m4-s1b/web-route` (about 115 s) and `m4-s1b/slow-answer` (about 192 s; it waits at least 120 s on purpose, ADR-0003 A21).
-- Headroom: 120 min leaves about 38 min for M4-S2 to S9, which is room for roughly 8 more files of the size of S1b's.
-
-## Sharding
-
-Splitting the contract layer into a matrix shard (for example by directory, 2 shards per runner) would cut the wall time roughly
-in half, but it needs a Jest `--shard` or a file list per job, and each shard repeats the setup (bundle, images). It is advisable if
-the layer passes about 105 min (a measured value, not an estimate), or when M4 ends. Do not do it before then.
+- The last green unsharded run (e2e 51681036958, 47 files) took 74.6 min on x64 and 79.5 min on arm64. That led to the shards above.
