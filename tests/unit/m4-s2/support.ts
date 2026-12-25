@@ -35,6 +35,11 @@ export interface StoreItem {
 	todo_completed?: number;
 	encryption_applied?: number;
 	deleted_time?: number;
+	// M4-S4: upstream's custom order (`order` DESC, then `user_created_time` DESC) and the time a reorder must keep (QA's I10).
+	order?: number;
+	user_created_time?: number;
+	user_updated_time?: number;
+	is_conflict?: number;
 }
 
 export interface StubOptions {
@@ -77,6 +82,15 @@ export const defaultUpstreamTools = (): Record<string, unknown>[] => [
 	...loadSnapshot().tools.map(t => ({ ...t })),
 	...neverServed.map(name => ({ name, description: `(Disabled tool) ${name}`, inputSchema: { type: 'object', properties: {} } })),
 ];
+
+// M4-S4: `order_by` (one field) and `order_dir`, as upstream's paginatedResults applies them; without `order_by`, the store's order.
+const ordered = (list: StoreItem[], query: Record<string, string>): StoreItem[] => {
+	const by = query.order_by;
+	if (!by) return list;
+	const dir = (query.order_dir ?? 'ASC').toUpperCase() === 'DESC' ? -1 : 1;
+	const key = (item: StoreItem): number | string => (item as unknown as Record<string, number | string | undefined>)[by] ?? 0;
+	return [...list].sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : 0));
+};
 
 const send = (res: ServerResponse, status: number, value: unknown): void => {
 	const body = JSON.stringify(value);
@@ -147,14 +161,14 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 					return send(res, 200, {});
 				}
 				if (req.method === 'GET' && kind === 'notes' && sub === 'tags') return send(res, 200, { items: [...tagNotes.entries()].filter(([, set]) => set.has(id)).map(([t]) => tags.get(t)).filter(Boolean), has_more: false });
-				if (req.method === 'GET' && kind === 'folders' && sub === 'notes') return send(res, 200, { items: [...notes.values()].filter(n => n.parent_id === id), has_more: false });
+				if (req.method === 'GET' && kind === 'folders' && sub === 'notes') return send(res, 200, { items: ordered([...notes.values()].filter(n => n.parent_id === id), query), has_more: false });
 				return req.method === 'GET' ? send(res, 200, { items: [], has_more: false }) : send(res, 200, {});
 			}
 			if (req.method === 'GET' && id && !sub) {
 				const item = items.get(id);
 				return item ? send(res, 200, item) : send(res, 404, { error: 'Not Found' });
 			}
-			if (req.method === 'GET' && !id) return send(res, 200, { items: [...items.values()], has_more: false });
+			if (req.method === 'GET' && !id) return send(res, 200, { items: ordered([...items.values()], query), has_more: false });
 			if (req.method === 'POST' && !id) {
 				const item = { id: hex32(), title: '', ...(json as Record<string, unknown>) } as StoreItem;
 				items.set(item.id, item);
@@ -169,7 +183,9 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 			if (req.method === 'DELETE' && id) {
 				const item = items.get(id);
 				if (!item) return send(res, 404, { error: 'Not Found' });
-				item.deleted_time = Date.now();
+				// M4-S4: as upstream, a tag has no trash (Tag.delete) and `?permanent=1` removes a note or a notebook for good; anything else is trashed.
+				if (kind === 'tags' || query.permanent === '1') items.delete(id);
+				else item.deleted_time = Date.now();
 				return send(res, 200, {});
 			}
 		}
@@ -255,6 +271,8 @@ export interface S2Options {
 	allowRemoteLinks?: boolean;
 	// M4-S3 (docs/test-plans/M4-S3.md §Seams T2): MCP_TIMEZONE, passed as config.timezone (absent: not passed, the default).
 	timezone?: string;
+	// M4-S4 (docs/test-plans/M4-S4.md §Seams P1): MCP_ALLOW_PERMANENT_DELETE, passed as config.allowPermanentDelete (absent: not passed, the default).
+	allowPermanentDelete?: boolean;
 }
 
 export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
@@ -279,7 +297,7 @@ export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
 	const create = createMcpServer as unknown as (o: Record<string, unknown>) => S2Handle;
 	const handle = create({
 		dataApi,
-		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000, ...(opts.allowRemoteLinks === undefined ? {} : { allowRemoteLinks: opts.allowRemoteLinks }), ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }) },
+		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000, ...(opts.allowRemoteLinks === undefined ? {} : { allowRemoteLinks: opts.allowRemoteLinks }), ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }), ...(opts.allowPermanentDelete === undefined ? {} : { allowPermanentDelete: opts.allowPermanentDelete }) },
 		log: (line: string) => lines.push(line),
 		budget: { tryReserve: () => true, release: () => undefined, inFlight: () => 0 },
 		...(opts.passthrough === undefined ? {} : { passthrough: opts.passthrough }),
