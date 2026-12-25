@@ -17,7 +17,7 @@ const contractArtifact = /^test-results-contract-\$\{\{\s*matrix\.shard\s*\}\}-\
 const e2eArtifact = /^test-results-e2e-\$\{\{\s*matrix\.runner\s*\}\}$/;
 export const maxShardStepMinutes = 90;
 
-interface Step { index: number; id?: string; run: string; uses?: string; if?: string; continueOnError: boolean; timeoutMinutes?: number; with: Dict }
+interface Step { index: number; id?: string; run: string; uses?: string; if?: string; continueOnError: boolean; timeoutMinutes?: number; with: Dict; env: Dict }
 interface Job { id: string; needs: string[]; if?: string; hasStrategy: boolean; matrix: Dict; steps: Step[] }
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(x => str(x) ?? '').filter(Boolean) : typeof v === 'string' ? [v] : []);
@@ -42,6 +42,7 @@ const jobs = (yamlText: string): Job[] => {
 				continueOnError: s['continue-on-error'] === true || s['continue-on-error'] === 'true',
 				timeoutMinutes: typeof s['timeout-minutes'] === 'number' ? s['timeout-minutes'] : undefined,
 				with: isDict(s.with) ? s.with : {},
+				env: isDict(s.env) ? s.env : {},
 			})),
 		};
 	});
@@ -134,6 +135,14 @@ export const shardWorkflowFindings = (yamlText: string, shardNames: string[]): s
 		if (result.continueOnError) findings.push(`W8: ${label(agg, result)} has continue-on-error`);
 		if (result.if !== undefined && !notCancelled(result.if) && !/^\s*(\$\{\{\s*)?always\(\)(\s*\}\})?\s*$/.test(result.if)) findings.push(`W8: ${label(agg, result)} has a conditional if: ${result.if}`);
 		if (masked(result.run)) findings.push(`W8: ${label(agg, result)} masks the exit status`);
+		// The one allowed early exit (M4-CI1 VERIFY): nothing ran because the bundle job was skipped (a same-repo pull request, whose
+		// push run is the test run). Any other `exit` before the check would make the aggregating job green without reading a result.
+		const skipGuard = /^\s*if\s+\[\s+"\$BUNDLE_RESULT"\s+=\s+["']?skipped["']?\s+\];\s*then\b[^\n]*\bexit\s+0;?\s*fi\s*$/;
+		const exits = result.run.split('\n').filter(l => /(^|[\s;&|])exit(\s|;|$)/.test(l.replace(/#.*$/, '')));
+		for (const l of exits) {
+			const guarded = skipGuard.test(l) && (str(result.env.BUNDLE_RESULT) ?? '').replace(/\s+/g, '') === '${{needs.bundle.result}}';
+			if (!guarded) findings.push(`W8: ${label(agg, result)} can exit before the check: ${l.trim()}`);
+		}
 		const summary = agg.steps.find(s => /\.github\/scripts\/e2e-summary\.ts\b/.test(s.run) && /GITHUB_STEP_SUMMARY/.test(s.run));
 		if (!summary || (download && summary.index < download.index)) findings.push(`W8: job ${agg.id} builds no summary with e2e-summary.ts (into $GITHUB_STEP_SUMMARY) after the download`);
 		if (agg.steps.some(isUpload)) findings.push(`W8: job ${agg.id} uploads an artifact (it reads the gated artifacts only; each producing job keeps its own upload gate, M1-S8-E08)`);

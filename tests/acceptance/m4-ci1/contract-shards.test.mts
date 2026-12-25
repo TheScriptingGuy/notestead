@@ -17,7 +17,8 @@
 //         naming it) and through the CLI on a temporary tree (control: the same tree without it exits 0).
 //   CS-06 each shard's files, as `files <name>` prints them, are exactly what Jest runs for them (`--listTests --runTestsByPath`);
 //         the shards are pairwise disjoint and their union is the whole set.
-//   CS-07 the W rules on inline workflows: a compliant A7 layout passes; each NEG is flagged with its rule.
+//   CS-07 the W rules on inline workflows: a compliant A7 layout passes (also with the bundle-skipped early exit); each NEG is
+//         flagged with its rule (VERIFY added W8's early-exit NEGs).
 //   CS-08 the W rules hold for .github/workflows/e2e.yml with the committed shard names.
 //   CS-09 expectedArtifacts and resultProblems on inline maps and temporary download trees: control []; NEG a missing shard
 //         artifact, a missing E2E artifact, an artifact without its result file, an empty Jest result, an unexpected artifact.
@@ -226,6 +227,8 @@ describe('M4-CI1 the workflow rules W1–W9 (inline workflows, then e2e.yml)', (
 		assert.equal(e2eJobId, 'test');
 		assert.deepEqual(shardWorkflowFindings(layout(), names), [], 'positive control: shard jobs, the E2E job `test`, one aggregating job');
 		assert.deepEqual(shardWorkflowFindings(layout({ results: aggJob({ steps: [download({ pattern: 'test-results-*' }), results('node .github/scripts/contract-shards.ts results --dir "results"'), summary()] }) }), names), [], 'positive control: a pattern download and a quoted --dir');
+		const skipped = { id: 'results', env: { BUNDLE_RESULT: '${{ needs.bundle.result }}' }, run: 'if [ "$BUNDLE_RESULT" = skipped ]; then echo "The bundle job was skipped."; exit 0; fi\nnode .github/scripts/contract-shards.ts results --dir results' };
+		assert.deepEqual(shardWorkflowFindings(layout({ results: aggJob({ steps: [download(), skipped, summary()] }) }), names), [], 'positive control: the bundle-skipped early exit (M4-CI1 VERIFY)');
 		const e2eInShard = [...defaultShardSteps().slice(0, 4), { id: 'e2e', if: "${{ !cancelled() && matrix.shard == 'a' }}", run: 'corepack yarn playwright test' }, ...defaultShardSteps().slice(4)];
 		const negs: [string, string, RegExp][] = [
 			['W1 shard names differ', layout({ contract: { ...shardJob(), strategy: { matrix: { runner: both, shard: ['a'] } } } }), /^W1: .*matrix\.shard/],
@@ -260,6 +263,9 @@ describe('M4-CI1 the workflow rules W1–W9 (inline workflows, then e2e.yml)', (
 			['W8 masked results', layout({ results: aggJob({ steps: [download(), results('node .github/scripts/contract-shards.ts results --dir results || true'), summary()] }) }), /^W8: .*masks/],
 			['W8 continue-on-error results', layout({ results: aggJob({ steps: [download(), { ...results(), 'continue-on-error': true }, summary()] }) }), /^W8: .*continue-on-error/],
 			['W8 conditional results', layout({ results: aggJob({ steps: [download(), { ...results(), if: "${{ github.ref == 'refs/heads/main' }}" }, summary()] }) }), /^W8: .*conditional if:/],
+			['W8 an unconditional early exit', layout({ results: aggJob({ steps: [download(), results('exit 0\nnode .github/scripts/contract-shards.ts results --dir results'), summary()] }) }), /^W8: .*can exit before the check: exit 0/],
+			['W8 an early exit on another condition', layout({ results: aggJob({ steps: [download(), { ...skipped, env: { BUNDLE_RESULT: '${{ needs.shard.result }}' } }, summary()] }) }), /^W8: .*can exit before the check/],
+			['W8 an early exit on another value', layout({ results: aggJob({ steps: [download(), { ...skipped, run: String(skipped.run).replace('= skipped', '= failure') }, summary()] }) }), /^W8: .*can exit before the check/],
 			['W8 no summary', layout({ results: aggJob({ steps: [download(), results()] }) }), /^W8: .*no summary/],
 			['W8 the aggregate uploads', layout({ results: aggJob({ steps: [download(), results(), summary(), upload('test-results-all')] }) }), /^W8: .*uploads an artifact/],
 			['W9 a shard job without the DNS-2 evidence', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'runner-dns-evidence', null)) }), /^W9: job contract: \[step-count\] .*runner-dns-evidence/],
