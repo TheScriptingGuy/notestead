@@ -43,6 +43,8 @@ export interface StubOptions {
 	onToolCall?: (name: string, args: Record<string, unknown>, id: unknown) => Record<string, unknown>;
 	// Every REST (non-/mcp) request gets this answer instead (the gateway's 503s, R-S1b §6; rt06).
 	restAnswer?: { status: number; body: string; headers?: Record<string, string> };
+	// M4-S7 (F-S2-1): a per-request answer for REST requests; undefined lets the request through to the store. Applied after `restAnswer`.
+	restAnswerFor?: (req: { method: string; path: string }) => { status: number; body: string; headers?: Record<string, string> } | undefined;
 }
 
 export interface Stub {
@@ -107,9 +109,10 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 			}
 			return send(res, 200, { jsonrpc: '2.0', id: message?.id ?? null, result: {} });
 		}
-		if (opts.restAnswer) {
-			res.writeHead(opts.restAnswer.status, { 'Content-Type': 'application/json', ...(opts.restAnswer.headers ?? {}) });
-			res.end(opts.restAnswer.body);
+		const fixed = opts.restAnswer ?? opts.restAnswerFor?.({ method: req.method ?? 'GET', path: url.pathname });
+		if (fixed) {
+			res.writeHead(fixed.status, { 'Content-Type': 'application/json', ...(fixed.headers ?? {}) });
+			res.end(fixed.body);
 			return;
 		}
 		const [, kind, id, sub] = url.pathname.split('/');
@@ -223,6 +226,8 @@ export interface S2Options {
 	events?: string[];
 	// M4-S6: MCP_RATE_LIMIT_WRITES for this server (default 1000, out of the way).
 	writesPerMinute?: number;
+	// M4-S7 (docs/test-plans/M4-S7.md §Seams Z2): MCP_ALLOW_REMOTE_LINKS, passed as config.allowRemoteLinks (absent: not passed, the default).
+	allowRemoteLinks?: boolean;
 }
 
 export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
@@ -247,7 +252,7 @@ export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
 	const create = createMcpServer as unknown as (o: Record<string, unknown>) => S2Handle;
 	const handle = create({
 		dataApi,
-		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000 },
+		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000, ...(opts.allowRemoteLinks === undefined ? {} : { allowRemoteLinks: opts.allowRemoteLinks }) },
 		log: (line: string) => lines.push(line),
 		budget: { tryReserve: () => true, release: () => undefined, inFlight: () => 0 },
 		...(opts.passthrough === undefined ? {} : { passthrough: opts.passthrough }),

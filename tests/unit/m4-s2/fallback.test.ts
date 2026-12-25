@@ -2,7 +2,7 @@
 // The S2 registry with passthrough off (createMcpServer({ passthrough: false })), against the stub Data API.
 //   fb01 SECURITY create_note never reaches POST /notes with a body: the POST's JSON keys are a subset of {title, parent_id,
 //        is_todo} (no body, body_html, image_data_url, base_url), then ONE PUT /notes/:id carries the body; both ASCII-only
-//        (M4-AC19); one withApi call. NEG input: a body with a file: image is still sent only by PUT.
+//        (M4-AC19); one withApi call. The body holds an image (a resource since M4-S7, which refuses file: targets) and is sent only by PUT.
 //   fb02 every tool runs in ONE withApi call with { write }, { search } and { resource } (read_image, R-S2 §8) per the tool table,
 //        and never calls /mcp.
 //   fb03 results have upstream's shapes (the JSON object upstream's handler returns, as text): create_note {id, title,
@@ -49,7 +49,9 @@ describe('M4-S2 REST fallback (unit, stub Data API, passthrough off)', () => {
 	test('fb01 SECURITY create_note: POST /notes holds metadata only, then one PUT /notes/:id carries the body; ASCII-only; one withApi call', async () => {
 		s = await startS2({ passthrough: false });
 		const folder = seedFolder(s);
-		const body = 'Grüße ![x](file:///data/profile/database.sqlite) 中文 😀';
+		// M4-S7 (docs/test-plans/M4-S7.md, I1): the body was `![x](file:///…/database.sqlite)`, which the sanitizer now refuses before any
+		// request; the rule checked here (POST metadata only, the body by PUT) is the same for every accepted body, so a resource image is used.
+		const body = 'Grüße ![x](:/0123456789abcdef0123456789abcdef) 中文 😀';
 		const callsBefore = s.calls.length;
 		const a = await tool(s, 'create_note', { title: 'fb01 note', body, notebook_id: folder });
 		const writes = writeRequests(s.stub);
