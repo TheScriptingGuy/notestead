@@ -9,7 +9,7 @@
 // Rows (in file order; each account's rows share its supervisor and device, set up once, so the order is part of the design):
 //   ac23-<EP|EF>  M4-AC23: control: list_conflicts is empty. Then M3-AC15's c1 flow, the losing edit made through MCP update_note: the device's
 //                edit wins, the headless keeps a conflict copy. list_conflicts lists exactly that copy (conflict_original_id = the note, the five
-//                keys, no body); read_note on the copy returns the losing text; NEG: search_notes for the losing word never lists the copy (the
+//                keys, no body); read_note on the copy returns the losing text with is_conflict true and conflict_original_id (R-S5 §3); NEG: search_notes for the losing word never lists the copy (the
 //                control search for the winning word lists the note), and REST GET /notes without include_conflicts doesn't serve it;
 //                delete_note on the copy trashes it (REST deleted_time > 0, the row is kept); list_conflicts is then empty and list_trash lists it.
 //   ac13-rev-EP   M4-AC13: the device writes two revisions of note N and one of the to-do T through its own Data API (POST /revisions) and
@@ -143,14 +143,14 @@ describe('M4-S5 conflicts, revisions and held attachments with E2EE and another 
 			expect({
 				control, afterControl,
 				conflicts: conflicts.map(c => ({ keys: keysOf(c), original: c.conflict_original_id, body: 'body' in c })),
-				read: { isError: read.result?.isError === true, losing: text(read).includes(losing) },
+				read: { isError: read.result?.isError === true, losing: text(read).includes(losing), is_conflict: json(read).is_conflict, original: json(read).conflict_original_id },
 				search: { winning: winning.includes(noteId), lostCopy: lost.includes(copy), plainCopy: plain.includes(copy) },
 				del: { isError: del.result?.isError === true, status: stored.status, trashed: Number(stored.body.deleted_time) > 0, conflict: Number(stored.body.is_conflict) },
 				after: { conflicts: (await listAll(m, 'list_conflicts')).length, inTrash: (await listAll(m, 'list_trash')).some(i => i.id === copy) },
 			}).toEqual({
 				control: [], afterControl: [],
 				conflicts: [{ keys: [...conflictItemKeys].sort().join(','), original: noteId, body: false }],
-				read: { isError: false, losing: true },
+				read: { isError: false, losing: true, is_conflict: true, original: noteId },
 				search: { winning: true, lostCopy: false, plainCopy: false },
 				del: { isError: false, status: 200, trashed: true, conflict: 1 },
 				after: { conflicts: 0, inTrash: true },

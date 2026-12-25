@@ -128,3 +128,13 @@ export const conflictItemKeys = ['conflict_original_id', 'id', 'parent_id', 'tit
 // I16: the paging contract of the three list tools: `limit` 1-100 (default 50), `cursor` from the previous answer's `next_cursor`, null at the end.
 export const listDefaultLimit = 50;
 export const invalidCursorText = (toolName: string): string => `Invalid cursor: call ${toolName} without a cursor to start from the beginning.`;
+
+// ---- RED2: ADR-0004 R-S5 ----
+// R-S5 §2: `mime` is a shape check only: `type/subtype` of RFC 6838 token characters, at most 255 characters; a mismatch with the file name is
+// not refused (the stored type comes from the extension). The text is QA's (I18).
+export const mimeText = 'mime must be a media type of the form type/subtype (for example image/png), at most 255 characters. Nothing was changed.';
+export const mimeRefused = ['png', '', 'image/', '/png', 'image png', 'image/png\n', 'image//png', 'image/png/x', `${'a'.repeat(200)}/${'b'.repeat(60)}`];
+export const mimeAccepted = ['text/plain', 'image/svg+xml', 'application/vnd.oasis.opendocument.text', 'IMAGE/PNG', `${'a'.repeat(127)}/${'b'.repeat(127)}`];
+// R-S5 §5: the result of a restore into "Restored items" names the notebook.
+export const restoredToFolderText = (noteId: string, folderId: string): string =>
+	`Note ${noteId} was restored to the notebook "${restoreFolderTitle}" (${folderId}), because its notebook no longer exists.`;
