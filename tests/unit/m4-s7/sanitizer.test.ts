@@ -10,6 +10,7 @@
 //              inside the scheme, double HTML encoding): refused with and without the flag, naming the target.
 //   sz-a16     every A16 bypass text of tests/support/fileGuardBypasses.ts that is a body (Markdown, or HTML as a body), used as an MCP
 //              body: refused (the gateway's list, through the same normaliser).
+//   sz-perf    (VERIFY) a 2 MiB hostile body is judged within 5 s: the scan is linear with a small constant.
 //   sz-big     M2-AC21's 1 MiB multi-line non-ASCII body (no target) is accepted (the contract ac19 rows send it through the sanitizer).
 //   sz-cover   GUARD: the table holds at least one row of every class the AC and R-M4 §6 name, so a class can't be dropped silently.
 import { describe, expect, test } from '@jest/globals';
@@ -55,6 +56,28 @@ describe('M4-AC7 the body sanitizer (unit, table-driven)', () => {
 		const refusedTarget = await loadSanitizer();
 		expect(refusedTarget(largeBody('5a7b1c9d').body, { allowRemoteLinks: false })).toBeUndefined();
 	});
+
+	// VERIFY (2026-12-25, follow-up (c)): the work per body must stay linear with a small constant. The first build re-scans up to 4096
+	// characters at every `](`, `![x](` and CSS `url(`, so a 10 MiB body of them holds the supervisor's event loop for about 224 s on the Pi
+	// (MCP runs in the supervisor's process, R-M4 §1: /healthz and sync stall with it). ADR-0003 A16 §7 measured the normaliser's worst
+	// 10 MiB at 2.1 s. The bound here is 5 s for 2 MiB, ten times what a linear scan needs on the Pi; the first build takes about 40 s.
+	test('sz-perf a 2 MiB hostile body (repeated `](`, `![x](`, CSS `url(`) is judged within 5 s', async () => {
+		const refusedTarget = await loadSanitizer();
+		const size = 2 * 1024 * 1024;
+		const bodies: Record<string, string> = {
+			closeParen: ']('.repeat(size / 2),
+			imageOpen: '![x]('.repeat(Math.floor(size / 5)),
+			cssUrl: `<p style="${'url('.repeat(Math.floor(size / 4))}">x</p>`,
+		};
+		const out: Record<string, string> = {};
+		for (const [name, body] of Object.entries(bodies)) {
+			const started = Date.now();
+			refusedTarget(body, { allowRemoteLinks: false });
+			const ms = Date.now() - started;
+			out[name] = ms < 5_000 ? 'within 5 s' : `${ms} ms`;
+		}
+		expect(out).toEqual({ closeParen: 'within 5 s', imageOpen: 'within 5 s', cssUrl: 'within 5 s' });
+	}, 600_000);
 
 	test('sz-cover GUARD the table covers every class M4-AC7 and R-M4 §6 name', () => {
 		const has = (pattern: RegExp, expect_: string): boolean => sanitizerRows.some(r => r.expect === expect_ && pattern.test(r.text));

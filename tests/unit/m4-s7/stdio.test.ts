@@ -88,6 +88,16 @@ describe('M4-S7 over stdio: the sanitizer and F-S2-1 (unit, the bin against the 
 			.toEqual({ isError: true, text: `Tags fs03a were changed on note ${note}; fs03b were not: ${busy}. Call manage_tags again for the rest.` });
 	});
 
+	test('fs04 (VERIFY, follow-up (a)) manage_tags: the new tag was created, then the gateway answers 503 attaching it → not "Nothing was changed"', async () => {
+		stub = await startStub({ upstream: 'up', restAnswerFor: r => (r.method === 'POST' && /^\/tags\/[0-9a-f]{32}\/notes$/.test(r.path) ? busyAnswer : undefined) });
+		seed(stub);
+		const [a] = await stdioSession(stub, [stdioCall('manage_tags', { note_id: note, add: ['fs04new'] })]);
+		const text = stdioTexts(a);
+		expect([...stub.tags.values()].filter(t => t.title === 'fs04new').length).toBe(1);
+		expect({ isError: a?.result?.isError === true, nothingChanged: /nothing was changed/i.test(text), namesTag: text.includes('fs04new') })
+			.toEqual({ isError: true, nothingChanged: false, namesTag: true });
+	});
+
 	test('sc01 NOTESTEAD_ALLOW_REMOTE_LINKS: unset, empty, false → off; true → on; anything else refused naming it (and the bin exits 64)', async () => {
 		const mod = await import(join(repo, 'packages', 'mcp', 'src', 'stdioConfig.ts')) as { loadStdioConfig: (env: NodeJS.ProcessEnv) => Record<string, unknown> };
 		const env = { NOTESTEAD_DATA_API_URL: 'http://127.0.0.1:41184', NOTESTEAD_DATA_API_TOKEN: 'a1b2c3d4e5f60718293a4b5c6d7e8f90' };

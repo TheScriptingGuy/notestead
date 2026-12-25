@@ -6,6 +6,9 @@
 //   hm02 NEG: a 500 on the POST itself (nothing made) is `Internal error`, as before; no note exists.
 //   hm03 manage_tags: one tag attached, then a 500 creating the next → exactly `Tags hm03a were changed on note <id>; hm03b were not:
 //        Internal error. Call manage_tags again for the rest.`
+//   hm04 (VERIFY, follow-up (a)) manage_tags with one new tag: POST /tags created it, then attaching it answers 500. A write succeeded (the
+//        tag exists), so by M4-AC24 the result must not say "Nothing was changed"; it is isError and names the tag. The exact text is the
+//        architect's (Q5 in the plan); the row checks the rule only.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { startS2, texts, tool } from '../m4-s2/support.ts';
 import type { S2UnderTest } from '../m4-s2/support.ts';
@@ -51,5 +54,15 @@ describe('M4-AC24 a partial success is never "Nothing was changed" (unit, in-pro
 		expect(s.stub.tagNotes.get(tagA)?.has(note)).toBe(true);
 		expect({ isError: a.result?.isError === true, text: texts(a) })
 			.toEqual({ isError: true, text: [`Tags hm03a were changed on note ${note}; hm03b were not: Internal error. Call manage_tags again for the rest.`] });
+	});
+
+	test('hm04 manage_tags: the new tag was created, then attaching it fails → not "Nothing was changed"; the tag is named', async () => {
+		s = await start(r => r.method === 'POST' && /^\/tags\/[0-9a-f]{32}\/notes$/.test(r.path));
+		const a = await tool(s, 'manage_tags', { note_id: note, add: ['hm04new'] });
+		const created = [...s.stub.tags.values()].filter(t => t.title === 'hm04new');
+		const text = texts(a).join('\n');
+		expect(created.length).toBe(1);
+		expect({ isError: a.result?.isError === true, nothingChanged: /nothing was changed/i.test(text), namesTag: text.includes('hm04new'), leaked: a.raw.includes('nstcli500marker') })
+			.toEqual({ isError: true, nothingChanged: false, namesTag: true, leaked: false });
 	});
 });

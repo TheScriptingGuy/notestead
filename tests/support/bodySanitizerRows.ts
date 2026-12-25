@@ -90,6 +90,16 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('r26', 'R-S7 §3: ping on an https link', 'remote', '<a href="https://example.com/a" ping="https://img.example/r26">x</a>', 'img.example/r26'),
 	row('r27', 'R-S7 §3: <style> @import url()', 'remote', '<style>@import url(https://img.example/r27.css);</style>', 'img.example/r27.css'),
 
+	// VERIFY (2026-12-25): reference-definition forms CommonMark and the pinned renderer (markdown-it 13 with Joplin's validateLinks) read as
+	// the image's target, which the first build missed. Each one renders an <img> of the target (probe in docs/test-plans/M4-S7.md §Results).
+	row('r28', 'VERIFY: reference image, the definition\'s destination on the next line', 'remote', '![a][r]\n\n[r]:\n  https://img.example/r28.png', 'img.example/r28.png'),
+	row('r29', 'VERIFY: reference image, the definition in a blockquote', 'remote', '![a][r]\n\n> [r]: https://img.example/r29.png', 'img.example/r29.png'),
+	row('r30', 'VERIFY: reference image, the definition in a list item', 'remote', '![a][r]\n\n- [r]: https://img.example/r30.png', 'img.example/r30.png'),
+	row('r31', 'VERIFY: reference image, labels equal only under case folding (SS / ẞ)', 'remote', '![SS]\n\n[ẞ]: https://img.example/r31.png', 'img.example/r31.png'),
+	row('r32', 'VERIFY: an image whose label holds a code span with ]', 'remote', '![a`]`](https://img.example/r32.png)', 'img.example/r32.png'),
+	row('r33', 'VERIFY: reference image, an angle destination on the next line', 'remote', '![a][r]\n\n[r]: \n<https://img.example/r33.png>', 'img.example/r33.png'),
+	row('r34', 'VERIFY: reference image, the definition\'s label over three lines', 'remote', '![a][r]\n\n[\nr\n]: https://img.example/r34.png', 'img.example/r34.png'),
+
 	// ---- Refused with and without the flag: the schemes, in every form ----
 	row('n01', 'file: image (CLAUDE.md\'s exfiltration body)', 'never', '![](file:///data/profile/database.sqlite)', 'database.sqlite'),
 	row('n02', 'file: link', 'never', '[x](file:///etc/n02)', '/etc/n02'),
@@ -135,6 +145,13 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('n40', 'R-S7 §3: file: ping on a safe link', 'never', '<a href="#top" ping="file:///etc/n40">x</a>', '/etc/n40'),
 	row('n41', 'R-S7 §3: file: [embedded_pdf]', 'never', '[embedded_pdf](file:///etc/n41.pdf)', '/etc/n41.pdf'),
 	row('n42', 'R-S7 §3: an unclosed style url( (over-refusal accepted)', 'never', '<div style="background:url(file:///etc/n42.png">x</div>', '/etc/n42.png'),
+
+	// VERIFY: the same reference-definition forms with CLAUDE.md's exfiltration target.
+	row('n43', 'VERIFY: file: reference image, the destination on the next line', 'never', '![a][r]\n\n[r]:\nfile:///data/profile/n43.sqlite', 'n43.sqlite'),
+	row('n44', 'VERIFY: file: reference image, the definition in a blockquote', 'never', '![a][r]\n\n> [r]: file:///data/profile/n44.sqlite', 'n44.sqlite'),
+	row('n45', 'VERIFY: file: reference image, the definition in a list item', 'never', '![a][r]\n\n- [r]: file:///data/profile/n45.sqlite', 'n45.sqlite'),
+	row('n46', 'VERIFY: file: reference image, the label over three lines', 'never', '![a][r]\n\n[\nr\n]: file:///data/profile/n46.sqlite', 'n46.sqlite'),
+	row('n47', 'VERIFY: file: reference image, the definition indented in an ordered list item', 'never', '![a][r]\n\n1. x\n\n    [r]: file:///etc/n47', '/etc/n47'),
 
 	// ---- Case, whitespace and percent-encoding variants ----
 	row('v01', 'case: FILE:', 'never', '![](FILE:///etc/v01)', '/etc/v01'),
@@ -186,6 +203,7 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('w01', 'allow-list: a relative image path', 'never', '![](w01-picture.png)', 'w01-picture.png'),
 	row('w02', 'allow-list: a resource id that is not 32 hex', 'never', '![](:/0123456789abcdefw02)', '0123456789abcdefw02'),
 	row('w03', 'allow-list: vbscript:', 'never', '[x](vbscript:msgbox(w03))', 'msgbox(w03)'),
+	row('w05', 'VERIFY: allow-list: a relative image whose definition matches only under case folding', 'never', '![SS]\n\n[ẞ]: w05-picture.png', 'w05-picture.png'),
 	row('w04', 'allow-list: a backslash-slash host (/\\host)', 'never', `![](/${bs}img.example/w04.png)`, 'img.example/w04.png'),
 ];
 
