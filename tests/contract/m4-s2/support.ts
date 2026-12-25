@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { HeadlessStack, Secret } from '../support/headless.ts';
 import { apiGet, bootSupervisor, items } from '../m3-s3/support.ts';
+import { waitFor } from '../support/podman.ts';
 import type { Api, BootOptions, Running } from '../m3-s3/support.ts';
 
 export const protocolVersion = '2025-06-18';
@@ -96,6 +97,21 @@ export const clipperRequests = (r: Running): string[] => {
 		return m ? [`${m[1]} ${m[2]}`] : [];
 	});
 };
+// The CLI writes log-clipper.txt behind the wire: a request already answered may not be in the file yet (M4-S7 VERIFY round 3, H-S3-1:
+// `ac8-fb` saw every PUT on the wire and missed the last one in the log). A barrier: one GET of a note id nobody has (a 404 that changes
+// nothing), then poll (named deadline) until that line is in the file. The file is written in order, so every earlier request is in it
+// too. Read the log only through this, for a mark as well as for the lines after it.
+export const settledClipper = async (r: Running, what = 'the CLI request log to catch up'): Promise<string[]> => {
+	const id = randomBytes(16).toString('hex');
+	await r.withApi(api => apiGet(api, `/notes/${id}?fields=id`));
+	const line = `GET /notes/${id}`;
+	let lines: string[] = [];
+	await waitFor(`${what} (barrier ${line.slice(0, 18)}…)`, async () => {
+		lines = clipperRequests(r);
+		return lines.includes(line) ? true : undefined;
+	}, { timeoutMs: 60_000, intervalMs: 100 });
+	return lines;
+};
 export const writesIn = (lines: string[]): string[] => lines.filter(l => !l.startsWith('GET ') && !l.startsWith('OPTIONS ')).map(l => l.replace(/\/[0-9a-f]{32}/g, '/:id'));
 
 // ---- REST (data level) ----
@@ -144,7 +160,7 @@ export const functionalScenario = async (m: Mcp, cycle: () => Promise<void>): Pr
 	const t = hex();
 	const word = `nstfunc${t}`;
 	const resourceId = await createPng(m.r);
-	const mark = clipperRequests(m.r).length;
+	const mark = (await settledClipper(m.r)).length;
 	const nbTitle = `M4-S2 notebook ${t} Ünï`;
 	const nb = await tool(m, 'create_notebook', { title: nbTitle });
 	const folderId = String(json(nb).id ?? '');
@@ -162,7 +178,7 @@ export const functionalScenario = async (m: Mcp, cycle: () => Promise<void>): Pr
 	const tags = await tool(m, 'list_tags');
 	const image = await tool(m, 'read_image', { id: resourceId });
 	const deleted = await tool(m, 'delete_note', { id: secondId });
-	const clipperWrites = writesIn(clipperRequests(m.r).slice(mark));
+	const clipperWrites = writesIn((await settledClipper(m.r)).slice(mark));
 	await cycle();
 	const search = await tool(m, 'search_notes', { query: word });
 

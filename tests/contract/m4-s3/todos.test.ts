@@ -29,7 +29,7 @@ import { items, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { dateIn, pastDueWarning, zonedEpoch } from '../../support/m4s3TodoTools.ts';
-import { bootMcp, clipperRequests, json, listTools, mcpToken, noteTitlesIn, restGet, text, tool, writesIn } from '../m4-s2/support.ts';
+import { bootMcp, settledClipper, json, listTools, mcpToken, noteTitlesIn, restGet, text, tool, writesIn } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
 
 const minute = 60_000;
@@ -102,12 +102,12 @@ describe('M4-S3 to-dos and alarms (contract, real CLI, in-process supervisor)', 
 			const folder = createdId(await tool(m, 'create_notebook', { title: `M4-S3 ac5 ${t}` }), 'create_notebook');
 			const tomorrow = dateIn(ams, 1);
 			const tag = `m4s3 y ${t}`;
-			const mark = clipperRequests(m.r).length;
+			const mark = (await settledClipper(m.r)).length;
 			const first = await tool(m, 'create_todo', { title: `M4-S3 todo ${t}`, notebook_id: folder, due: `${tomorrow.iso}T09:00`, tags: [tag] });
 			const id = createdId(first, 'create_todo');
 			const second = await tool(m, 'create_todo', { title: `M4-S3 todo again ${t}`, notebook_id: folder, due: `${tomorrow.iso}T09:00`, tags: [tag.toUpperCase()] });
 			const id2 = createdId(second, 'create_todo (second)');
-			const cli = writesIn(clipperRequests(m.r).slice(mark));
+			const cli = writesIn((await settledClipper(m.r)).slice(mark));
 			expect({
 				answers: [first, second].map(a => ({ ...ok(a), warned: warned(a) })),
 				fields: await todoFields(m, id),
@@ -156,9 +156,9 @@ describe('M4-S3 to-dos and alarms (contract, real CLI, in-process supervisor)', 
 			const t = hex();
 			const folder = createdId(await tool(m, 'create_notebook', { title: `M4-S3 ac7 ${t}` }), 'create_notebook');
 			const resources = await resourceCount(m);
-			const mark = clipperRequests(m.r).length;
+			const mark = (await settledClipper(m.r)).length;
 			const refused = await tool(m, 'create_todo', { title: `M4-S3 exfil ${t}`, body: `Look: ${exfil}`, notebook_id: folder, due: '2099-01-15T09:00' });
-			const cliWrites = writesIn(clipperRequests(m.r).slice(mark));
+			const cliWrites = writesIn((await settledClipper(m.r)).slice(mark));
 			const titles = await noteTitlesIn(m.r, folder);
 			const body = `From [the source](https://example.com/m4s3/${t}); see [below](#notes).`;
 			const safe = await tool(m, 'create_todo', { title: `M4-S3 safe ${t}`, body, notebook_id: folder, due: '2099-01-15T09:00' });

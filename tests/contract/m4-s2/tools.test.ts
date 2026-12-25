@@ -52,7 +52,7 @@ import { largeBody } from '../../e2e/support/noteBodies.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { allowList, expectedEntry, loadSnapshot, neverServed, readOnlyText, readTools, toolTable } from '../../support/m4s2Tools.ts';
 import { todoTools } from '../../support/m4s3TodoTools.ts';
-import { bootMcp, clipperRequests, mcpToken, restWrite, functionalScenario, json, leaks, listTools, noteTitlesIn, restGet, text, tool, unknownTool, upstreamMcp, writesIn } from './support.ts';
+import { bootMcp, settledClipper, mcpToken, restWrite, functionalScenario, json, leaks, listTools, noteTitlesIn, restGet, text, tool, unknownTool, upstreamMcp, writesIn } from './support.ts';
 import type { Answer, Mcp } from './support.ts';
 import { syncToolNames, syncTools } from '../../support/m4s6SyncTools.ts';
 
@@ -154,10 +154,10 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 
 	test('ac3-neg NEG semantic_search_notes and the editor tools are "unknown tool" and never reach upstream /mcp', async () => {
 		const { m } = await live('P');
-		const mark = clipperRequests(m.r).length;
+		const mark = (await settledClipper(m.r)).length;
 		const out: Record<string, unknown>[] = [];
 		for (const name of neverServed) out.push({ name, unknown: unknownTool(await tool(m, name, { query: 'x' })) });
-		expect({ out, forwarded: clipperRequests(m.r).slice(mark).filter(l => l === 'POST /mcp').length })
+		expect({ out, forwarded: (await settledClipper(m.r)).slice(mark).filter(l => l === 'POST /mcp').length })
 			.toEqual({ out: neverServed.map(name => ({ name, unknown: true })), forwarded: 0 });
 	}, 30 * minute);
 
@@ -262,10 +262,10 @@ describe('M4-S2 upstream /mcp passthrough and REST fallback, tools (contract, re
 		const { m } = await live('RO');
 		const folder = String(((await restGet(m.r, '/folders?fields=id&limit=1')).body.items as { id: string }[] | undefined)?.[0]?.id ?? '');
 		const names = (await listTools(m)).map(t => String(t.name)).sort();
-		const mark = clipperRequests(m.r).length;
+		const mark = (await settledClipper(m.r)).length;
 		const title = `M4-S2 ro ${hex()}`;
 		const refused = await tool(m, 'create_note', { title, body: 'x', ...(folder ? { notebook_id: folder } : {}) });
-		const writes = writesIn(clipperRequests(m.r).slice(mark));
+		const writes = writesIn((await settledClipper(m.r)).slice(mark));
 		const control = await tool(m, 'list_notebooks');
 		const titles = folder ? await noteTitlesIn(m.r, folder) : [];
 		expect({ names, refused: { status: refused.status, isError: refused.result?.isError, text: text(refused) }, writes, created: titles.includes(title), control: control.result?.isError === true })
