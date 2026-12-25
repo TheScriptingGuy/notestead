@@ -7,6 +7,7 @@ import { bodyPrecheck, partialRefusal } from './bodyGuard.ts';
 import { parseDue, processTimezone } from './due.ts';
 import { encryptedListItem, allItems, failure, guardNote } from './encryptedGuard.ts';
 import { createFallback } from './fallback.ts';
+import { createFolderTagTools, folderTagDescriptors, folderTagPrecheck } from './folderTagTools.ts';
 import { ToolError } from './sdkServer.ts';
 import type { McpTool, ToolResult, WithApi } from './sdkServer.ts';
 import { callOptionsOf, isItemId, toolTable } from './toolTable.ts';
@@ -23,6 +24,8 @@ export interface RegistryOptions {
 	allowRemoteLinks?: boolean;
 	// MCP_TIMEZONE (NOTESTEAD_TIMEZONE on stdio): the zone a due date without an offset is read in. Default: the process's.
 	timezone?: string;
+	// MCP_ALLOW_PERMANENT_DELETE (NOTESTEAD_ALLOW_PERMANENT_DELETE on stdio): delete_tag, and delete_notebook with `permanent`. Default false.
+	allowPermanentDelete?: boolean;
 }
 
 export interface Registry {
@@ -81,17 +84,20 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 	const { client, passthrough, dataApi, log } = options;
 	const sanitizer = { allowRemoteLinks: options.allowRemoteLinks === true };
 	const timeZone = options.timezone ?? processTimezone();
-	const fallback = createFallback(client, sanitizer, timeZone);
+	const allowPermanentDelete = options.allowPermanentDelete === true;
+	const fallback = { ...createFallback(client, sanitizer, timeZone), ...createFolderTagTools(client) };
 	// create_todo's description names the zone, so a model can't misread a time without an offset (QA's I2).
 	const createTodoDescriptor: Descriptor = {
 		description: `Create a to-do (a note with an alarm). due is ISO-8601, such as 2027-01-15T09:00, read as ${timeZone} time when it has no offset; an offset (2027-01-15T09:00+02:00) is always honoured, and so are epoch milliseconds. A date without a time is refused. Tags that do not exist are created.`,
 		inputSchema: schema({ title: { type: 'string', description: 'To-do title.' }, body: { type: 'string', description: 'To-do body in Markdown.' }, notebook_id: id('Notebook id; see list_notebooks. Without it the default notebook is used.'), due: { type: ['string', 'integer'], description: `Due date and time; read as ${timeZone} time without an offset.` }, tags: { type: 'array', items: { type: 'string' }, description: 'Tag titles to attach.' } }, ['title']),
 	};
-	const descriptorFor = (name: string): Descriptor => (name === 'create_todo' ? createTodoDescriptor : fallbackDescriptors[name]);
+	const descriptorFor = (name: string): Descriptor => (name === 'create_todo' ? createTodoDescriptor : fallbackDescriptors[name] ?? folderTagDescriptors[name]);
 	// Before `withApi` (R-M4 §4): the body arguments (R-S7) and the due date (R-S3 §4), each refused on its own.
 	const precheck = (name: string, args: Record<string, unknown>): string | undefined => {
 		const body = bodyPrecheck(name, args, sanitizer);
 		if (body !== undefined) return body;
+		const early = folderTagPrecheck(name, args, allowPermanentDelete);
+		if (early !== undefined) return early;
 		if (name !== 'create_todo' && name !== 'set_todo_due') return undefined;
 		if (name === 'set_todo_due' && args.due === undefined) return 'Missing "due" parameter: give a date, or null to clear it. Nothing was changed.';
 		if (args.due === undefined || args.due === null) return undefined;
