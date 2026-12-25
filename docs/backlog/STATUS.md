@@ -11,7 +11,7 @@ The orchestrator (main Claude session) maintains this file.
 | M1 Walking skeleton + test harness | **done 2026-10-16** | Stories S1–S9 and S6a merged, each approved in review (S2 in r3, the rest in r1). Every acceptance criterion passes on arm64 and x64 (`e2e.yml` 38881804121, `ci.yml` 38881804157). Close-out `docs/reviews/M1-closeout-r2.md` APPROVE r2; tag `m1-done` |
 | M2 Web app | **done 2026-12-16** (close-out `M2-closeout-r2` APPROVE, tag `m2-done`) | M2-S1, S2 (2026-10-21), S3 (11-19), S4 (11-20), S6 (11-21) S5 (11-28) and **DNS-2 (2026-12-01, `fef17a4`; AC4 PASS, signed off 2026-12-05 `370ff26`)** merged; **S7 (2026-12-05, `ece1134`, review `M2-S7-r1` APPROVE)** merged; **FLAKE-1 (2026-12-06, `127ceb3`, review `FLAKE-1-r1` APPROVE)** merged; **S8 (2026-12-06, review `M2-S8-r1` APPROVE)** merged; **S10 (2026-12-07, review `M2-S10-r2` APPROVE)** merged; **FLAKE-2 (2026-12-07, `db2f8a0`, review `FLAKE-2-r1` APPROVE)** merged; **S9 (2026-12-07, `1f7a619`, review `M2-S9-r1` APPROVE)** merged; **FLAKE-1 reopen (2026-12-08, `b5f373c`, review `FLAKE-1-r2` APPROVE)** merged; **SEARCH-1 increments 1 and 2 (AC35–AC37, 2026-12-08, `cd6e864`, reviews `SEARCH-1-r1`/`-r2` APPROVE)** merged; next SEARCH-1 M2-AC38 (architect finding, then two user decisions), S11, S12 (1a, 1b), S13. Earlier: M2-S1 and M2-S2 merged 2026-10-21. CI fix-forward CI-M2-S2 (rounds 1–4) and DNS-1 (proxy `dial_timeout 10s`) merged together 2026-10-25 (`37e5471`; reviews `CI-M2-S2-x64-arm64-r1..r5`, `DNS-1-r1` APPROVE). Proof run 5 (e2e 40102184409) green on arm64 and x64, so the M2-S1/M2-S2 x64 rows pass. DNS1-AC5 re-scoped by the user: AC5a passes, AC5b moved to DNS-2. Limitation L18. Next: M2-S3 (search, attachments, trash), WEB-SQLITE-1 first |
 | M3 Headless Data API | in progress (S1, S2 done 2026-12-18; S3 done 2026-12-19; S4 done 2026-12-19; F4 fix 2026-12-20; S5 done 2026-12-21; S6a+S6b, S6c done 2026-12-22; S6d done 2026-12-23; S7, S8, S9 done 2026-12-23; all stories done; close-out approved; **done 2026-12-23, tag `m3-done`**) | |
-| M4 MCP | in progress (readiness R-M4 2026-12-23; S1a, S1b done 2026-12-24; next S2) | |
+| M4 MCP | in progress (readiness R-M4 2026-12-23; S1a, S1b done 2026-12-24; S2 done 2026-12-25; next S6, with M4-CI1 due before S6 merges) | |
 | M5 Release | not started | |
 | M6 Upgrade automation | not started | |
 
@@ -280,3 +280,30 @@ Open, grouped by when they are due, following the classification in `docs/review
     - Lead r2 m1: `http://h:8080\api` is accepted silently and the path is dropped. Refuse any backslash in the raw value, with a test row.
     - Re-check `process.exit(0)` on stdin end.
     - The stdio bin is `.ts`; publishing needs a JS build (M5).
+- **M4-S2 merged 2026-12-25 (`6f5e3e6`; review `M4-S2-r1` APPROVE `5397437`; QA arm64 VERIFY `43790b1`/`ef1a0e7`, CI fixes `9486818`/`d2041d6`).**
+  - **What it adds:** upstream `/mcp` passthrough for the allow-listed tools, with a REST fallback serving the same names. `tools/list` is captured after each `server start`. The M4-AC4 snapshot is `tests/contract/m4-s2/mcp-upstream/cli-3.7.1.json`, and M4-AC22 refuses still-encrypted items. stdio uses the fallback only.
+  - **Settings:** `MCP_PASSTHROUGH` is an operator setting (exit 64 on a bad value). Every start writes `mcp.enabled` and the allow-listed `ai.tool.*` explicitly, and sets `semantic_search_notes` false. The supervisor injects `describeRefusal` (`mcp` doesn't import `headless`).
+  - **Security:** no MCP write sends a body with `POST /notes` (`fb01`). CLI error bodies never reach results (`fb07`). Upstream's own `isError` text may be relayed (R-S2 §13).
+  - **Rulings:** ADR-0004 R-S2 §1–§13 (architect `7a95817`, `872787d`, `61fce16`, `576ec23`). M3-AC16 is reworded for the import-owned keys (Q11).
+  - **RELEASE GATE (R-S2 §6):** no release, image publish or deployment of an MCP-enabled build until M4-S7 (the body rendering guard) merges. `packages/mcp/README.md` marks write bodies as not yet checked. Releasing earlier needs the user's decision.
+  - **CLI-bump gates (strategy):** the `mcp-upstream` snapshot, the `ai.tool.*` key list (`ai-tool-keys-cli-3.7.1.json`, `kg01`), `fx02` plus the `ac22-01` contract (the password-change fixture uses upstream internals, R-S2 §7), and a re-read of `McpServer.handleToolsCall` (§13).
+  - **Results:** Pi jest 1693, lint and tsc, contract `tools` 15/15, `encrypted` 1/1, `stdio-gateway` 2/2, T04. CI on `d2041d6`: ci 51681036955 and e2e 51681036958 green; contract 234/234 on both runners; Chromium 92/92 with no retries.
+  - **CI first-run findings:**
+    - `ac22-01` hung for 45 min by awaiting a sync that fails by design. It is fixed and capped at 15 min.
+    - Three earlier contract files failed: an MCP client fixture cut bodies at 4,000 characters, and `ac16-c1` conflicted with R-S2 §3. Both were test fixes.
+    - New QA rule: VERIFY also runs the reachable earlier contract files.
+  - **CI budget:** S2 adds about 2 min of contract time on CI; the step is about 72 min of 120. **M4-CI1** (contract sharding, ci-cd) is due before M4-S6 merges.
+  - **Carry-forwards:**
+    - **F-S2-1 / lead m4 (must be fixed before the release gate lifts, with M4-S7):** a 503 between the fallback `create_note`'s POST and its PUT through stdio leaves an empty note while saying "Nothing was changed".
+    - F-S2-2: the `search_notes` fallback `total` wording.
+    - F-S2-3: a `read_image` encrypted-resource row (with S5).
+    - F-S2-4: a `(Disabled tool)` unit row.
+    - Lead minors:
+      - m1: the fallback search fetches up to 100 full bodies, outside the in-flight budget.
+      - m2: `read_image` buffers the whole file when `size` is missing.
+      - m3: `data-api-client` has no per-request timeout.
+      - m6: `update_note` is last-write-wins.
+    - QA small fixes:
+      - `M2-S2-SEED-01` (L28, attachment read race);
+      - `M2-AC27-01` (the FLAKE-2 race in `installPluginFromFile`).
+      Both are first occurrences, on arm64 run 51624637635.
