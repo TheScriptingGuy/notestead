@@ -26,9 +26,9 @@ uses the Data API only. Upstream's semantic search and editor tools are never se
   fetches: `![]()`, `<img>`, `<iframe>`, `<video>`, CSS `url()`, ...) load only with `MCP_ALLOW_REMOTE_LINKS=true` on the server (`NOTESTEAD_ALLOW_REMOTE_LINKS=true` for stdio).
   `file:`, `data:`, `http:`, `javascript:`, `//`, relative paths and every other scheme (`mailto:` and `joplin://` included, for now) are refused, in any case, spelling or
   encoding (ADR-0003 A16's normaliser), and the result names the target. A partial `update_note` is judged on the body it makes, and only on targets it adds; a full `body` is
-  judged whole, so keep a target the note already has with `append`, `prepend` or `replace_text`. Write tools run one at a time inside the process.
+  judged whole, so keep a target the note already has with `append`, `prepend` or `replace_text`. Reference definitions (`[label]: target`, also inside a blockquote or list, with the target on the next line) are read as images unless only links use them. Text inside code that looks like a link or image is judged too and can be refused. Write tools run one at a time inside the process.
 - A write tool that fails after one of its requests succeeded says what exists and how to finish (`create_note`: the note was created, call `update_note`; `manage_tags`: which
-  tags were changed). It never says `Nothing was changed.` then, and the half-made note is kept.
+  tags were changed). It never says `Nothing was changed.` then, and the half-made note is kept (a tag created but not attached counts as a change).
 
 ## stdio: `notestead-mcp`
 Runs the server over stdio against a Data API you already have (desktop Joplin's, or the headless gateway from the LAN).

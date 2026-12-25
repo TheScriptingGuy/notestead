@@ -14,15 +14,17 @@ export interface SanitizerOptions {
 }
 
 // What a target is for. Only `href` on `<a>`/`<area>`, Markdown links and autolinks are links; every URL the renderer may fetch is an embed.
-type Kind = 'link' | 'embed';
+// `unused`: a reference definition no link or image is known to use. It is judged as an embed (a use the scan can't tie to it must not load
+// anything), except that a target without a scheme loads nothing. Its kind differs from `embed`, so a later edit that uses it is a new target.
+type Kind = 'link' | 'embed' | 'unused';
 
 interface Target {
 	raw: string;
 	kind: Kind;
-	// A reference definition nothing uses yet: a target without a scheme loads nothing, and is judged when something uses it.
-	lenient?: boolean;
 	// The scan could not read it (too long, nested too deeply): refused as it is.
 	unreadable?: boolean;
+	// Where the text goes on after `raw`, so an error can show a destination with its closing parenthesis.
+	tail?: { text: string; end: number };
 }
 
 export interface Refusal {
@@ -32,12 +34,34 @@ export interface Refusal {
 	remote: boolean;
 }
 
+type Emit = (target: Target) => void;
+
 // A destination or CSS value longer than this is refused unread: it bounds the work of a hostile body (a quadratic scan), and no real link is longer.
 const maxTargetChars = 4096;
 const maxSrcdocDepth = 3;
 const shownChars = 200;
 
 const isSpace = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
+
+// ---- Finding the next stop character in linear time ----
+
+// The first index at or after `from` whose character code `stop` accepts (the text's length if none). Queries come in rising order, so the last answer
+// is kept: a run of openers that share one stop costs one scan, not one scan each (a hostile body of `](` would otherwise be quadratic).
+const createFinder = (text: string, stop: (code: number) => boolean): (from: number) => number => {
+	let first = -1;
+	let found = -1;
+	return from => {
+		if (first >= 0 && from >= first && from <= found) return found;
+		let q = from;
+		while (q < text.length && !stop(text.charCodeAt(q))) q++;
+		first = from;
+		found = q;
+		return q;
+	};
+};
+
+const isSpaceCode = (c: number): boolean => c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
+const stopSpaceOrParen = (c: number): boolean => isSpaceCode(c) || c === 41;
 
 // ---- HTML ----
 
@@ -77,57 +101,58 @@ const cssUnescape = (css: string): string => css.replace(/\\([0-9a-fA-F]{1,6})[ 
 	return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '�' : String.fromCodePoint(code);
 });
 
-// The value that starts at `from`: up to `stop` (a character), unquoted up to whitespace or `)`; or up to the closing quote. Bounded.
-const cssValue = (css: string, from: number, out: Target[]): void => {
-	let i = from;
-	while (i < css.length && isSpace(css[i])) i++;
-	const quote = css[i] === '"' || css[i] === '\'' ? css[i] : '';
-	const start = quote === '' ? i : i + 1;
-	let j = start;
-	while (j < css.length && j - start <= maxTargetChars) {
-		const c = css[j];
-		if (quote !== '' ? c === quote : (c === ')' || isSpace(c))) break;
-		j++;
-	}
-	out.push({ raw: css.slice(start, j), kind: 'embed', ...(j - start > maxTargetChars ? { unreadable: true } : {}) });
-};
+const unreadableTarget = (raw: string): Target => ({ raw: raw.slice(0, 80), kind: 'embed', unreadable: true });
 
-const scanCss = (source: string, out: Target[]): void => {
+const scanCss = (source: string, emit: Emit): void => {
 	const css = cssUnescape(source);
-	for (const m of css.matchAll(/url\(/gi)) cssValue(css, (m.index as number) + m[0].length, out);
-	for (const m of css.matchAll(/@import\s*(?=["'])/gi)) cssValue(css, (m.index as number) + m[0].length, out);
-	// image-set("a.png" 1x, "b.png" 2x): bare strings load too.
-	for (const m of css.matchAll(/image-set\(/gi)) {
-		const from = (m.index as number) + m[0].length;
-		const window = css.slice(from, from + maxTargetChars);
-		const close = window.indexOf(')');
-		const inside = close < 0 ? window : window.slice(0, close);
-		for (const s of inside.matchAll(/"([^"]*)"|'([^']*)'/g)) out.push({ raw: s[1] ?? s[2], kind: 'embed' });
-	}
+	const n = css.length;
+	const unquoted = createFinder(css, stopSpaceOrParen);
+	const doubleQuote = createFinder(css, c => c === 34);
+	const singleQuote = createFinder(css, c => c === 39);
+	// url(value) and @import "value": the value is quoted, or runs to whitespace or `)`.
+	const value = (from: number): void => {
+		let i = from;
+		while (i < n && isSpaceCode(css.charCodeAt(i))) i++;
+		const q = css.charCodeAt(i);
+		const quoted = q === 34 || q === 39;
+		const start = quoted ? i + 1 : i;
+		const end = quoted ? (q === 34 ? doubleQuote(start) : singleQuote(start)) : unquoted(start);
+		if (end - start > maxTargetChars) emit(unreadableTarget(css.slice(start)));
+		else emit({ raw: css.slice(start, end), kind: 'embed' });
+	};
+	for (const m of css.matchAll(/url\(/gi)) value((m.index as number) + m[0].length);
+	for (const m of css.matchAll(/@import\s*(?=["'])/gi)) value((m.index as number) + m[0].length);
+	// image-set("a.png" 1x, "b.png" 2x): bare strings load too. A window ends at its `)` or at the next image-set(, so windows never overlap.
+	const starts = [...css.matchAll(/image-set\(/gi)].map(m => (m.index as number) + m[0].length);
+	const paren = createFinder(css, c => c === 41);
+	starts.forEach((from, k) => {
+		const inside = css.slice(from, Math.min(paren(from), k + 1 < starts.length ? starts[k + 1] : n));
+		for (const m of inside.matchAll(/"([^"]*)"|'([^']*)'/g)) emit({ raw: m[1] ?? m[2], kind: 'embed' });
+	});
 };
 
 // ---- HTML tags and their attributes ----
 
-const handleAttribute = (tag: string, name: string, value: string, out: Target[], depth: number): void => {
+const handleAttribute = (tag: string, name: string, value: string, emit: Emit, depth: number): void => {
 	const isAnchor = tag === 'a' || tag === 'area';
 	if (name === 'style') {
-		scanCss(decodeHtmlReferences(value), out);
+		scanCss(decodeHtmlReferences(value), emit);
 	} else if (srcsetAttributes.has(name)) {
-		for (const url of srcsetUrls(decodeHtmlReferences(value))) out.push({ raw: url, kind: 'embed' });
+		for (const url of srcsetUrls(decodeHtmlReferences(value))) emit({ raw: url, kind: 'embed' });
 	} else if (name === 'srcdoc') {
 		// An iframe's document is markup of its own.
-		if (depth >= maxSrcdocDepth) out.push({ raw: 'srcdoc nested too deeply', kind: 'embed', unreadable: true });
-		else scanHtml(decodeHtmlReferences(value), out, depth + 1);
+		if (depth >= maxSrcdocDepth) emit(unreadableTarget('srcdoc nested too deeply'));
+		else scanHtml(decodeHtmlReferences(value), emit, depth + 1);
 	} else if (isAnchor && (name === 'href' || name === 'xlink:href')) {
-		out.push({ raw: value, kind: 'link' });
+		emit({ raw: value, kind: 'link' });
 	} else if (embedAttributes.has(name)) {
-		out.push({ raw: value, kind: 'embed' });
+		emit({ raw: value, kind: 'embed' });
 	}
 };
 
 // Every tag of `text`, read as an HTML tokenizer reads it (`/` and whitespace separate attributes; a value is quoted or runs to whitespace or `>`).
 // A tag that is never closed ends the scan: a browser drops it.
-const scanHtml = (text: string, out: Target[], depth = 0): void => {
+const scanHtml = (text: string, emit: Emit, depth = 0): void => {
 	const n = text.length;
 	let i = 0;
 	while (i < n) {
@@ -166,14 +191,14 @@ const scanHtml = (text: string, out: Target[], depth = 0): void => {
 				while (j < n && !isSpace(text[j]) && text[j] !== '>') j++;
 				value = text.slice(valueStart, j);
 			}
-			handleAttribute(tag, name, value, out, depth);
+			handleAttribute(tag, name, value, emit, depth);
 		}
 		i = j;
 		if (tag === 'style') {
 			const close = /<\/style/gi;
 			close.lastIndex = i;
 			const found = close.exec(text);
-			scanCss(text.slice(i, found ? found.index : n), out);
+			scanCss(text.slice(i, found ? found.index : n), emit);
 			if (!found) return;
 			i = found.index;
 		}
@@ -182,53 +207,84 @@ const scanHtml = (text: string, out: Target[], depth = 0): void => {
 
 // ---- Markdown ----
 
-// A link destination at `from` (just after `](`): `<angle>` (any characters) or bare (balanced parentheses, ends at whitespace). The title that
-// may follow is not read, but the link must go on to a `)` or a title: `![x](fi` is text, not a link (a renderer reads it so, and the join of two
-// calls is judged on the body they make, R-S7 §1). `end` is where the scan goes on. undefined: no link here.
-const readDestination = (text: string, from: number): { target: Target; end: number } | undefined => {
-	const n = text.length;
-	let i = from;
-	while (i < n && isSpace(text[i])) i++;
-	const continues = (end: number): boolean => {
-		let k = end;
-		while (k < n && isSpace(text[k])) k++;
-		return text[k] === ')' || text[k] === '"' || text[k] === '\'' || text[k] === '(';
-	};
-	if (text[i] === '<') {
-		const close = text.slice(i + 1, i + 1 + maxTargetChars).indexOf('>');
-		if (close >= 0) return continues(i + 2 + close) ? { target: { raw: text.slice(i + 1, i + 1 + close), kind: 'link' }, end: i + 2 + close } : undefined;
-		if (i + 1 + maxTargetChars < n) return { target: { raw: text.slice(i + 1, i + 81), kind: 'link', unreadable: true }, end: i + 1 };
-		return undefined;
-	}
-	let depth = 0;
-	let j = i;
-	while (j < n && j - i <= maxTargetChars) {
-		const c = text[j];
-		if (c === '\\') {
-			j += 2;
-			continue;
-		}
-		if (isSpace(c)) break;
-		if (c === '(') depth++;
-		else if (c === ')') {
-			if (depth === 0) break;
-			depth--;
-		}
-		j++;
-	}
-	if (j > n) j = n;
-	if (j - i > maxTargetChars) return { target: { raw: text.slice(i, i + 81), kind: 'link', unreadable: true }, end: i + 1 };
-	return continues(j) ? { target: { raw: text.slice(i, j), kind: 'link' }, end: j } : undefined;
-};
-
 const maxLabelChars = 999;
-const labelKey = (label: string): string => label.trim().replace(/\s+/g, ' ').toLowerCase();
+// markdown-it's normalizeReference: trim, collapse whitespace, then `toLowerCase().toUpperCase()` (CommonMark's Unicode case fold: ẞ and SS agree).
+const labelKey = (label: string): string => label.trim().replace(/\s+/g, ' ').toLowerCase().toUpperCase();
 
-const scanMarkdown = (text: string, out: Target[]): void => {
+interface Definition {
+	key: string;
+	target: Target;
+}
+
+interface Labels {
+	// Labels some image uses, and some link uses.
+	image: Set<string>;
+	used: Set<string>;
+}
+
+// One left-to-right pass over the brackets of `text` (linear: every opener is pushed once, every destination is found with a finder).
+// `codeAware`: backtick code spans are skipped, as a renderer reads them. The caller runs the pass both ways and judges the union.
+const scanBrackets = (text: string, codeAware: boolean, emit: Emit, labels: Labels, defs: Definition[] | undefined): void => {
 	const n = text.length;
-	const open: { pos: number; image: boolean }[] = [];
-	const imageLabels = new Set<string>();
-	const usedLabels = new Set<string>();
+	const wsOrParen = createFinder(text, stopSpaceOrParen);
+	const ws = createFinder(text, isSpaceCode);
+	const angle = createFinder(text, c => c === 62);
+	// Openers as numbers (`position * 2`, plus 1 for an image): millions of `[` stay cheap.
+	const open: number[] = [];
+
+	// Backtick runs and, for each, the next run of the same length (its closer).
+	const runs: { pos: number; len: number; closer: number }[] = [];
+	if (codeAware) {
+		const last = new Map<number, number>();
+		for (let p = 0; p < n; p++) {
+			if (text.charCodeAt(p) !== 96) continue;
+			let q = p;
+			while (q < n && text.charCodeAt(q) === 96) q++;
+			runs.push({ pos: p, len: q - p, closer: -1 });
+			p = q - 1;
+		}
+		for (let r = runs.length - 1; r >= 0; r--) {
+			runs[r].closer = last.get(runs[r].len) ?? -1;
+			last.set(runs[r].len, r);
+		}
+	}
+	let run = 0;
+
+	// The destination after `](` at `from`: `<angle>` or bare (to whitespace or the first `)`), a `)` or a title must follow. Too long: unreadable.
+	const destination = (from: number): { target: Target; end: number } | undefined => {
+		let i = from;
+		while (i < n && isSpaceCode(text.charCodeAt(i))) i++;
+		const continues = (end: number): boolean => {
+			let k = end;
+			while (k < n && isSpaceCode(text.charCodeAt(k))) k++;
+			const c = text[k];
+			return c === ')' || c === '"' || c === '\'' || c === '(';
+		};
+		if (text[i] === '<') {
+			const close = angle(i + 1);
+			if (close - i > maxTargetChars) return { target: unreadableTarget(text.slice(i + 1)), end: i + 1 };
+			if (close >= n) return undefined;
+			return continues(close + 1) ? { target: { raw: text.slice(i + 1, close), kind: 'link' }, end: close + 1 } : undefined;
+		}
+		const end = wsOrParen(i);
+		if (end - i > maxTargetChars) return { target: unreadableTarget(text.slice(i)), end: i + 1 };
+		return continues(end) ? { target: { raw: text.slice(i, end), kind: 'link', tail: { text, end } }, end } : undefined;
+	};
+
+	// The destination of a reference definition after `]:` at `from`: on this line or a later one (a container's `>` and indentation are skipped).
+	const definitionTarget = (from: number): Target | undefined => {
+		let i = from;
+		while (i < n && (isSpaceCode(text.charCodeAt(i)) || text[i] === '>')) i++;
+		if (i >= n) return undefined;
+		if (text[i] === '<') {
+			const close = angle(i + 1);
+			if (close - i > maxTargetChars) return unreadableTarget(text.slice(i + 1));
+			return close >= n ? undefined : { raw: text.slice(i + 1, close), kind: 'unused' };
+		}
+		const end = ws(i);
+		return end - i > maxTargetChars ? unreadableTarget(text.slice(i)) : { raw: text.slice(i, end), kind: 'unused' };
+	};
+
 	let i = 0;
 	while (i < n) {
 		const c = text.charCodeAt(i);
@@ -236,8 +292,19 @@ const scanMarkdown = (text: string, out: Target[]): void => {
 			i += 2;
 			continue;
 		}
+		if (c === 96 && codeAware) {
+			while (run < runs.length && runs[run].pos + runs[run].len <= i) run++;
+			const current = runs[run];
+			if (current.pos === i && current.closer >= 0) {
+				const closer = runs[current.closer];
+				i = closer.pos + closer.len;
+			} else {
+				i = current.pos + current.len;
+			}
+			continue;
+		}
 		if (c === 91) {
-			open.push({ pos: i, image: i > 0 && text[i - 1] === '!' });
+			open.push(i * 2 + (i > 0 && text.charCodeAt(i - 1) === 33 ? 1 : 0));
 			i++;
 			continue;
 		}
@@ -245,13 +312,14 @@ const scanMarkdown = (text: string, out: Target[]): void => {
 			i++;
 			continue;
 		}
-		const opener = open.pop();
-		const image = opener?.image === true;
+		const popped = open.pop();
+		const opener = popped === undefined ? undefined : { pos: Math.floor(popped / 2) };
+		const image = popped !== undefined && popped % 2 === 1;
 		const next = text[i + 1];
 		if (next === '(') {
-			const found = readDestination(text, i + 2);
+			const found = destination(i + 2);
 			if (found) {
-				out.push({ ...found.target, kind: image ? 'embed' : 'link' });
+				emit({ ...found.target, kind: image ? 'embed' : 'link' });
 				i = found.end;
 				continue;
 			}
@@ -260,66 +328,119 @@ const scanMarkdown = (text: string, out: Target[]): void => {
 			if (close >= 0 && close - i <= maxLabelChars) {
 				const written = text.slice(i + 2, close);
 				const label = written.trim() === '' && opener ? text.slice(opener.pos + 1, i) : written;
-				(image ? imageLabels : usedLabels).add(labelKey(label));
+				(image ? labels.image : labels.used).add(labelKey(label));
 				i = close + 1;
 				continue;
 			}
-		} else if (opener && next !== ':' && i - opener.pos <= maxLabelChars) {
-			(image ? imageLabels : usedLabels).add(labelKey(text.slice(opener.pos + 1, i)));
+		} else if (opener && i - opener.pos <= maxLabelChars) {
+			const key = labelKey(text.slice(opener.pos + 1, i));
+			if (next === ':') {
+				// `[label]: destination`, anywhere: a container (blockquote, list item) or a line break does not hide it.
+				const target = definitionTarget(i + 2);
+				if (target && defs && !key.startsWith('^')) defs.push({ key, target });
+			} else {
+				(image ? labels.image : labels.used).add(key);
+			}
 		}
 		i++;
 	}
-	// Reference definitions: `[label]: destination`. Used by an image, they are image targets.
-	for (const line of text.split('\n')) {
-		const m = /^ {0,3}\[((?:[^\]\\]|\\.){1,999})\]:[ \t]*(<[^>]*>|\S*)/.exec(line);
-		if (!m || m[1].startsWith('^')) continue;
-		const key = labelKey(m[1]);
-		const raw = m[2].startsWith('<') ? m[2].slice(1, -1) : m[2];
-		if (raw.length > maxTargetChars) out.push({ raw: raw.slice(0, 80), kind: 'link', unreadable: true });
-		else if (imageLabels.has(key)) out.push({ raw, kind: 'embed' });
-		else out.push({ raw, kind: 'link', ...(usedLabels.has(key) ? {} : { lenient: true }) });
-	}
-	// Autolinks `<scheme:...>`, and bare http(s)/ftp URLs (a renderer linkifies them). Links.
-	for (const m of text.matchAll(/<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/g)) out.push({ raw: m[1], kind: 'link' });
-	for (const m of text.matchAll(/\b(?:https?|ftp):\/\/[^\s<>"'`)\]]*/gi)) out.push({ raw: m[0], kind: 'link' });
 };
 
-export const extractTargets = (text: string): Target[] => {
-	const targets: Target[] = [];
-	scanMarkdown(text, targets);
-	scanHtml(text, targets);
-	return targets;
+const scanMarkdown = (text: string, emit: Emit): void => {
+	const labels: Labels = { image: new Set(), used: new Set() };
+	const defs: Definition[] = [];
+	scanBrackets(text, false, emit, labels, defs);
+	scanBrackets(text, true, emit, labels, undefined);
+	// A definition is an image target when an image uses its label, a link target when only links do, and `unused` when none is known to.
+	for (const { key, target } of defs) emit({ ...target, kind: labels.image.has(key) ? 'embed' : labels.used.has(key) ? 'link' : 'unused' });
+	// Autolinks `<scheme:...>`, and bare http(s)/ftp URLs (a renderer linkifies them). Links.
+	for (const m of text.matchAll(/<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/g)) emit({ raw: m[1], kind: 'link' });
+	for (const m of text.matchAll(/\b(?:https?|ftp):\/\/[^\s<>"'`)\]]*/gi)) emit({ raw: m[0], kind: 'link' });
+};
+
+const scanTargets = (text: string, emit: Emit): void => {
+	scanMarkdown(text, emit);
+	scanHtml(text, emit);
 };
 
 // ---- Judging ----
 
 const resourceTarget = /^:\/[0-9a-f]{32}(?:#.*)?$/;
+const resourcePrefix = /^(?::(?:\/[0-9a-f]{0,32})?)?$/;
 const hasScheme = /^[a-z][a-z0-9+.-]*:/i;
+const windows = [48, 256, 1024, 4096];
 
-// The normalised form of a target (A16 §2), or undefined when it can't be shown settled.
-const normalised = (target: Target): string | undefined => {
+interface Normal {
+	// The normalised target, or its start when `complete` is false (the rest was not needed to decide).
+	text: string;
+	complete: boolean;
+}
+
+// The normalised form of a target (A16 §2), read through growing windows: a decision needs only the start, so a hostile run of openers costs a
+// small window each, not the whole text each. undefined: it can't be shown settled.
+const normalOf = (target: Target): Normal | undefined => {
 	if (target.unreadable === true) return undefined;
-	const result = normaliseText(target.raw);
-	return result.settled ? result.text : undefined;
+	const raw = target.raw;
+	// The common cases without a normaliser run: a literal `#`, or `https://`, can't be changed into anything else.
+	if (raw.charCodeAt(0) === 35 || /^https:\/\//i.test(raw)) return { text: raw.slice(0, 64), complete: raw.length <= 64 };
+	for (const window of windows) {
+		const part = raw.length <= window ? raw : raw.slice(0, window);
+		const result = normaliseText(part);
+		if (!result.settled) return undefined;
+		if (part.length === raw.length) return { text: result.text, complete: true };
+		// Decided by the start unless it is still empty or a start of `:/<32 hex>`.
+		if (result.text !== '' && !resourcePrefix.test(result.text)) return { text: result.text, complete: false };
+	}
+	const result = normaliseText(raw);
+	return result.settled ? { text: result.text, complete: true } : undefined;
 };
 
-const quote = (raw: string): string => JSON.stringify(raw.length > shownChars ? `${raw.slice(0, shownChars)}...` : raw);
+const shownOf = (target: Target): string => {
+	let raw = target.raw;
+	// A destination ends at its first `)`; show the balanced end of one that holds `(`.
+	if (target.tail) {
+		let depth = 0;
+		for (const c of raw) depth += c === '(' ? 1 : c === ')' ? -1 : 0;
+		for (let k = target.tail.end; depth > 0 && k < target.tail.end + shownChars && k < target.tail.text.length && !isSpace(target.tail.text[k]); k++) {
+			const c = target.tail.text[k];
+			raw += c;
+			depth += c === '(' ? 1 : c === ')' ? -1 : 0;
+		}
+	}
+	return JSON.stringify(raw.length > shownChars ? `${raw.slice(0, shownChars)}...` : raw);
+};
 
 // null: allowed. Otherwise the refusal.
 const judge = (target: Target, options: SanitizerOptions): Refusal | null => {
-	const text = normalised(target);
-	if (text === undefined) return { shown: quote(target.raw), remote: false };
-	if (text === '' || text.startsWith('#') || resourceTarget.test(text)) return null;
-	if (/^https:/i.test(text)) return target.kind === 'link' || options.allowRemoteLinks ? null : { shown: quote(target.raw), remote: true };
-	if (target.lenient === true && !hasScheme.test(text)) return null;
-	return { shown: quote(target.raw), remote: false };
+	const normal = normalOf(target);
+	if (normal === undefined) return { shown: shownOf(target), remote: false };
+	const { text, complete } = normal;
+	if (text.startsWith('#') || (complete && text === '')) return null;
+	if (/^https:/i.test(text)) return target.kind === 'link' || options.allowRemoteLinks ? null : { shown: shownOf(target), remote: true };
+	if (complete ? resourceTarget.test(text) : /^:\/[0-9a-f]{32}#/.test(text)) return null;
+	if (target.kind === 'unused' && complete && !hasScheme.test(text)) return null;
+	return { shown: shownOf(target), remote: false };
 };
 
-// The first target of `text` the sanitizer refuses, or undefined when the body is accepted.
+class Found extends Error {
+	public readonly refusal: Refusal;
+
+	public constructor(refusal: Refusal) {
+		super('refused');
+		this.refusal = refusal;
+	}
+}
+
+// The first target of `text` the sanitizer refuses, or undefined when the body is accepted. The scan stops at the first refusal.
 export const findRefusal = (text: string, options: SanitizerOptions): Refusal | undefined => {
-	for (const target of extractTargets(text)) {
-		const refusal = judge(target, options);
-		if (refusal) return refusal;
+	try {
+		scanTargets(text, target => {
+			const refusal = judge(target, options);
+			if (refusal) throw new Found(refusal);
+		});
+	} catch (error) {
+		if (error instanceof Found) return error.refusal;
+		throw error;
 	}
 	return undefined;
 };
@@ -327,16 +448,27 @@ export const findRefusal = (text: string, options: SanitizerOptions): Refusal | 
 // ADR-0008, Z1: a string that names the first refused target, or undefined.
 export const refusedTarget = (text: string, options: SanitizerOptions): string | undefined => findRefusal(text, options)?.shown;
 
-const keyOf = (target: Target): string => `${target.kind}\u0000${normalised(target) ?? `unreadable:${target.raw}`}`;
+const keyOf = (target: Target): string => {
+	const normal = normalOf(target);
+	return `${target.kind}\u0000${normal ? `${normal.text.slice(0, 64)}${normal.complete ? '$' : ''}` : `unreadable:${target.raw}`}`;
+};
 
 // R-S7 §1: the first refused target of `computed` that `stored` does not already hold (by normalised target and kind). A note the user wrote in
 // their own apps may hold targets the sanitizer would refuse; leaving them in place adds no exposure.
 export const findNewRefusal = (stored: string, computed: string, options: SanitizerOptions): Refusal | undefined => {
-	const known = new Set(extractTargets(stored).map(keyOf));
-	for (const target of extractTargets(computed)) {
-		if (known.has(keyOf(target))) continue;
-		const refusal = judge(target, options);
-		if (refusal) return refusal;
+	const known = new Set<string>();
+	scanTargets(stored, target => {
+		known.add(keyOf(target));
+	});
+	try {
+		scanTargets(computed, target => {
+			if (known.has(keyOf(target))) return;
+			const refusal = judge(target, options);
+			if (refusal) throw new Found(refusal);
+		});
+	} catch (error) {
+		if (error instanceof Found) return error.refusal;
+		throw error;
 	}
 	return undefined;
 };
@@ -344,4 +476,4 @@ export const findNewRefusal = (stored: string, computed: string, options: Saniti
 // The text of a refusal as the tool answers it. `field` is the argument ("body", "append", ...).
 export const refusalText = (refusal: Refusal, field: string): string => (refusal.remote
 	? `Refused: ${field} has an image or embed that loads ${refusal.shown} when the note is displayed. Remote https: images and embeds are off on this Notestead server (the operator setting MCP_ALLOW_REMOTE_LINKS, or NOTESTEAD_ALLOW_REMOTE_LINKS for stdio); use a :/<resource id> image, or an https: link instead.`
-	: `Refused: ${field} has the target ${refusal.shown}. A note body may only point at :/<resource id> items, #anchors and https: links (https: images and embeds need MCP_ALLOW_REMOTE_LINKS=true); file:, data:, http: and javascript: targets are never allowed.`);
+	: `Refused: ${field} has the target ${refusal.shown}. A note body may only point at :/<resource id> items, #anchors and https: links (https: images and embeds need MCP_ALLOW_REMOTE_LINKS=true); file:, data:, http:, javascript: and relative targets are never allowed.`);

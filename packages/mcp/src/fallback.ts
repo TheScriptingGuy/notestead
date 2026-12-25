@@ -222,6 +222,8 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 		const added: string[] = [];
 		const removed: string[] = [];
 		let next = 0;
+		// A tag created by this call that is not attached yet: if the call fails now, it exists (R-S7 §6).
+		let orphan: string | undefined;
 		try {
 			for (; next < work.length; next++) {
 				const { title } = work[next];
@@ -239,15 +241,24 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 					if (!isItemId(created.id)) throw new DataApiHttpError('POST', '/tags', 200);
 					tagId = created.id;
 					tags.set(title.toLowerCase(), tagId);
+					orphan = title;
 				}
 				ok('POST', '/tags/:id/notes', await client.post(api, `/tags/${tagId}/notes`, { id: noteId }));
 				added.push(title);
+				orphan = undefined;
 			}
 		} catch (error) {
 			const done = [...added, ...removed];
-			if (done.length === 0) throw error;
-			const notDone = work.slice(next).map(w => w.title);
-			throw new PartialSuccess(error, reason => `Tags ${done.join(', ')} were changed on note ${noteId}; ${notDone.join(', ')} were not: ${reason}. Call manage_tags again for the rest.`);
+			if (done.length === 0 && orphan === undefined) throw error;
+			const created = orphan;
+			// What was not tried or failed, without the tag that was created but not attached (it has its own clause).
+			const notDone = work.slice(next).map(w => w.title).filter(t => t !== created);
+			throw new PartialSuccess(error, reason => {
+				if (created === undefined) return `Tags ${done.join(', ')} were changed on note ${noteId}; ${notDone.join(', ')} were not: ${reason}. Call manage_tags again for the rest.`;
+				const others = notDone.length > 0 ? `${notDone.join(', ')} were not` : 'no other tags were';
+				if (done.length === 0) return `Tag ${created} was created but not added to note ${noteId}; ${others} changed: ${reason}. Call manage_tags again for the rest.`;
+				return `Tags ${done.join(', ')} were changed on note ${noteId}; tag ${created} was created but not added; ${others}${notDone.length > 0 ? '' : ' changed'}: ${reason}. Call manage_tags again for the rest.`;
+			});
 		}
 		return json({ note_id: noteId, added, removed, tags: await noteTags(api, noteId) });
 	};
