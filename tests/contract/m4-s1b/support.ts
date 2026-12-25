@@ -36,6 +36,9 @@ export interface HttpResult {
 	status: number;
 	headers?: Record<string, string>;
 	body?: string;
+	// Set by the client when the body was over its 4 MiB limit and was cut (tests/fixtures/m4-s1a/mcp-client.mjs).
+	truncated?: true;
+	bodyLength?: number;
 	error?: string;
 	elapsedMs?: number;
 }

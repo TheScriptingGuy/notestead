@@ -2,14 +2,33 @@
 
 The Notestead MCP server (ADR-0004). `createMcpServer` is the streamable-HTTP handler the headless supervisor mounts at `/mcp`.
 
+## Tools
+Ten tools: `search_notes`, `read_note`, `read_image`, `list_notebooks`, `list_tags`, `create_note`, `update_note`, `delete_note`, `manage_tags`, `create_notebook`.
+Each is answered by upstream's `/mcp` (after the supervisor captured its `tools/list`; `MCP_PASSTHROUGH`, see the headless README) or by the REST fallback, which
+uses the Data API only. Upstream's semantic search and editor tools are never served. Every tool carries our annotations, with `openWorldHint: false`.
+
+- `delete_note` moves the note to the trash; there is no permanent delete.
+- A note or notebook that reads `encryption_applied: 1` (decryption has not succeeded yet) is refused by the tools that would act on it, and the lists say
+  how many listed items are still encrypted (M4-AC22).
+- A refusal of the gate during a sync cycle is a tool result with its own text and `Nothing was changed.`; any other failure is `Internal error`.
+- The REST fallback's `read_image` returns the original PNG, JPEG, GIF or WebP up to 5 MiB, unresized; `resolution` is ignored.
+- The fallback sends `POST /notes` metadata only and the body by `PUT /notes/:id`.
+
+**Not yet checked (M4-S7):** the body text that `create_note` and `update_note` write is stored as given. A remote image or a `file:` link in it is not removed
+or flagged until the rendering guard of M4-S7 lands. Until then no release, image publish or deployment of an MCP-enabled build is allowed (ADR-0004 R-S2 §6).
+
 ## stdio: `notestead-mcp`
 Runs the server over stdio against a Data API you already have (desktop Joplin's, or the headless gateway from the LAN).
 
 | Variable | Meaning |
 |---|---|
-| `NOTESTEAD_DATA_API_URL` | Required. `http(s)://host[:port]`, no path, query, fragment or user info (a trailing `/` is removed). |
+| `NOTESTEAD_DATA_API_URL` | Required. `http(s)://host[:port]` with an optional plain path prefix; no query, fragment, user info or backslash (a trailing `/` is removed). |
 | `NOTESTEAD_DATA_API_TOKEN` | The Data API token. Exactly one of this and the file variable. |
 | `NOTESTEAD_DATA_API_TOKEN_FILE` | A file holding the token; exactly one trailing newline is removed. |
+
+stdio serves the REST fallback only and never calls `/mcp`. The URL may have a plain path prefix; a backslash anywhere in it is refused. A Data API that cannot
+be reached, or that refuses the token, is a tool result that names `NOTESTEAD_DATA_API_URL` or `NOTESTEAD_DATA_API_TOKEN` (never the token). When stdin ends,
+the answers in flight are written, then the process exits 0.
 
 A missing or bad value exits 64 before stdin is read, with one stderr line naming the variable (never the value). There is no start probe, so it starts
 before Joplin does. stdout carries the protocol only. The bin is TypeScript run by Node's type stripping; a published package needs a JS build.

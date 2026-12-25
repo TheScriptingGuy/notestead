@@ -1,0 +1,257 @@
+{
+	"cli": "3.7.1",
+	"source": "upstream /mcp tools/list of the pinned CLI with the ten allow-listed ai.tool.<id>.enabled settings on (spike S4 M3, re-checked live by tests/contract/m4-s2/passthrough.test.ts ac4-snap)",
+	"tools": [
+		{
+			"name": "search_notes",
+			"description": "Search notes. Returns a ranked list of matches with id, title, notebook id, updated_time, and a short snippet anchored on the keyword match. The snippet often answers the question without a follow-up read_note call.\n\nThe query supports plain keywords and Joplin search filters. Combine filters with spaces (AND); prefix with - to negate.\n\nFilters:\n  notebook:\"Name\"     limit to a notebook by title (quotes if the title has spaces)\n  tag:Name            limit to notes with this tag\n  title:Text          match in title only\n  body:Text           match in body only\n  any:1 word1 word2   match notes containing any of the words (default is all)\n  type:note|todo      filter by item type\n  iscompleted:0|1     for todos, filter by completion state\n  created:YYYYMMDD    notes created on or after that day; also supports day-N, week-N, month-N, year-N (e.g. created:day-7)\n  updated:YYYYMMDD    notes updated on or after that day; same shorthand as created:\n  due:YYYYMMDD        todo due-date filter\n  sourceurl:https://… match notes clipped from a URL\n  resource:image/png  match notes with attachments of this MIME type\n\nExamples:\n  meeting notes                       — keyword search across all notes\n  notebook:\"Work\" project             — keyword \"project\" within the Work notebook\n  notebook:Inbox                      — every note in the Inbox notebook\n  tag:idea -tag:archived              — tagged \"idea\" but not \"archived\"\n  type:todo iscompleted:0 due:day+7   — open todos due within a week",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"query": {
+						"type": "string",
+						"description": "Search query. See the tool description for the full filter syntax."
+					},
+					"limit": {
+						"type": "integer",
+						"description": "Maximum number of results to return.",
+						"minimum": 1,
+						"maximum": 100,
+						"default": 20
+					}
+				},
+				"required": [
+					"query"
+				]
+			}
+		},
+		{
+			"name": "read_note",
+			"description": "Read a single note by id. Returns title, markdown body, notebook name, tags, and timestamps. For very long notes, use offset and max_chars to page through the body.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The note id (32-character hex)."
+					},
+					"offset": {
+						"type": "integer",
+						"description": "Byte offset into the body to start at. Defaults to 0.",
+						"minimum": 0
+					},
+					"max_chars": {
+						"type": "integer",
+						"description": "Maximum characters of body to return. Omit or set to 0 for the full body.",
+						"minimum": 0
+					}
+				},
+				"required": [
+					"id"
+				]
+			}
+		},
+		{
+			"name": "read_image",
+			"description": "View an image attachment. Use this to describe image content or text. Returns the image data.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The attachment id (32-character hex)."
+					},
+					"resolution": {
+						"type": "string",
+						"enum": [
+							"low",
+							"medium",
+							"high"
+						],
+						"default": "medium",
+						"description": "The quality of the image. High resolution is better for OCR, but uses more tokens."
+					}
+				},
+				"required": [
+					"id"
+				]
+			}
+		},
+		{
+			"name": "list_notebooks",
+			"description": "List all notebooks (folders) with their ids, titles, and parent ids. Returned in a flat list — use parent_id to reconstruct the tree.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {}
+			}
+		},
+		{
+			"name": "list_tags",
+			"description": "List all tags that have at least one note attached, with their ids and titles.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {}
+			}
+		},
+		{
+			"name": "create_note",
+			"description": "Create a new note. Returns the created note id. If notebook_id is omitted, the note is created in the default notebook.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"title": {
+						"type": "string",
+						"description": "Note title."
+					},
+					"body": {
+						"type": "string",
+						"description": "Note body in Markdown."
+					},
+					"notebook_id": {
+						"type": "string",
+						"description": "Optional notebook (folder) id. Use list_notebooks to find ids."
+					},
+					"is_todo": {
+						"type": "boolean",
+						"description": "Set to true to create the note as a to-do."
+					}
+				},
+				"required": [
+					"title"
+				]
+			}
+		},
+		{
+			"name": "update_note",
+			"description": "Update an existing note. Only the fields you pass are changed; omitted fields keep their current value.\n\nFor body changes, prefer the partial operations over passing a full body:\n  append        — append text to the end of the body\n  prepend       — insert text at the start of the body\n  replace_text  — replace a single exact match of \"find\" with \"replace\" (errors if the text is missing or appears more than once)\n\nPass \"body\" only for full rewrites; it overrides the partial operations.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The note id to update."
+					},
+					"title": {
+						"type": "string",
+						"description": "New title."
+					},
+					"body": {
+						"type": "string",
+						"description": "Full replacement body. Use the partial ops below for small edits."
+					},
+					"append": {
+						"type": "string",
+						"description": "Text to append to the end of the existing body."
+					},
+					"prepend": {
+						"type": "string",
+						"description": "Text to insert at the start of the existing body."
+					},
+					"replace_text": {
+						"type": "object",
+						"description": "Find/replace a single occurrence in the existing body. Errors if \"find\" is missing or matches multiple times.",
+						"properties": {
+							"find": {
+								"type": "string"
+							},
+							"replace": {
+								"type": "string"
+							}
+						},
+						"required": [
+							"find",
+							"replace"
+						]
+					},
+					"notebook_id": {
+						"type": "string",
+						"description": "Move the note to a different notebook by passing its id."
+					},
+					"todo_completed": {
+						"type": "boolean",
+						"description": "For to-do notes: mark as completed (true) or open (false)."
+					}
+				},
+				"required": [
+					"id"
+				]
+			}
+		},
+		{
+			"name": "delete_note",
+			"description": "Move a note to the trash. The note is not permanently removed and the user can restore it from the trash.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The note id to trash."
+					}
+				},
+				"required": [
+					"id"
+				]
+			}
+		},
+		{
+			"name": "manage_tags",
+			"description": "Add or remove tags on a note. Tags are addressed by title; unknown tags in \"add\" are created automatically.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"note_id": {
+						"type": "string",
+						"description": "The note id whose tags should change."
+					},
+					"add": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"description": "Tag titles to attach. Created if missing."
+					},
+					"remove": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"description": "Tag titles to detach. Ignored if the tag is not attached."
+					}
+				},
+				"required": [
+					"note_id"
+				]
+			}
+		},
+		{
+			"name": "create_notebook",
+			"description": "Create a new notebook. Optionally nest it under an existing notebook by passing parent_id.",
+			"inputSchema": {
+				"additionalProperties": false,
+				"type": "object",
+				"properties": {
+					"title": {
+						"type": "string",
+						"description": "Notebook title."
+					},
+					"parent_id": {
+						"type": "string",
+						"description": "Optional id of the parent notebook to nest under."
+					}
+				},
+				"required": [
+					"title"
+				]
+			}
+		}
+	]
+}

@@ -41,6 +41,13 @@ export class ShuttingDownError extends Error {
 	}
 }
 
+// ADR-0004 R-S2 §5: what the MCP server tells a client about a refusal of ours. Recognised by class, never by shape; the first part of
+// R-M4 §2's text (`mcp` adds ` Nothing was changed.`). Anything else is undefined, and the client is told `Internal error`.
+export const describeRefusal = (error: unknown): string | undefined => {
+	if (error instanceof SyncingError || error instanceof ShuttingDownError) return error.message;
+	return undefined;
+};
+
 export const defaultOutageMs = 20_000;
 export const retryAfterBounds = { min: 5, max: 60 };
 const maxOutageSamples = 25;

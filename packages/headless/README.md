@@ -50,6 +50,7 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `/run/secrets/mcp_token` | Turns the MCP endpoint on (below). Optional: without it `/mcp` is a 404. Same rule as `gateway_token`, and it must differ from it (exit 64 naming both). |
 | `MCP_ALLOWED_ORIGINS` | Comma-separated origins a browser MCP client may come from. Each entry must be written as a browser sends it (`https://notes.example.com`: lowercase, no path, no trailing `/`, no default port); anything else exits 64 naming the entry's position. Default: none (a request without `Origin` is always accepted). |
 | `MCP_READ_ONLY` | `true` hides write tools from `tools/list` and refuses calls to them. `true` or `false` (default `false`). |
+| `MCP_PASSTHROUGH` | Unset, empty or `true` (default): the MCP tools are answered by upstream's own `/mcp` in the CLI (ADR-0004 Decision 2), whose `tools/list` the supervisor captures after each `server start`. `false` turns upstream's MCP off (`mcp.enabled` and the ten `ai.tool.<id>.enabled` settings are written `false`) and serves the same ten tools through the Data API (the REST fallback). Any other value is refused (exit 64). The settings are written explicitly at every start, so a profile that has them on is corrected. |
 | `MCP_RATE_LIMIT_CALLS`, `MCP_RATE_LIMIT_WRITES` | Tool calls, and write-tool calls, allowed per sliding minute (defaults 60 and 10; plain digits, 1 to 10000). |
 
 A value outside its range, or not a whole number, makes the supervisor exit 64 and name the setting before any CLI command runs.

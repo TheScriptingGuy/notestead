@@ -21,16 +21,25 @@ export interface McpConfig {
 	writesPerMinute: number;
 }
 
+export type ToolContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+
 export interface ToolResult {
-	content: { type: 'text'; text: string }[];
+	content: ToolContent[];
 	isError?: boolean;
+	// Upstream's own result is passed on as it is.
+	[key: string]: unknown;
 }
+
+// A refusal or a failure whose text is our own (a constant, with only ids the caller gave): it is the result's text as it is.
+export class ToolError extends Error {}
 
 export interface McpTool {
 	name: string;
 	description: string;
 	inputSchema: Record<string, unknown>;
-	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
+	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+	// More `withApi` options for a call with these arguments (the search hold, the attachment hold).
+	callOptions?: (args: Record<string, unknown>) => CallOptions;
 	// A tool that changes data: hidden by `readOnly`, counted by the writes limit, run with `withApi(fn, { write: true })`.
 	write: boolean;
 	run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>;
@@ -55,7 +64,11 @@ export interface SdkServerOptions {
 	readOnly: boolean;
 	dataApi: WithApi;
 	log: (line: string) => void;
+	// ADR-0004 R-S2 §5: the first part of a refusal's text, or undefined when the error is not one the caller recognises.
+	describeRefusal?: (error: unknown) => string | undefined;
 }
+
+export const refusalSuffix = '. Nothing was changed.';
 
 export const createSdkServer = (options: SdkServerOptions): Server => {
 	const registry = options.tools;
@@ -70,11 +83,18 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 		if (options.readOnly && tool.write) return { content: [{ type: 'text', text: 'This Notestead MCP server is read-only (MCP_READ_ONLY); nothing was changed.' }], isError: true };
 		const args = request.params.arguments ?? {};
 		try {
-			return { ...await options.dataApi(api => tool.run(args, api), { write: tool.write }) };
+			return { ...await options.dataApi(api => tool.run(args, api), { write: tool.write, ...tool.callOptions?.(args) }) };
 		} catch (error) {
-			// Not relayed: the gate's or the CLI's text may name internals (R-M4 §2 gives the refusal texts to the tools' story).
+			if (error instanceof ToolError) return { content: [{ type: 'text', text: error.message }], isError: true };
 			options.log(`MCP tool ${tool.name} failed: ${error instanceof Error ? error.name : 'error'}`);
-			return { content: [{ type: 'text', text: 'Internal error' }], isError: true };
+			// Not relayed: the gate's or the CLI's text may name internals. Only what the injected mapper recognises is told (R-M4 §2).
+			let refusal: string | undefined;
+			try {
+				refusal = options.describeRefusal?.(error);
+			} catch {
+				refusal = undefined;
+			}
+			return { content: [{ type: 'text', text: refusal === undefined ? 'Internal error' : `${refusal}${refusalSuffix}` }], isError: true };
 		}
 	});
 	return server;

@@ -168,6 +168,8 @@ export interface BootOptions {
 	logsDir: string;
 	// Every secret to scrub from artifacts.
 	secrets: Secret[];
+	// More secret files by name (M4-S2: `mcp_token`, `gateway_token`), written as given (no newline added).
+	extraSecrets?: Record<string, string>;
 }
 
 export const bootSupervisor = async (hs: HeadlessStack, opts: BootOptions, running: Running[]): Promise<Running> => {
@@ -177,6 +179,7 @@ export const bootSupervisor = async (hs: HeadlessStack, opts: BootOptions, runni
 	mkdirSync(secretsDir);
 	writeFileSync(join(secretsDir, 'joplin_password'), `${opts.user.password.value}\n`);
 	if (opts.master) writeFileSync(join(secretsDir, 'e2ee_master_password'), opts.master.value);
+	for (const [name, value] of Object.entries(opts.extraSecrets ?? {})) writeFileSync(join(secretsDir, name), value, { mode: 0o600 });
 	const events: Ev[] = [];
 	const lines: string[] = [];
 	const exits: number[] = [];

@@ -1,7 +1,7 @@
 # ADR-0004: MCP server: our own endpoint over the REST Data API, with an allow-listed passthrough to upstream `/mcp`
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). On 2026-12-23 it was amended by R-S1a (M4-S1a rulings: no tools until M4-S2; `/mcp` on when the `mcp_token` secret is present, validated and distinct from `gateway_token`; what the rate limit counts; Bearer only, the 10 MiB cap and an exact `Origin`). On 2026-12-24 it was amended by R-S1b (M4-S1b rulings: `MCP_ENABLED` turns `web`'s `/mcp` route on; `MCP_PUBLIC=true` without it exits 64; the stdio bin `notestead-mcp` and its `NOTESTEAD_DATA_API_*` variables; no start probe for stdio). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments), and on 2026-12-23 by R-M4 (M4 readiness against M3 as built: MCP runs in the supervisor's process and gets the rotating token per `withApi` call; one tool call is one `withApi` call; the refusal text during cycles; a `cycle` counter; `list_conflicts` for L34; the debounce rule; MCP shares the gateway's in-flight budget; a 7 MiB attachment cap; the exposure gate uses `remote_ip` as in ADR-0003 A17; M4-S1 split; O20, decided by the user as B on 2026-12-23: `https:` links allowed by default, images and embeds behind the flag). On 2026-12-23 it was amended by R-S1a (M4-S1a rulings: no tools until M4-S2; `/mcp` on when the `mcp_token` secret is present, validated and distinct from `gateway_token`; what the rate limit counts; Bearer only, the 10 MiB cap and an exact `Origin`). On 2026-12-24 it was amended by R-S1b (M4-S1b rulings: `MCP_ENABLED` turns `web`'s `/mcp` route on; `MCP_PUBLIC=true` without it exits 64; the stdio bin `notestead-mcp` and its `NOTESTEAD_DATA_API_*` variables; no start probe for stdio), and the same day by R-S2 (M4-S2 rulings: `MCP_PASSTHROUGH` documented; annotations; upstream `/mcp` set off explicitly when unused; stdio uses the REST fallback only; an injected refusal mapper; a release gate until M4-S7; the AC22 fixture's conditions; `read_image` at most 5 MiB in the fallback; the fallback's own error texts; contract sharding as M4-CI1). Proposed in Phase A (2026-10-03). Spike S4 part C: **GO-WITH-CONDITIONS**. Upstream `/mcp` works in the headless CLI 3.7.1 once enabled through `config --import`; see `docs/spikes/S4-browser-and-mcp.md` §C.
 
 ## Context
 - **Upstream's MCP (3.7, beta) is served at `POST /mcp`** on the Data API port.
@@ -379,3 +379,178 @@ This rules on Q1, Q2, Q3 and Q5 in `docs/test-plans/M4-S1b.md`. Q4 was answered 
 - **Alternatives considered.**
   - **Keep the stricter rule and drop stdio against the gateway.** Rejected. It removes the supported way for a laptop's MCP client to use Notestead over the LAN, which R-M4 §1 promised.
   - **Resolve with `new URL(path, base)` and check the origin only.** Rejected: it lets dot segments leave the prefix.
+
+## Amendment R-S2 (2026-12-24, M4-S2 rulings)
+This rules on Q1–Q9 in `docs/test-plans/M4-S2.md` and on the contract layer's CI budget. Upstream was read at `cli-v3.7.1`. These are architect rulings. One operator setting becomes documented (§1), and one cap is new (§8, `read_image` in the fallback). No CLAUDE.md rule changes, and none of the questions is the user's. §6 is recorded so the user can see it.
+
+**1. Q1: `MCP_PASSTHROUGH` is a documented operator setting. QA's default is confirmed.**
+- **Values:** unset, empty or `true` means the passthrough; `false` means the REST fallback only; anything else gives exit 64 naming the variable (A14 §2's style).
+- **Why document it.** Upstream's `/mcp` is beta (ADR-0004 Context). If a pin's `/mcp` misbehaves, the operator can switch to the fallback, which serves the same names and passes the same functional rows (M4-AC4), without waiting for our release.
+- **`MCP_PASSTHROUGH=false` is also what M4-AC4 calls "`mcp.enabled` forced false".** The README documents it beside `MCP_READ_ONLY`.
+
+**2. Q2: the annotation table. QA's default is confirmed, with `openWorldHint` added.**
+- **Read tools** (`search_notes`, `read_note`, `read_image`, `list_notebooks`, `list_tags`): `readOnlyHint: true`, `idempotentHint: true`.
+- **`update_note`: `destructiveHint: true`.** Its `body` argument replaces the whole body, and the only way back is a revision, which MCP can't restore (ADR-0004 table). It is not idempotent, because `append` and `prepend` add again.
+- **`delete_note`: `destructiveHint: false`, `idempotentHint: true`.** It moves the note to the trash, which is recoverable (`restore_from_trash`, M4-S5), and trashing twice leaves the same state. This follows CLAUDE.md: `destructiveHint` marks permanent deletion. If a later story adds a permanent mode behind `MCP_ALLOW_PERMANENT_DELETE`, that tool carries `destructiveHint: true`.
+- **`manage_tags`:** idempotent, because adding or removing the same tag twice gives the same state. Not destructive.
+- **`create_note`, `create_notebook`:** neither idempotent nor destructive.
+- **Every tool:** `openWorldHint: false`. The tools act only on the user's own notes.
+- `tests/support/m4s2Tools.ts` stays the single source for the tests. The product's table lives in `packages/mcp`, and a unit row compares the two.
+
+**3. Q3: when nothing uses upstream's `/mcp`, the supervisor sets it off explicitly. QA's default is confirmed.**
+- With no `mcp_token`, or with `MCP_PASSTHROUGH=false`, every `config --import` sets `mcp.enabled: false` and every allow-listed `ai.tool.<id>.enabled: false`.
+- **Why explicit.** These settings persist in the profile (M3-AC16 showed planted `ai.tool.*` values surviving 20 cycles). A profile that had the passthrough on would otherwise keep upstream's `/mcp` open after the operator turned it off. A closed endpoint is the least privilege, even inside the container.
+- The never-served tools are set `false` in every mode, so a profile planted with them `true` is corrected. *(Corrected 2026-12-24 by §11: at the pin this means `semantic_search_notes` only. The editor tools have no CLI setting.)*
+- **QA's change:** `se02` also plants `ai.tool.semantic_search_notes.enabled: true` and expects `false` after the start.
+
+**4. Q4: stdio uses the REST fallback only. QA's lean is confirmed.**
+- **Why.**
+  - Desktop Joplin's `/mcp` exists only if the user enabled it in desktop's settings, and its tool set follows the desktop version, not our pin. Our snapshot (M4-AC4) can't vouch for it.
+  - Against our gateway, `/mcp` is never forwarded (A14 §4).
+  - stdio has no capture hook.
+  - The fallback is deterministic and is tested against the same functional rows.
+- The stdio server's `tools/list` is the fallback's descriptors with §2's annotations.
+- `sx01` stays neutral. A unit row checks that stdio never sends a request to `/mcp`.
+
+**5. Q5: the supervisor injects a refusal mapper. No duck typing.**
+- **The seam.** `createMcpServer` takes `describeRefusal?: (error: unknown) => string | undefined`.
+  - It returns the refusal's first part (R-M4 §2), for example `Notestead is syncing with the Joplin Server; retry in 12 s` or `Notestead is shutting down`, or `undefined` for anything else.
+  - `mcp` appends ` Nothing was changed.` and returns the `isError` result. `undefined` gives the fixed `Internal error`.
+- **The supervisor's mapper** recognises `SyncingError` and `ShuttingDownError` by class (`instanceof`, in `packages/headless`).
+- **stdio's mapper** recognises the `data-api-client` error for an HTTP 503 with a JSON `error` string, which is the gateway's budget and syncing answers (R-S1b §6). It uses that string. Any other status gives `undefined`.
+- **Why not duck typing.** A shape test (`status === 503 && body.error`) would also match an unrelated error that happens to share the shape, such as a CLI 503 relayed by mistake. The dependency direction (`headless` → `mcp`) already lets the supervisor own the mapping without `mcp` importing anything of `headless`.
+- **Rows:**
+  - a `headless` unit row: the supervisor's mapper gives R-M4 §2's texts for both classes and `undefined` for a plain `Error`;
+  - an `mcp` unit row: an injected mapper's text plus the suffix is the tool result, and with no mapper the result is `Internal error`.
+
+**6. Q6: `create_note` and `update_note` may land on `main` before M4-S7. Accepted, with a release gate.**
+- **The CLAUDE.md rule holds on both paths:** no MCP write reaches `POST /notes` with a body.
+  - The passthrough uses upstream's `Note.save` (S4: no download).
+  - The fallback sends metadata in `POST /notes` and the body in `PUT /notes/:id`, which never downloads.
+  - `fb01` enforces it.
+  - So the exfiltration path that the rule exists for is closed from S2 on.
+- **What is missing until S7:** the rendering guard (R-M4 §6). A body with a remote image or a `file:` link is stored as given, and the user's apps could load it when they render the note.
+- **The gate:**
+  - no release, image publish or deployment of an MCP-enabled build may happen between S2's merge and S7's;
+  - the S2 README lists the write tools as "body text is not yet checked (M4-S7)";
+  - M4's order already puts S7 two stories after S2.
+- **Not the user's decision:** no rule is relaxed and nothing reaches the user. If the orchestrator ever wants to release from that window, that is the user's decision.
+
+**7. Q7: the AC22 fixture may use upstream's `updateMasterPassword` through the installed CLI package. Accepted as a test fixture, with three conditions.**
+- **Why it is acceptable.**
+  - It runs upstream's code as published in the pinned npm `joplin` package. Nothing is copied into this repository, so the golden rule holds.
+  - "Published interfaces only" binds the product, not a test's way of producing upstream state.
+  - The E2E alternative is fully public but much heavier, and needs the web app in a contract row.
+- **The conditions:**
+  1. **Isolated:** one fixture module under `tests/fixtures/`, the only place that names `app.js` or `@joplin/lib/services/e2ee/utils`.
+  2. **Self-checking:** before it acts, the fixture asserts that the modules and the function exist. Afterwards it asserts the effect as data. *(Corrected 2026-12-24 by §11: the key id does not change; see §11 for the check.)* A failure says `upstream internals moved; see ADR-0004 R-S2 §7`, so a pin bump fails loudly, not as a misleading AC22 failure.
+  3. **On the bump checklist:** QA re-runs the AC22 contract at every CLI bump. If the internals moved, the fixture is updated, or replaced by the web UI's "Change master password" path in an E2E row.
+
+**8. Q8: `read_image` in the fallback returns the original image, up to 5 MiB, without resizing.**
+- **Accepted:** the original bytes when the resource's `mime` is `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+- **New cap:** at most 5 MiB (5 242 880 bytes), which is the image size common MCP clients and model APIs accept.
+- **Refusals,** each an `isError` result that reads no bytes:
+  - a larger image: `This image is <N> bytes; the REST fallback can't resize images and returns at most 5 MiB. Open it in Joplin, or use the passthrough.`;
+  - a resource that isn't one of those image types: `Resource <id> is not an image`.
+- **The `resolution` argument** is accepted and ignored, with no error. Its description in the fallback says so.
+- **Why no resizing:** it would need an image library with native or WebAssembly parts in `packages/mcp`, for the fallback only. Upstream resizes in the passthrough.
+- **The attachment hold** (`resource: id`, A9 §1) applies as in M4-AC12.
+- **QA's rows:** add the 5 MiB + 1 refusal and the non-image refusal. **Control:** a small PNG returns `type: image` with its `mimeType`.
+
+**9. Q9: the fallback may produce texts that match upstream's. QA's reading is confirmed.**
+- R-M4 §2 forbids **relaying** text that upstream or the CLI sent, because it could carry stack traces or internal detail (A17 §4).
+- Texts that the fallback builds itself, as constants in our code and with only our own arguments (an id the caller gave), are ours. Matching upstream's wording is the point of parity (M4-AC4).
+- **The rule for the fallback:**
+  - its error texts are string constants with only caller-supplied ids interpolated;
+  - when the CLI's Data API answers with an error, the fallback maps the status to its own text (404 → `Note not found: <id>`), and never puts the CLI's body text into a tool result.
+- `fb04` stands. A unit row checks that a CLI 500 body with a marker never shows in a fallback result.
+
+**10. The contract layer's CI budget: no S2 row is trimmed. Sharding is scheduled now, as story M4-CI1, due before M4-S6 merges.**
+- **Why not trim.** CLAUDE.md forbids weakening a test to save time. S2's rows each cover a criterion, the passthrough and the fallback (M4-AC4 requires both).
+  - QA may still save time without losing coverage, for example by sharing one stack between rows that don't change its state. That is QA's call.
+- **Why now.**
+  - S2 alone brings the layer to an estimated 95–100 of 120 min.
+  - S6, S3, S4, S5 and S8 add contract files that will certainly cross the delivery plan's 105 min trigger.
+  - Waiting for a measured overrun would mean a red run, and a cut-off contract step hides its last files (`ci-step-budgets.md`).
+- **Ownership:** the ci-cd-specialist owns the work and its documents. Its plan may still pick the moment, as long as the step stays under the trigger.
+- **M4.md gains M4-CI1** (owner: ci-cd-specialist; size S; after S2, before S6 merges), with its criteria.
+
+**Alternatives considered.**
+- **Reuse upstream as-is.** That is the passthrough itself (Decision 2). The rulings above concern our fallback and our switches around it.
+- **Q1: keep the switch test-only.** Rejected (§1).
+- **Q4: stdio tries the passthrough first.** Rejected (§4).
+- **Q5: duck typing.** Rejected (§5).
+- **Q6: hold `create_note` and `update_note` back until S7.** Rejected: no rule needs it, and the gate covers the gap.
+- **Q7: the E2E path only.** Kept as the replacement at a bump that breaks the fixture (§7).
+- **Q8: a pure-JS resizer.** Rejected (§8).
+- **§10: trim S2.** Rejected.
+
+**Consequences.**
+- M4.md: M4-AC3 and M4-AC4 record §1 and §3, M4-S2 records §4, §6 and §8, and M4-CI1 is added.
+- QA adds the rows in §3, §4, §5, §8 and §9.
+- The SE adds `describeRefusal` and the `read_image` cap.
+
+**Verification:** the rows above, and M4-CI1's criteria.
+
+**R-S2 §11 (added 2026-12-24, QA's objections to §3 and §7, and Q10).**
+- **§7 corrected: QA's check stands.**
+  - Upstream's `updateMasterPassword` re-encrypts the **same** master key under the new password. Its id doesn't change (`fx02`: `sameKey: true`). A new key would be merged away by `mergeActiveMasterKeys`.
+  - **The fixture's effect check is therefore:**
+    - the active master key id is unchanged;
+    - its encrypted `content` changed (sha256 before and after, compared and never printed);
+    - `masterPasswordIsValid(new)` is true and `masterPasswordIsValid(old)` is false.
+  - The headless profile not decrypting with the old password stays `ac22-01`'s precondition (`fx02`'s `oldDecrypts: false`).
+  - A failure still says `upstream internals moved; see ADR-0004 R-S2 §7`.
+- **§3 corrected: the import names only keys the pinned CLI knows.**
+  - CLI 3.7.1 has no `ai.tool.editor_*` setting, and naming an unknown key makes the whole `config --import` fail (`Unknown key`).
+  - So "false in every mode" applies to `semantic_search_notes` alone. The import never names the editor tools. They are already never served: they aren't on the allow-list, and the CLI can't enable them.
+  - QA's rows `se01`, `se02` and `se05` stand.
+  - **A later CLI that adds such keys** is caught by a new bump gate (QA names the row; it runs at every CLI bump, next to `se04` and `ac4-snap`):
+    - the gate lists the CLI's `ai.tool.*.enabled` keys *(mechanism corrected by §12: `joplin config` lists none of them at 3.7.1)*;
+    - it compares them with a committed list per CLI version beside the `mcp-upstream` snapshot;
+    - a new key fails the gate until the reviewer classifies it: allow-listed (an ADR change), or never served, in which case it joins the "set `false` in every mode" list.
+  - The M4-AC4 snapshot alone wouldn't catch this, because it covers only the allow-listed tools' descriptors.
+- **Q10: yes, the passthrough's `read_image` holds the resource too.**
+  - When its `id` argument is a 32-hex id, the passthrough's `read_image` calls `withApi(fn, { resource: id })`, as the fallback does (R-M4 §1, O16 = A, A9 §1). An `id` of any other form gets no hold, and upstream answers it.
+  - **Why:** upstream's tool reads the blob as well. Without the hold, a `read_image` right after a cycle that synced the image from another E2EE device would fail, or read a blob still being decrypted. The guarantee would then depend on the path.
+  - **QA's change:** the tool table's `read_image` row gives `{ resource: <id> }` for both paths, and `pt04` asserts it for the passthrough.
+
+**R-S2 §12 (added 2026-12-24, QA's interpretations I15 and I16). Both confirm what QA built, so nothing changes for the SE.**
+- **I15 (how the bump gate lists the keys): QA's method is confirmed, and it replaces §11's `joplin config` listing.**
+  - At 3.7.1, every `ai.tool.*` key and `mcp.enabled` has `appTypes: [Desktop]`, so `joplin config` (with or without `-v`) lists none of them (`upstream:packages/lib/models/settings/builtInMetadata.ts:872-882` and following, at `cli-v3.7.1`). No public command enumerates them.
+  - **The gate (`kg01`):**
+    - reads the key names as text from the pinned `@joplin/lib`'s published `models/settings/builtInMetadata.js`; nothing in it runs;
+    - confirms each key through the public `joplin config <key>`;
+    - asserts that `config -v` still lists none of them, so the day upstream makes them CLI-visible, the gate says so and can move to the public listing.
+  - **Why it is acceptable.** It reads a published file of the pinned package and doesn't execute it, so §7's one-module rule for executed internals is not touched. The public command confirms every key, so a parse error can't invent or hide one.
+  - **One condition:** a text read that finds no `ai.tool.` key, or a missing file, fails with `upstream settings metadata moved; see ADR-0004 R-S2 §12`, never with an empty, passing list.
+- **I16 (`ai.tool.edit_current.enabled`): confirmed as `not-mcp`. The import never names it.**
+  - Upstream maps both editor tools to this key (`upstream:packages/lib/services/ai/tools/utils/settings.ts:6`). Its default is `true`, and its own description says it applies to the desktop chat panel only and "Does not apply to MCP". Upstream's `/mcp` lists no editor tool.
+  - The CLI has no chat panel, so setting the key buys nothing.
+  - Naming it would add a key to the import that M3-AC16's settings-integrity row would then have to account for. Leaving upstream's default alone is the smaller change.
+  - **The protection is where it already is:**
+    - our allow-list never serves an editor tool, whatever upstream lists;
+    - §11's gate flags any change to the key set at a bump;
+    - the `mcp-upstream` snapshot (M4-AC4) shows a new tool in upstream's `/mcp`, which the reviewer must then classify.
+  - **If a later CLI makes `edit_current` apply to MCP** (its description changes, or `/mcp` starts listing an editor tool), the bump reviewer moves it to never-served (set `false` in every mode). That is one line in QA's classification and in `neverServedSettings`.
+
+**R-S2 §13 (added 2026-12-24, QA's Q11 and lead r1 m5).**
+- **Q11: M3-AC16 is reworded as QA proposed.** The text is in `docs/backlog/M3.md`.
+  - Since §3, the start's settings import owns `mcp.enabled` and the allow-listed `ai.tool.<id>.enabled` keys, plus `semantic_search_notes`. It writes them at every start, and corrects a planted value at the first one.
+  - "Unchanged since the initial content" can therefore no longer hold for those keys. What M3-AC16 protects is that **cycles** don't clobber settings, and that still holds. So:
+    - the comparison starts at the first `serving`;
+    - owned keys keep the import's values through the 20 cycles;
+    - keys the import never names (`ai.enabled`, `ai.tool.edit_current.enabled`) keep their planted values;
+    - the `sync.9.*` and NEG bullets are unchanged.
+  - QA's adapted `ac16-c1`, with plants of both kinds, tests exactly this. **No code or test change.**
+- **m5: upstream's `isError` tool results may be relayed through the passthrough as they are.**
+  - **Upstream's rule** (`upstream:packages/lib/services/mcp/McpServer.ts:93-107, 126-129`, at `cli-v3.7.1`): a tool's `isError` result is built only from a `ToolError` message, which is text upstream writes for the model (for example `Note not found: <id>`), or from `describeToolNotFoundFailure`. Any other exception "bubbles to the JSON-RPC layer as InternalError". It never becomes a tool result.
+  - So the text in an `isError` result is upstream's deliberate, model-facing tool output, of the same kind as its successful results, which the passthrough relays by design (Decision 2). It is not an error body, and it carries no stack trace.
+  - **The line R-M4 §2 draws stands. The following are never relayed:**
+    - a JSON-RPC `error` from upstream's `/mcp` (its `message` is a raw `error.message` and can name internals);
+    - any non-200 answer from the CLI (`ClipperServer`'s body carries the stack, A17 §4).
+
+    Both already become our `Internal error`, or a mapped refusal (§5), in `registry.ts`'s `forward`.
+  - **At each CLI bump,** the reviewer re-reads `McpServer.handleToolsCall`. If upstream ever builds an `isError` result from an arbitrary exception (a `catch` that doesn't check `ToolError`), the passthrough must stop relaying `isError` text verbatim, and map it to `Internal error` instead. That would be a new story. The check joins §11's bump gate list.
+  - **No code or test change.** The lead's m5 is answered.
+

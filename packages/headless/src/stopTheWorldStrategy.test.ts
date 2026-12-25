@@ -8,7 +8,7 @@ import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { StopTheWorldOptions } from './stopTheWorldStrategy.ts';
 
-const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900, gatewayEnabled: false, gatewayToken: '', gatewayAllowFileUrls: false, mcpEnabled: false, mcpToken: '', mcpAllowedOrigins: [], mcpReadOnly: false, mcpRateLimitCalls: 60, mcpRateLimitWrites: 10 };
+const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900, gatewayEnabled: false, gatewayToken: '', gatewayAllowFileUrls: false, mcpEnabled: false, mcpToken: '', mcpAllowedOrigins: [], mcpReadOnly: false, mcpPassthrough: true, mcpRateLimitCalls: 60, mcpRateLimitWrites: 10 };
 const completed = ['Starting synchronisation...', 'Completed: 05/10/2026 18:15 (6s)'];
 const up: ProbeResult = { ok: true, detail: 'ok' };
 const refused: ProbeResult = { ok: false, detail: 'ECONNREFUSED' };
@@ -112,6 +112,9 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 			'api.token': 'a'.repeat(64),
 			'api.port': 41184,
 			'locale': 'en_GB',
+			// MCP is off in this config: upstream's `/mcp` and the ten allow-listed tools are set off explicitly (ADR-0004 R-S2 §3).
+			'mcp.enabled': false,
+			...Object.fromEntries(['search_notes', 'read_note', 'read_image', 'list_notebooks', 'list_tags', 'create_note', 'update_note', 'delete_note', 'manage_tags', 'create_notebook', 'semantic_search_notes'].map(id => [`ai.tool.${id}.enabled`, false])),
 		});
 		expect(cli.calls.slice(1).every(c => c.input === undefined)).toBe(true);
 		expect(strategy.status()).toMatchObject({ state: 'serving', lastSync: '2026-10-05T18:15:07.000Z', apiUp: true, lastAttempt: { result: 'ok' } });

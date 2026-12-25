@@ -3,14 +3,18 @@
 // Real components as in conflicts.test.ts: a throwaway joplin/server at the pin behind `web`, the real supervisor driving the
 // real pinned CLI in this process (bootSupervisor), host CLI profiles of the same CLI (support.ts). Settings are read as data:
 // settings.json (SettingStorage.File) and the `settings` table of database.sqlite (SettingStorage.Database).
-//   ac16-c1  E2EE account (seedRich). Before the first boot, settings.json is planted with non-default values of `mcp.enabled`,
-//            `ai.tool.search_notes.enabled` and `ai.tool.read_note.enabled` (desktop-only keys the CLI does not know, so only
-//            the file keeps them). The supervisor boots, then runs 20 cycles (requestSync('manual'), each one a completed sync).
+//   ac16-c1  E2EE account (seedRich). Before the first boot, settings.json is planted with non-default values of
+//            (a) keys the supervisor's import OWNS since ADR-0004 R-S2 §3: `mcp.enabled`, `ai.tool.search_notes.enabled`,
+//            `ai.tool.read_note.enabled` (planted true; MCP is off here, no mcp_token, so every start writes them false), and
+//            (b) desktop-only `ai.*` keys the import never names: `ai.enabled` (planted true) and `ai.tool.edit_current.enabled`
+//            (planted false; R-S2 §12 I16). Only the file keeps these desktop keys. The supervisor boots, then runs 20 cycles (requestSync('manual'), each one a completed sync).
 //            Between cycles the live `server start` is made to save its settings (a REST edit; its search indexer then saves
 //            `searchEngine.lastProcessedChangeId`, which is the save the anti-pattern loses data in), and every 5th cycle the other
 //            device changes a note so that the sync has something to download.
-//            After the 20: settings.json differs from its content at the first `serving` only in `api.token`; the planted keys
-//            keep their values (already at the first `serving`, and after the 20); `sync.9.path` and `sync.9.username` are the
+//            After the 20: settings.json differs from its content at the first `serving` only in `api.token`; at the first
+//            `serving` the owned keys read the import's values (false: the plant corrected, R-S2 §3) and the unowned keys their
+//            planted values; after the 20 both are exactly as at the first `serving` (the cycles' imports and saves clobber
+//            nothing: M3-AC16 as amended, plan Q11); `sync.9.path` and `sync.9.username` are the
 //            configured ones. Per cycle (the mutex's effect, as data): the `sync.9.context` the cycle's sync wrote is still
 //            there after the live server has saved its settings.
 //   ac16-c2  NEG, the anti-pattern (jspiers/headless-joplin and others; ADR-0003): a plain account; a CLI profile with a live
@@ -34,7 +38,11 @@ import type { HostProfile, LiveServer } from './support.ts';
 const minute = 60_000;
 const cycles = 20;
 const logsDir = (): string => join(repoRoot, 'test-results', 'contract', 'm3-s8', 'settings');
-const planted = { 'mcp.enabled': true, 'ai.tool.search_notes.enabled': true, 'ai.tool.read_note.enabled': true };
+// (a) owned by the import (R-S2 §3; MCP off here, so it writes them false at every start); (b) never named by the import.
+const plantedOwned = { 'mcp.enabled': true, 'ai.tool.search_notes.enabled': true, 'ai.tool.read_note.enabled': true };
+const importedOwned = { 'mcp.enabled': false, 'ai.tool.search_notes.enabled': false, 'ai.tool.read_note.enabled': false };
+const plantedUnowned = { 'ai.enabled': true, 'ai.tool.edit_current.enabled': false };
+const planted = { ...plantedOwned, ...plantedUnowned };
 const contextKey = 'sync.9.context';
 const indexKey = 'searchEngine.lastProcessedChangeId';
 
@@ -82,7 +90,7 @@ describe('M3-S8 settings integrity over the supervisor\'s cycles, and the anti-p
 		return now !== undefined && now !== before ? now : undefined;
 	}, { timeoutMs: 2 * minute, intervalMs: 250 });
 
-	test('ac16-c1 over 20 cycles settings.json changes only in api.token; mcp.enabled, ai.tool.*, sync.9.path and the username keep their values; each cycle\'s sync context survives the live server\'s save', async () => {
+	test('ac16-c1 over 20 cycles settings.json changes only in api.token; mcp.enabled and ai.tool.* keep the import\'s values, unowned ai.* keys their planted ones, sync.9.path and the username theirs; each cycle\'s sync context survives the live server\'s save', async () => {
 		const user = await createUser(hs.server);
 		const master = makeSecret('e2ee_master_password');
 		const seed = seedRich(hs, user, master, 'c1', logsDir());
@@ -130,7 +138,8 @@ describe('M3-S8 settings integrity over the supervisor\'s cycles, and the anti-p
 
 		expect({ fileChanged }).toEqual({ fileChanged: ['api.token'] });
 		const plantedNow = (s: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.keys(planted).map(key => [key, s[key]]));
-		expect({ atFirstServing: plantedNow(initial.file), after20: plantedNow(final.file) }).toEqual({ atFirstServing: planted, after20: planted });
+		const expected = { ...importedOwned, ...plantedUnowned };
+		expect({ atFirstServing: plantedNow(initial.file), after20: plantedNow(final.file) }).toEqual({ atFirstServing: expected, after20: expected });
 		expect({ path: final.file['sync.9.path'], username: final.file['sync.9.username'] }).toEqual({ path: serverUrl(hs), username: user.email });
 		expect({ contextLost: perCycle.filter(c => !c.contextKept).map(c => c.cycle) }).toEqual({ contextLost: [] });
 	}, 60 * minute);
