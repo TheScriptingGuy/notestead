@@ -14,6 +14,13 @@ uses the Data API only. Upstream's semantic search and editor tools are never se
   completed to-do carries `warning: the to-do is completed; no alarm will fire unless it is reopened` (one warning at most). `set_todo_due` with `null` clears the date and turns a
   plain note into a to-do otherwise; `set_todo_completed` refuses a note that is not a to-do. `create_todo` makes the note (title, notebook, to-do flag and due date by
   `POST /notes`), then writes the body, then attaches the tags; a failure after the note exists says what exists and how to finish, and keeps the note.
+- **Notebook, tag and ordering tools** `rename_notebook {notebook_id, title}`, `move_notebook {notebook_id, parent_id}` (`""` or `null`: the top level), `delete_notebook {notebook_id, permanent?}`,
+  `list_all_tags`, `rename_tag {tag_id, title}`, `delete_tag {tag_id}` and `reorder_note {note_id, before_id | after_id}` are our own REST tools on every transport (upstream's `/mcp` has none of them).
+  `list_all_tags` lists every tag, those without notes included; `list_tags` lists only tags that have a note. `delete_notebook` moves the notebook, its notes and its sub-notebooks to the trash;
+  `permanent: true` and `delete_tag` (tags have no trash; the tag is first removed from its notes, which are kept) work only with `MCP_ALLOW_PERMANENT_DELETE=true` on the server
+  (`NOTESTEAD_ALLOW_PERMANENT_DELETE=true` for stdio), and both delete tools carry `destructiveHint: true` either way. `move_notebook` refuses a move into the notebook itself or its
+  sub-notebooks, and the top of a share. A trashed notebook is "not found". Joplin's built-in Conflicts and Trash folder ids are refused by the notebook tools. `reorder_note` places a note
+  within its notebook's custom order (`order`, newest first), renumbers notes that tie, keeps every note's updated time, and refuses notes of different notebooks.
 - **Sync tools (the supervisor's `/mcp` only; stdio lists neither):** `sync_status` returns the supervisor's `/status` body (`cycle` and `lastSync.cycle`
   included). `sync_now {wait?}` runs, or joins, one sync cycle (the scheduler's 30 s spacing applies) and, with `wait` true (the default), answers when that
   cycle ends with `{"state":"done","cycle","startedAt","finishedAt","result","error"?}`, a failed cycle included. After `MCP_SYNC_WAIT_MAX` (default 90 s) it answers
@@ -46,6 +53,7 @@ Runs the server over stdio against a Data API you already have (desktop Joplin's
 | `NOTESTEAD_DATA_API_TOKEN` | The Data API token. Exactly one of this and the file variable. |
 | `NOTESTEAD_DATA_API_TOKEN_FILE` | A file holding the token; exactly one trailing newline is removed. |
 | `NOTESTEAD_TIMEZONE` | The IANA zone a `due` without an offset is read in (`Europe/Amsterdam`; no abbreviations or spaces). Unset or empty is the process's zone (`TZ`); `MCP_TIMEZONE` is not read on stdio. Any other value exits 64. |
+| `NOTESTEAD_ALLOW_PERMANENT_DELETE` | `true` lets `delete_tag` and `delete_notebook {permanent: true}` run (`false` by default; `MCP_ALLOW_PERMANENT_DELETE` is not read on stdio). Any other value exits 64. |
 | `NOTESTEAD_ALLOW_REMOTE_LINKS` | `true` lets bodies hold `https:` images and embeds (`false` by default; `MCP_ALLOW_REMOTE_LINKS` is not read on stdio). Any other value exits 64. |
 
 stdio serves the REST fallback only and never calls `/mcp`. The URL may have a plain path prefix; a backslash anywhere in it is refused. A Data API that cannot
