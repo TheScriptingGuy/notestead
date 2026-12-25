@@ -20,6 +20,8 @@ export interface McpConfig {
 	allowRemoteLinks?: boolean;
 	// MCP_TIMEZONE (R-S3 §1): the zone a due date without an offset is read in. Absent: the process's zone.
 	timezone?: string;
+	// MCP_ALLOW_PERMANENT_DELETE (R-S4 §1): default false.
+	allowPermanentDelete?: boolean;
 	// tools/call requests per sliding minute; writes are a second, smaller allowance.
 	callsPerMinute: number;
 	writesPerMinute: number;

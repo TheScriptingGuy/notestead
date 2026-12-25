@@ -15,9 +15,11 @@ export interface StdioConfig {
 	allowRemoteLinks: boolean;
 	// NOTESTEAD_TIMEZONE (R-S3 §1): an IANA zone, in Intl's canonical spelling; unset or empty is the process's zone.
 	timezone: string;
+	// NOTESTEAD_ALLOW_PERMANENT_DELETE (R-S4 §1): true lets delete_tag and a permanent delete_notebook run. Default false.
+	allowPermanentDelete: boolean;
 }
 
-export const stdioEnvNames = { url: 'NOTESTEAD_DATA_API_URL', token: 'NOTESTEAD_DATA_API_TOKEN', tokenFile: 'NOTESTEAD_DATA_API_TOKEN_FILE', allowRemoteLinks: 'NOTESTEAD_ALLOW_REMOTE_LINKS', timezone: 'NOTESTEAD_TIMEZONE' } as const;
+export const stdioEnvNames = { url: 'NOTESTEAD_DATA_API_URL', token: 'NOTESTEAD_DATA_API_TOKEN', tokenFile: 'NOTESTEAD_DATA_API_TOKEN_FILE', allowRemoteLinks: 'NOTESTEAD_ALLOW_REMOTE_LINKS', timezone: 'NOTESTEAD_TIMEZONE', allowPermanentDelete: 'NOTESTEAD_ALLOW_PERMANENT_DELETE' } as const;
 
 const stripOneNewline = (text: string): string => {
 	if (text.endsWith('\r\n')) return text.slice(0, -2);
@@ -87,5 +89,5 @@ export const loadStdioConfig = (env: NodeJS.ProcessEnv, readFile: (path: string)
 		throw new StdioConfigError(`the Data API token is required: set ${token} or ${tokenFile}`);
 	}
 	if (!/^[\x21-\x7e]+$/.test(value)) throw new StdioConfigError(`${source} ${tokenRule}${source === tokenFile ? ' (one trailing newline is allowed)' : ''}`);
-	return { dataApiUrl, token: value, allowRemoteLinks: parseFlag(env[stdioEnvNames.allowRemoteLinks], stdioEnvNames.allowRemoteLinks), timezone: parseTimezone(env[stdioEnvNames.timezone], stdioEnvNames.timezone) };
+	return { dataApiUrl, token: value, allowRemoteLinks: parseFlag(env[stdioEnvNames.allowRemoteLinks], stdioEnvNames.allowRemoteLinks), timezone: parseTimezone(env[stdioEnvNames.timezone], stdioEnvNames.timezone), allowPermanentDelete: parseFlag(env[stdioEnvNames.allowPermanentDelete], stdioEnvNames.allowPermanentDelete) };
 };

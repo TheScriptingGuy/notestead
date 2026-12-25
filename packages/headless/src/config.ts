@@ -31,6 +31,8 @@ export interface SupervisorConfig {
 	mcpReadOnly: boolean;
 	// ADR-0008 (O20 = B), R-S7 §3: true lets MCP bodies hold https images and embeds; https links are always allowed.
 	mcpAllowRemoteLinks: boolean;
+	// MCP_ALLOW_PERMANENT_DELETE (ADR-0004 R-S4 §1): delete_tag, and delete_notebook with `permanent`. Default false.
+	mcpAllowPermanentDelete: boolean;
 	// ADR-0004 R-S3 §1: the zone a to-do's due date without an offset is read in, and whether MCP_TIMEZONE or the process's zone gave it.
 	mcpTimezone: string;
 	mcpTimezoneFrom: 'MCP_TIMEZONE' | 'process';
@@ -224,6 +226,7 @@ export const loadConfig = (
 		mcpAllowedOrigins: parseOrigins(env, 'MCP_ALLOWED_ORIGINS'),
 		mcpReadOnly: parseFlag(env, 'MCP_READ_ONLY'),
 		mcpAllowRemoteLinks: parseFlag(env, 'MCP_ALLOW_REMOTE_LINKS'),
+		mcpAllowPermanentDelete: parseFlag(env, 'MCP_ALLOW_PERMANENT_DELETE'),
 		...parseTimezone(env),
 		mcpPassthrough: parseSwitchDefaultOn(env, 'MCP_PASSTHROUGH'),
 		mcpSyncWaitMaxS: parseSeconds(env, 'MCP_SYNC_WAIT_MAX'),
