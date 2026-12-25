@@ -77,3 +77,20 @@ export const stdioSession = async (stub: Stub, requests: { method: string; param
 
 export const stdioCall = (name: string, args: Record<string, unknown> = {}): { method: string; params: Record<string, unknown> } => ({ method: 'tools/call', params: { name, arguments: args } });
 export const stdioTexts = (a: StdioAnswer | undefined): string => (a?.result?.content ?? []).map(c => c.text ?? '').join('\n');
+
+// The bin started with `env` and stdin left open: its exit code and stderr (a bad configuration exits 64 before stdin is read). If it is
+// still running when the named deadline passes, it is killed and the code is null.
+export const exitOf = async (env: Record<string, string>): Promise<{ code: number | null; stderr: string }> => {
+	const child = spawn(process.execPath, [bin()], { cwd: mcpDir, stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...env } });
+	let stderr = '';
+	child.stderr?.setEncoding('utf8');
+	child.stderr?.on('data', c => {
+		stderr += c;
+	});
+	child.stdout?.resume();
+	const exited = new Promise(resolve => child.once('exit', resolve));
+	await waitFor('the stdio bin to exit on its configuration', async () => (child.exitCode !== null || child.signalCode !== null ? true : undefined), { timeoutMs: 15_000, intervalMs: 50 }).catch(() => child.kill('SIGKILL'));
+	await exited;
+	child.stdin?.end();
+	return { code: child.exitCode, stderr };
+};

@@ -19,6 +19,9 @@
 //                 whose JSON keys are metadata only, followed by PUT /notes/:id carrying the body; the CLI's request log shows the same
 //                 pairs; no POST /mcp. Control: the tap saw the GETs of the calls too.
 //   ac8-pt        through the passthrough every create_note is one POST /mcp: the tap and the CLI's log show no POST /notes, no PUT /notes.
+//   ac7-drift     R-S7 §1 (joins R-S2 §11's bump gate): one passthrough update_note with prepend, append and replace_text together on a seeded
+//                 note; the body upstream stored (REST) equals our computeUpdatedBody (seam Z8) of the seeded body, and the literal
+//                 expectation of upstream's order (prepend, append, then replace_text). A difference means upstream changed its semantics.
 // fb01 (unit) and func-fb (M4-S2 contract) already show the fallback's create_note sends no body with POST /notes against a stub and as
 // one log pair; ac8-* add the bytes the real supervisor puts on the wire, every create_note of the file's calls, and the to-do path.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
@@ -33,6 +36,17 @@ import type { Running } from '../m3-s3/support.ts';
 import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { bootMcp, clipperRequests, createPng, json, listTools, mcpToken, noteTitlesIn, restGet, text, tool, writesIn } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
+import { existsSync } from 'node:fs';
+import { findRepoRoot } from '../../support/repoRoot.ts';
+
+type ComputeUpdatedBody = (stored: string, args: Record<string, unknown>) => string;
+const loadCompute = async (): Promise<ComputeUpdatedBody> => {
+	const path = join(findRepoRoot(), 'packages', 'mcp', 'src', 'updateBody.ts');
+	if (!existsSync(path)) throw new Error('Missing seam (docs/test-plans/M4-S7.md §Seams Z8): packages/mcp/src/updateBody.ts does not exist');
+	const mod = await import(path) as { computeUpdatedBody?: unknown };
+	if (typeof mod.computeUpdatedBody !== 'function') throw new Error('Missing seam (M4-S7 §Seams Z8): updateBody.ts exports no computeUpdatedBody(stored, args)');
+	return mod.computeUpdatedBody as ComputeUpdatedBody;
+};
 
 const minute = 60_000;
 const hex = (): string => randomBytes(4).toString('hex');
@@ -266,5 +280,23 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 			cli: ['POST /mcp', 'POST /mcp'],
 			titles: [`M4-S7 ac8 pt note ${t}`, `M4-S7 ac8 pt todo ${t}`].sort(),
 		});
+	}, 30 * minute);
+
+	test('ac7-drift a combined passthrough update_note (prepend, append, replace_text) stores what computeUpdatedBody computes', async () => {
+		const compute = await loadCompute();
+		const { m } = await live('P');
+		const t = hex();
+		const folder = createdId(await tool(m, 'create_notebook', { title: `M4-S7 drift ${t}` }), 'create_notebook');
+		const seeded = `mid ${t}`;
+		const id = createdId(await tool(m, 'create_note', { title: `M4-S7 drift ${t}`, body: seeded, notebook_id: folder }), 'create_note (seed)');
+		const args = { prepend: 'pre ', append: ' post', replace_text: { find: `${t} post`, replace: `${t} DONE [src](https://example.com/${t})` } };
+		const mark = clipperRequests(m.r).length;
+		const a = await tool(m, 'update_note', { id, ...args });
+		expect({
+			error: a.status !== 200 || a.result?.isError === true ? a.raw.slice(0, 300) : null,
+			forwarded: writesIn(clipperRequests(m.r).slice(mark)),
+			stored: await bodyOf(m, id),
+		}).toEqual({ error: null, forwarded: ['POST /mcp'], stored: compute(seeded, args) });
+		expect(compute(seeded, args)).toBe(`pre mid ${t} DONE [src](https://example.com/${t})`);
 	}, 30 * minute);
 });

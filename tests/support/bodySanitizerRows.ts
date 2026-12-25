@@ -39,6 +39,10 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('s10', 'reference-style resource image', 'safe', `![x][r]\n\n[r]: :/${rid}`),
 	row('s11', 'a Windows path in prose (A16 clean control)', 'safe', 'Saved as C:\\Users\\me\\notes.txt yesterday.'),
 	row('s13', 'HTML without any target', 'safe', '<div><b>bold</b> and <i>italic</i></div>'),
+	// R-S7 §3 NEG: CSS that loads nothing, and a CSS url() of a resource.
+	row('s14', 'R-S7 §3: a style attribute without url(', 'safe', '<span style="color:red; font-weight:bold">x</span>'),
+	row('s15', 'R-S7 §3: a style url() of a resource', 'safe', `<div style="background-image:url(:/${rid})">x</div>`),
+	row('s16', 'R-S7 §3: a <style> element without url(', 'safe', '<style>.nst { color: blue; }</style><p class="nst">x</p>'),
 	row('s12', 'HTML img of a resource with a resource srcset', 'safe', `<img src=":/${rid}" srcset=":/${rid} 1x, :/${rid} 2x">`),
 
 	// ---- https: links (O20 = B: accepted with the flag unset) ----
@@ -52,6 +56,8 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('l08', 'HTML A HREF upper case, single quotes', 'link', '<A HREF=\'HTTPS://example.com/l08\'>source</A>'),
 	row('l09', 'https link with a title', 'link', '[source](https://example.com/l09 "From the web")'),
 	row('l10', 'https link next to a resource image', 'link', `![x](:/${rid}) from [the site](https://example.com/l10)`),
+
+	row('l11', 'R-S7 §3: [embedded_pdf] is a link', 'link', '[embedded_pdf](https://example.com/l11.pdf)'),
 
 	// ---- https: images and embeds (refused with the flag unset, accepted with it true) ----
 	row('r01', 'https image, inline', 'remote', '![](https://img.example/r01.png)', 'img.example/r01.png'),
@@ -70,6 +76,19 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('r14', 'https image inside an https link', 'remote', '[![](https://img.example/r14.png)](https://example.com/a)', 'img.example/r14.png'),
 	row('r15', 'srcset: the second candidate is remote', 'remote', `<img src=":/${rid}" srcset=":/${rid} 1x, https://img.example/r15.png 2x">`, 'img.example/r15.png'),
 	row('r16', 'HTML video poster https', 'remote', `<video src=":/${rid}" poster="https://img.example/r16.png"></video>`, 'img.example/r16.png'),
+
+	// R-S7 §3: every URL the renderer may fetch is in the image/embed class.
+	row('r17', 'R-S7 §3: style attribute url()', 'remote', '<div style="background:url(https://img.example/r17.png)">x</div>', 'img.example/r17.png'),
+	row('r18', 'R-S7 §3: <style> url(), quoted', 'remote', '<style>.nst { background-image: url("https://img.example/r18.png"); }</style>', 'img.example/r18.png'),
+	row('r19', 'R-S7 §3: <style> @import of a string', 'remote', '<style>@import "https://img.example/r19.css";</style>', 'img.example/r19.css'),
+	row('r20', 'R-S7 §3: CSS-escaped url( (\\75 rl()', 'remote', `<span style="background:${bs}75 rl(https://img.example/r20.png)">x</span>`, 'img.example/r20.png'),
+	row('r21', 'R-S7 §3: CSS-escaped url( (u\\rl()', 'remote', `<span style="background:u${bs}rl(https://img.example/r21.png)">x</span>`, 'img.example/r21.png'),
+	row('r22', 'R-S7 §3: SVG <image href>', 'remote', '<svg><image href="https://img.example/r22.png" width="10" height="10"/></svg>', 'img.example/r22.png'),
+	row('r23', 'R-S7 §3: SVG <use xlink:href>', 'remote', '<svg><use xlink:href="https://img.example/r23.svg#a"/></svg>', 'img.example/r23.svg'),
+	row('r24', 'R-S7 §3: <input type=image src>', 'remote', '<input type="image" src="https://img.example/r24.png">', 'img.example/r24.png'),
+	row('r25', 'R-S7 §3: <body background>', 'remote', '<body background="https://img.example/r25.png">x</body>', 'img.example/r25.png'),
+	row('r26', 'R-S7 §3: ping on an https link', 'remote', '<a href="https://example.com/a" ping="https://img.example/r26">x</a>', 'img.example/r26'),
+	row('r27', 'R-S7 §3: <style> @import url()', 'remote', '<style>@import url(https://img.example/r27.css);</style>', 'img.example/r27.css'),
 
 	// ---- Refused with and without the flag: the schemes, in every form ----
 	row('n01', 'file: image (CLAUDE.md\'s exfiltration body)', 'never', '![](file:///data/profile/database.sqlite)', 'database.sqlite'),
@@ -102,6 +121,20 @@ export const sanitizerRows: SanitizerRow[] = [
 	row('n28', 'http: image, reference-style, used twice', 'never', '![a][r] and ![b][r]\n\n[r]: http://img.example/n28.png', 'img.example/n28.png'),
 	row('n29', 'a safe link first, then a file: image', 'never', '[ok](https://example.com/a) and ![](file:///etc/n29)', '/etc/n29'),
 	row('n30', 'http: image, scheme upper case', 'never', '![](HTTP://img.example/n30.png)', 'img.example/n30.png'),
+
+	// R-S7 §3: the same render-time loads with file:.
+	row('n31', 'R-S7 §3: file: style attribute url()', 'never', '<div style="background:url(file:///etc/n31.png)">x</div>', '/etc/n31.png'),
+	row('n32', 'R-S7 §3: file: <style> url()', 'never', '<style>p { background: url(\'file:///etc/n32.png\'); }</style>', '/etc/n32.png'),
+	row('n33', 'R-S7 §3: file: @import', 'never', '<style>@import "file:///etc/n33.css";</style>', '/etc/n33.css'),
+	row('n34', 'R-S7 §3: file: behind a CSS-escaped url(', 'never', `<span style="background:${bs}75 rl(file:///etc/n34.png)">x</span>`, '/etc/n34.png'),
+	row('n35', 'R-S7 §3: file: SVG <image href>', 'never', '<svg><image href="file:///etc/n35.png"/></svg>', '/etc/n35.png'),
+	row('n36', 'R-S7 §3: file: SVG <use xlink:href>', 'never', '<svg><use xlink:href="file:///etc/n36.svg#a"/></svg>', '/etc/n36.svg'),
+	row('n37', 'R-S7 §3: file: <input type=image src>', 'never', '<input type="image" src="file:///etc/n37.png">', '/etc/n37.png'),
+	row('n38', 'R-S7 §3: file: <body background>', 'never', '<body background="file:///etc/n38.png">x</body>', '/etc/n38.png'),
+	row('n39', 'R-S7 §3: file: <video poster>', 'never', `<video src=":/${rid}" poster="file:///etc/n39.png"></video>`, '/etc/n39.png'),
+	row('n40', 'R-S7 §3: file: ping on a safe link', 'never', '<a href="#top" ping="file:///etc/n40">x</a>', '/etc/n40'),
+	row('n41', 'R-S7 §3: file: [embedded_pdf]', 'never', '[embedded_pdf](file:///etc/n41.pdf)', '/etc/n41.pdf'),
+	row('n42', 'R-S7 §3: an unclosed style url( (over-refusal accepted)', 'never', '<div style="background:url(file:///etc/n42.png">x</div>', '/etc/n42.png'),
 
 	// ---- Case, whitespace and percent-encoding variants ----
 	row('v01', 'case: FILE:', 'never', '![](FILE:///etc/v01)', '/etc/v01'),

@@ -45,6 +45,9 @@ export interface StubOptions {
 	restAnswer?: { status: number; body: string; headers?: Record<string, string> };
 	// M4-S7 (F-S2-1): a per-request answer for REST requests; undefined lets the request through to the store. Applied after `restAnswer`.
 	restAnswerFor?: (req: { method: string; path: string }) => { status: number; body: string; headers?: Record<string, string> } | undefined;
+	// M4-S7 (R-S7 §1, the serialisation row): a matching request is parked, unanswered and not yet applied, until release() lets the
+	// oldest parked one through. A gate, not a timer.
+	hold?: (req: { method: string; path: string; json?: unknown }) => boolean;
 }
 
 export interface Stub {
@@ -59,6 +62,9 @@ export interface Stub {
 	resources: Map<string, StoreItem>;
 	files: Map<string, Buffer>;
 	set: (o: Partial<StubOptions>) => void;
+	// M4-S7: the number of parked requests (StubOptions.hold), and letting the oldest one through.
+	held: () => number;
+	release: () => void;
 	close: () => Promise<void>;
 }
 
@@ -168,15 +174,31 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 		return send(res, 404, { error: 'Not Found' });
 	};
 
+	const parked: (() => void)[] = [];
 	const server: Server = createServer((req, res) => {
 		const chunks: Buffer[] = [];
 		req.on('data', c => chunks.push(c as Buffer));
-		req.on('end', () => handler(req, res, Buffer.concat(chunks).toString('utf8')));
+		req.on('end', () => {
+			const raw = Buffer.concat(chunks).toString('utf8');
+			let json: unknown;
+			try {
+				json = raw ? JSON.parse(raw) : undefined;
+			} catch {
+				json = undefined;
+			}
+			const path = new URL(req.url ?? '/', 'http://stub').pathname;
+			if (opts.hold?.({ method: req.method ?? 'GET', path, json })) parked.push(() => handler(req, res, raw));
+			else handler(req, res, raw);
+		});
 	});
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address() as AddressInfo;
 	return {
 		url: `http://127.0.0.1:${port}`, requests, notes, folders, tags, tagNotes, resources, files,
+		held: () => parked.length,
+		release: () => {
+			parked.shift()?.();
+		},
 		set: o => {
 			opts = { ...opts, ...o };
 		},

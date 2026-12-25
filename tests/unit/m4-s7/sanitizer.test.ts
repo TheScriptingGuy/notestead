@@ -74,6 +74,12 @@ describe('M4-AC7 the body sanitizer (unit, table-driven)', () => {
 			// the variants and A16's three classes
 			upper: has(/FILE:/, 'never'), percent: has(/%3A|%66|%09/, 'never'), backslash: has(/file\\:/, 'never'), control: sanitizerRows.some(r => r.expect === 'never' && [...r.text].some(ch => { const c = ch.charCodeAt(0); return (c < 0x20 && c !== 0x0a) || (c >= 0x80 && c < 0xa0); })),
 			format: has(/[\u200b\u00ad\ufeff]/, 'never'), double: has(/&amp;(colon|#58|#x3a);/, 'never'),
+			// R-S7 §3: every render-time load, in both outcomes, and its NEG
+			...Object.fromEntries([['style url', /style="[^"]*url\(/], ['<style> url', /<style>[^<]*url\(/], ['@import', /@import/], ['css escape', /\\75 rl\(|u\\rl\(/], ['svg image href', /<image href=/],
+				['use xlink:href', /xlink:href=/], ['input image', /<input type="image"/], ['body background', /<body background=/], ['poster', /poster=/], ['ping', /ping=/]]
+				.flatMap(([k, p]) => [[`remote ${String(k)}`, has(p as RegExp, 'remote')], [`never ${String(k)}`, has(p as RegExp, 'never')]])),
+			embeddedPdfLink: has(/^\[embedded_pdf\]\(https:/, 'link'), embeddedPdfFile: has(/^\[embedded_pdf\]\(file:/, 'never'),
+			styleNoUrl: sanitizerRows.some(r => r.expect === 'safe' && /style="/.test(r.text) && !/url\(/.test(r.text)), styleResource: has(/url\(:\/[0-9a-f]{32}\)/, 'safe'),
 		};
 		expect(Object.entries(classes).filter(([, ok]) => !ok).map(([k]) => k)).toEqual([]);
 		// Every refused or flag-dependent row names its target; ids are unique.
