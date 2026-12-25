@@ -6,13 +6,13 @@
 //        ten; both are listed under MCP_READ_ONLY; neither counts as a write (MCP_RATE_LIMIT_WRITES=1: three calls, no 429).
 //   sn02 NEG without `sync` (stdio's shape, R-M4 §1): neither is listed, and calling either is "unknown tool". Control: sn01.
 //   sn03 sync_status returns exactly sync.status() (the /status body, cycle included); no withApi call; no write-result item.
-//   sn04 sync_now passes `wait` to sync.syncNow (omitted → true, Q4) and returns its result object unchanged; no withApi call.
+//   sn04 sync_now passes `wait` to sync.syncNow (omitted → true, R-S6 §4) and returns its result object unchanged; no withApi call.
 //   sn05 a failed cycle is reported, not an error: {state:'done', result:'failed', error:<label>} is a plain result (no isError).
 //   wr01 every write tool, in both modes, ends its successful result with ONE more text item {"synced":false,"next_sync_eta":<eta>};
 //        the eta is sync.nextSyncEta() read AFTER the call's withApi settled (the debounce is armed in withApi's finally, R-M4 §4).
 //   wr02 NEG no item on read tools, on the sync tools, or on isError results of write tools (the read-only refusal, a gate refusal
 //        through describeRefusal, an upstream isError result).
-//   wr03 NEG without `sync` (stdio), write results carry no item (Q6). Control: wr01.
+//   wr03 NEG without `sync` (stdio), write results carry no item (R-S6 §6). Control: wr01.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { allowList, readTools, writeTools } from '../../support/m4s2Tools.ts';
 import { resultObject, syncItems, syncItemShape, syncToolNames, syncTools } from '../../support/m4s6SyncTools.ts';
@@ -30,7 +30,7 @@ interface FakeSync {
 }
 
 const eta = '2026-12-25T09:00:30.000Z';
-// A /status body as the supervisor would serve it (distinctive values, `cycle` and a lastSync with its cycle, plan Q2).
+// A /status body as the supervisor would serve it (distinctive values, `cycle` and a lastSync with its cycle, R-S6 §2).
 const statusBody = (): Record<string, unknown> => ({
 	state: 'ready', apiUp: true, cliVersion: '3.7.1', syncVersion: 3, searchReady: true,
 	lastSync: { startedAt: '2026-12-25T09:00:00.000Z', finishedAt: '2026-12-25T09:00:12.000Z', result: 'ok', cycle: 7 },

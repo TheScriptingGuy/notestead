@@ -15,15 +15,24 @@
 //        cycle that starts >= 30 s after the first one's start.
 //   sv07 MCP_SYNC_WAIT_MAX: whole seconds 1-90; `0`, `91`, `1.5`, `2s`, `x`, empty, ` 5`, `+5`, `-1`, `1e1` exit 64 before any CLI start,
 //        the line naming MCP_SYNC_WAIT_MAX and never the value. Control: `1` and `90` serve.
-//   sv08 M4-AC14 bullet 3: a write tool's result carries {synced:false, next_sync_eta}; next_sync_eta = when the write's debounced cycle
-//        is due (call time + WRITE_DEBOUNCE here); that cycle starts then (not before), and /status.cycle grows by 1.
+//   sv08 M4-AC14 bullet 3 (R-S6 §5, §8): a write tool's result carries {synced:false, next_sync_eta}; next_sync_eta <= max(write +
+//        WRITE_DEBOUNCE, last start + 30 s); the cycle that covers the write starts at next_sync_eta (not before), and /status.cycle
+//        grows by 1.
 //   sv09 M4-AC20: while a cycle has the Data API down (a sync that never ends), initialize, ping, tools/list, sync_status and
 //        sync_now {wait:false} answer without the fake clock moving (no withApi wait), sync_now naming the running cycle; tools/list
 //        equals its answer before the cycle. Control: a read tool sent at the same moment is still waiting.
+//   sv10 NEG for the formula (R-S6 §5): the interval timer is due before the write's debounce. next_sync_eta is the timer's due time
+//        (/status.nextSyncAt before the write), strictly before write + WRITE_DEBOUNCE; a cycle starts at next_sync_eta, and it covers
+//        the write: afterwards the next due time is the interval's again, not the debounce's.
+//   sv11 R-S6 §4: sync_now {wait:false} inside the 30 s spacing window answers {state:'running', cycle:N} with N = sync_status.cycle + 1
+//        read right after (the cycle has not started; no `queued` state); cycle N starts when the window ends and is then done (>=).
+//   sv12 R-S6 §4: time deferred by the spacing counts toward the cap: with MCP_SYNC_WAIT_MAX=2, sync_now {wait:true} 1 s after a
+//        cycle answers {state:'running', cycle:N} at 2 s while /status.cycle is still N-1; cycle N starts at the window's end, one sync.
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { healthy, syncCompleted } from '../m3-s2/support/harness.ts';
 import type { Behaviour } from '../m3-s2/support/harness.ts';
-import { syncItems, syncWaitMaxRefused } from '../../support/m4s6SyncTools.ts';
+import { cycleDone, cycleSpacingMs, etaUpperBound, syncItems, syncWaitMaxRefused } from '../../support/m4s6SyncTools.ts';
+import type { McpBoot } from './support.ts';
 import { advance, answerOf, bootMcp, initializeParams, lastSyncOf, makeMcpHarness, mcpCall, sendMcp, statusNow, toolCall, untilStatus } from './support.ts';
 import { newToken } from '../m4-s1a/support.ts';
 
@@ -35,6 +44,12 @@ const slowSync = (ms: number): Behaviour => ({ kind: 'exit', code: 0, afterMs: m
 const cyclesTake = (ms: number) => (name: string, n: number): Behaviour => (name === 'sync' && n >= 2 ? slowSync(ms) : healthy(name));
 const syncStartsSince = (m: { ctx: { cli: { events: { kind: string; name: string }[] } } }, mark: number): number => m.ctx.cli.events.slice(mark).filter(e => e.kind === 'start' && e.name === 'sync').length;
 const iso = (t: number): string => new Date(t).toISOString();
+// The stub Data API answers POST /folders (the REST fallback's create_notebook) with this folder.
+const stubFolder = (m: McpBoot, id: string, title: string): void => {
+	m.b.stub.respond(req => (req.method === 'POST' && req.path === '/folders'
+		? { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, title, parent_id: '' }) }
+		: undefined));
+};
 
 describe('M4-S6 sync_now and sync_status in the supervisor (unit, fake timers, scripted CLI)', () => {
 	afterEach(async () => {
@@ -79,7 +94,7 @@ describe('M4-S6 sync_now and sync_status in the supervisor (unit, fake timers, s
 			const during = await statusNow(m);
 			expect({ rpcError: a.error?.message ?? null, body: a.body, atCap: a.fakeMs >= capMs && a.fakeMs <= capMs + 1_000, counter: during.cycle, runningLastSync: lastSyncOf(during)?.cycle })
 				.toEqual({ rpcError: null, body: { state: 'running', cycle: 1 }, atCap: true, counter: 1, runningLastSync: 0 });
-			const done = await untilStatus(m, 'cycle 1 reported done in /status', b => lastSyncOf(b)?.cycle === 1, 120_000, 500);
+			const done = await untilStatus(m, 'cycle 1 reported done in /status', b => cycleDone(b, 1), 120_000, 500);
 			// NEG: the cap neither restarted nor re-requested a cycle.
 			expect({ counter: done.cycle, result: lastSyncOf(done)?.result, syncs: syncStartsSince(m, mark), nothingPending: Date.parse(String(done.nextSyncAt)) - Date.now() > 30 * 60_000 })
 				.toEqual({ counter: 1, result: 'ok', syncs: 1, nothingPending: true });
@@ -119,21 +134,21 @@ describe('M4-S6 sync_now and sync_status in the supervisor (unit, fake timers, s
 		}
 	});
 
-	test('sv08 a write result carries synced:false and next_sync_eta = when its debounced cycle is due; that cycle starts then and the counter grows by 1', async () => {
+	test('sv08 a write result carries synced:false and next_sync_eta <= max(write + WRITE_DEBOUNCE, last start + 30 s); the covering cycle starts at it', async () => {
 		const m = await bootMcp(g, { env: { MCP_PASSTHROUGH: 'false', WRITE_DEBOUNCE: '5' } });
-		m.b.stub.respond(req => (req.method === 'POST' && req.path === '/folders'
-			? { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'f6000000000000000000000000000008', title: 'M4-S6 sv08', parent_id: '' }) }
-			: undefined));
-		const calledAt = Date.now();
+		stubFolder(m, 'f6000000000000000000000000000008', 'M4-S6 sv08');
 		const a = await toolCall(m, 'create_notebook', { title: 'M4-S6 sv08' });
+		// No cycle has been triggered since the boot (the initial attempt is not a scheduler start): the bound is write + 5 s.
+		const bound = etaUpperBound(a.sentAt + a.fakeMs, 5_000, null);
 		const items = syncItems(a.result?.content);
-		const due = calledAt + 5_000;
-		expect({ rpcError: a.error?.message ?? null, isError: a.result?.isError === true, items }).toEqual({ rpcError: null, isError: false, items: [{ synced: false, next_sync_eta: iso(due) }] });
-		const early = await untilStatus(m, 'just before the debounce is due', () => Date.now() >= due - 200, 10_000, 100);
-		const started = await untilStatus(m, 'the debounced cycle started', b => b.cycle === 1, 10_000, 50);
-		const done = await untilStatus(m, 'the debounced cycle done', b => lastSyncOf(b)?.cycle === 1, 60_000, 100);
-		expect({ before: early.cycle, after: started.cycle, startedAtDue: Math.abs(Date.parse(String(lastSyncOf(done)?.startedAt)) - due) <= 250, result: lastSyncOf(done)?.result })
-			.toEqual({ before: 0, after: 1, startedAtDue: true, result: 'ok' });
+		expect({ rpcError: a.error?.message ?? null, isError: a.result?.isError === true, items: items.map(i => ({ synced: i.synced, eta: typeof i.next_sync_eta })) })
+			.toEqual({ rpcError: null, isError: false, items: [{ synced: false, eta: 'string' }] });
+		const eta = Date.parse(String(items[0].next_sync_eta));
+		const early = await untilStatus(m, 'just before next_sync_eta', () => Date.now() >= eta - 200, 10_000, 100);
+		const started = await untilStatus(m, 'the covering cycle started', b => b.cycle === 1, 10_000, 50);
+		const done = await untilStatus(m, 'the covering cycle done', b => cycleDone(b, 1), 60_000, 100);
+		expect({ withinBound: eta <= bound, before: early.cycle, after: started.cycle, startedAtEta: Math.abs(Date.parse(String(lastSyncOf(done)?.startedAt)) - eta) <= 250, result: lastSyncOf(done)?.result })
+			.toEqual({ withinBound: true, before: 0, after: 1, startedAtEta: true, result: 'ok' });
 	});
 
 	test('sv09 M4-AC20: during a cycle, initialize, ping, tools/list, sync_status and sync_now {wait:false} answer at once; tools/list unchanged; control: a read waits', async () => {
@@ -173,5 +188,54 @@ describe('M4-S6 sync_now and sync_status in the supervisor (unit, fake timers, s
 			apiStillDown: false,
 			readWaiting: true,
 		});
+	});
+	test('sv10 NEG for the formula: the interval timer is due before the debounce; next_sync_eta is the timer\'s due time and a cycle starts there, covering the write', async () => {
+		const m = await bootMcp(g, { env: { MCP_PASSTHROUGH: 'false', SYNC_INTERVAL: '60', WRITE_DEBOUNCE: '120' } });
+		stubFolder(m, 'f6000000000000000000000000000010', 'M4-S6 sv10');
+		await advance(10_000);
+		const intervalDue = Date.parse(String((await statusNow(m)).nextSyncAt));
+		const a = await toolCall(m, 'create_notebook', { title: 'M4-S6 sv10' });
+		const writeAt = a.sentAt + a.fakeMs;
+		const items = syncItems(a.result?.content);
+		const eta = Date.parse(String(items[0]?.next_sync_eta));
+		// The formula would say write + 120 s; the scheduler starts the covering cycle ~50 s earlier, at the timer's due time.
+		expect({ rpcError: a.error?.message ?? null, items: items.map(i => i.synced), eta: Number.isFinite(eta) ? iso(eta) : String(items[0]?.next_sync_eta), beforeFormula: eta < writeAt + 120_000 - 30_000, withinBound: eta <= etaUpperBound(writeAt, 120_000, null) })
+			.toEqual({ rpcError: null, items: [false], eta: iso(intervalDue), beforeFormula: true, withinBound: true });
+		const done = await untilStatus(m, 'the timer\'s cycle done', b => cycleDone(b, 1), 90_000, 100);
+		const startedAt = Date.parse(String(lastSyncOf(done)?.startedAt));
+		const next = Date.parse(String(done.nextSyncAt));
+		// That cycle covered the write: the debounce is cleared, so the next due time is the interval's (start + 60 s), not write + 120 s.
+		expect({ startedAtEta: Math.abs(startedAt - eta) <= 250, result: lastSyncOf(done)?.result, nextIsInterval: Math.abs(next - (startedAt + 60_000)) <= 250 })
+			.toEqual({ startedAtEta: true, result: 'ok', nextIsInterval: true });
+	});
+
+	test('sv11 sync_now {wait:false} inside the 30 s spacing window answers running with cycle = sync_status.cycle + 1; that cycle starts at the window\'s end', async () => {
+		const m = await bootMcp(g, { script: cyclesTake(2_000) });
+		const first = await toolCall(m, 'sync_now', { wait: true }, 30_000);
+		const s1 = Date.parse(String(first.body.startedAt));
+		await advance(3_000);
+		const a = await toolCall(m, 'sync_now', { wait: false });
+		const st = await toolCall(m, 'sync_status');
+		const stCycle = typeof st.body.cycle === 'number' ? st.body.cycle : NaN;
+		expect({ first: [first.body.state, first.body.cycle], rpcError: a.error?.message ?? null, fakeMs: a.fakeMs, body: a.body, statusCycle: st.body.cycle, notStarted: lastSyncOf(st.body)?.cycle })
+			.toEqual({ first: ['done', 1], rpcError: null, fakeMs: 0, body: { state: 'running', cycle: stCycle + 1 }, statusCycle: 1, notStarted: 1 });
+		const done = await untilStatus(m, 'cycle 2 done', b => cycleDone(b, 2), 60_000, 100);
+		expect({ cycle: lastSyncOf(done)?.cycle, result: lastSyncOf(done)?.result, startedAtWindowEnd: Math.abs(Date.parse(String(lastSyncOf(done)?.startedAt)) - (s1 + cycleSpacingMs)) <= 250 })
+			.toEqual({ cycle: 2, result: 'ok', startedAtWindowEnd: true });
+	});
+
+	test('sv12 deferred time counts toward the cap: MCP_SYNC_WAIT_MAX=2, sync_now {wait:true} 1 s after a cycle answers running at 2 s before cycle N starts', async () => {
+		const m = await bootMcp(g, { env: { MCP_SYNC_WAIT_MAX: '2' }, script: cyclesTake(2_000) });
+		const first = await toolCall(m, 'sync_now', { wait: true }, 30_000);
+		const s1 = Date.parse(String(first.body.startedAt));
+		await advance(1_000);
+		const mark = m.ctx.cli.events.length;
+		const a = await toolCall(m, 'sync_now', { wait: true }, 10_000, 100);
+		const during = await statusNow(m);
+		expect({ first: [first.body.state, first.body.cycle], rpcError: a.error?.message ?? null, body: a.body, atCap: a.fakeMs >= 2_000 && a.fakeMs <= 3_000, counter: during.cycle, syncsYet: syncStartsSince(m, mark) })
+			.toEqual({ first: ['done', 1], rpcError: null, body: { state: 'running', cycle: 2 }, atCap: true, counter: 1, syncsYet: 0 });
+		const done = await untilStatus(m, 'cycle 2 done', b => cycleDone(b, 2), 60_000, 100);
+		expect({ cycle: lastSyncOf(done)?.cycle, result: lastSyncOf(done)?.result, syncs: syncStartsSince(m, mark), startedAtWindowEnd: Math.abs(Date.parse(String(lastSyncOf(done)?.startedAt)) - (s1 + cycleSpacingMs)) <= 250 })
+			.toEqual({ cycle: 2, result: 'ok', syncs: 1, startedAtWindowEnd: true });
 	});
 });

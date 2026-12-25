@@ -13,8 +13,10 @@
 //              written through REST before the call is on the Joplin Server after it. NEG: it is not there before the call.
 //   ac14-join  M4-AC14 NEG: two concurrent sync_now {wait:true} produce one cycle: both answer cycle c0+1; /status.cycle grew by 1;
 //              one `sync` child.
-//   ac14-write M4-AC14 bullet 3: a write tool's result carries {synced:false, next_sync_eta}; the debounced cycle starts at
-//              next_sync_eta (+10 s) and the notebook reaches the Joplin Server. NEG: it is not there right after the write.
+//   ac14-write M4-AC14 bullet 3 (R-S6 §5, §8): a write tool's result carries {synced:false, next_sync_eta}; next_sync_eta <=
+//              max(write + WRITE_DEBOUNCE, last cycle start + 30 s); the cycle that covers it starts at next_sync_eta (-1 s/+10 s) and
+//              the notebook reaches the Joplin Server. NEG: it is not there right after the write. (The row where the interval timer
+//              is due before the debounce, so the eta and the formula differ, is unit sv10.)
 //   ac14-cap+ac20  one slow cycle (25 s sync) on B:
 //              gate 1 NEG: sync_now {wait:true} with MCP_SYNC_WAIT_MAX=2 → {state:'running', cycle:c0+1} within 3 s; the cycle goes on;
 //                /status later reports cycle c0+1 done (lastSync.cycle, ok); no second cycle (one `sync` child, nothing pending).
@@ -39,7 +41,7 @@ import { serverRaw, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { bootMcp, clipperRequests, json, listTools, mcpToken, rpcCall, tool } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
-import { resultObject, syncItems } from '../../support/m4s6SyncTools.ts';
+import { cycleDone, etaUpperBound, resultObject, syncItems } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 
 const minute = 60_000;
@@ -97,7 +99,8 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 	const untilApiDown = (row: string, m: Mcp): Promise<true> => waitFor(`${row} step "the Data API down in the cycle"`, async () => (m.r.sup.strategy.status().apiUp === false ? true : undefined), { timeoutMs: 2 * minute, intervalMs: 25 });
 	const untilCycleDone = (row: string, m: Mcp, n: number, timeoutMs = 5 * minute): Promise<Record<string, unknown>> => waitFor(`${row} step "cycle ${n} reported done in /status (lastSync.cycle)"`, async () => {
 		const s = await status(m);
-		return lastSyncOf(s).cycle === n ? s : undefined;
+		// R-S6 §2: cycle n is done when lastSync.cycle >= n (a late poll can find n+1 already recorded).
+		return cycleDone(s, n) ? s : undefined;
 	}, { timeoutMs, intervalMs: 250 });
 	// The server's view as the user: 200 once the item was synced up, 404 before.
 	const onServer = async (user: User, id: string): Promise<number> => (await serverRaw(hs, user, `root:/${id}.md`)).status;
@@ -171,7 +174,10 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 		const { m, user } = await step('boot F', 13 * minute, live('F'));
 		await quiesce('ac14-write', m);
 		const c0 = await cycleOf(m);
+		const lastStart = Date.parse(String(lastSyncOf(await status(m)).startedAt));
 		const created = await step('create_notebook', 2 * minute, tool(m, 'create_notebook', { title: `M4-S6 write ${hex()}` }));
+		// The write was noted before its answer arrived, so the answer's arrival bounds the write time from above.
+		const answeredAt = Date.now();
 		const id = json(created).id;
 		if (created.status !== 200 || created.result?.isError === true || !isId(id)) throw new Error(`precondition: ac14-write create_notebook gave no id: HTTP ${created.status} ${created.raw.slice(0, 300)}`);
 		const right = await step('server view right after the write', minute, onServer(user, id));
@@ -180,12 +186,16 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 		const done = await untilCycleDone('ac14-write', m, c0 + 1, Number.isFinite(eta) ? Math.max(0, eta - Date.now()) + 4 * minute : 4 * minute);
 		const later = await step('server view after the debounced cycle', minute, onServer(user, id));
 		const startedAt = Date.parse(String(lastSyncOf(done).startedAt));
+		// lastSync.startedAt (an attempt start, the initial one included) is never earlier than the scheduler's own last start, so
+		// the bound below is at least the ruling's bound: still an upper bound.
+		const bound = etaUpperBound(answeredAt, 5_000, Number.isFinite(lastStart) ? lastStart : null);
 		expect({
 			items: items.map(i => ({ synced: i.synced, eta: typeof i.next_sync_eta })),
+			etaWithinBound: eta <= bound ? true : { eta: new Date(eta).toISOString(), bound: new Date(bound).toISOString() },
 			startedAtEta: startedAt >= eta - 1_000 && startedAt <= eta + 10_000,
 			result: lastSyncOf(done).result,
 			server: { right, later },
-		}).toEqual({ items: [{ synced: false, eta: 'string' }], startedAtEta: true, result: 'ok', server: { right: 404, later: 200 } });
+		}).toEqual({ items: [{ synced: false, eta: 'string' }], etaWithinBound: true, startedAtEta: true, result: 'ok', server: { right: 404, later: 200 } });
 	}, 30 * minute);
 
 	test('ac14-cap+ac20 one slow cycle on B: the cap answers running within 3 s and no second cycle; MCP answers during the outage; no switch to the fallback', async () => {
