@@ -33,13 +33,15 @@
 //        alarm will fire unless it is reopened`. Controls: an open to-do with a future date has no warning item; a completed one with a
 //        past date has the past-date text only. Reopening (completed:false) never warns.
 //   td16 M4-AC14's write-result item (R-S6 §5) on every to-do tool's successful result: exactly one, last, after the warning item.
+//   td21 GUARD (lead M4-S3-r1 m1) a later upstream listing a tool named create_todo is not captured: our description and REST path stay;
+//        no tools/call reaches /mcp.
 //   td17 GUARD (R-S2 bump gates): no to-do tool name is one upstream serves or we never serve (the snapshot and neverServed lists).
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { encryptedText } from '../../support/m4s2Tools.ts';
 import { completedWarning, gapNameCollisions, notATodoText, noTimeHint, pastDueWarning, todoTools, todoToolNames } from '../../support/m4s3TodoTools.ts';
 import { syncItems, syncItemShape } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
-import { call, listNames, mcpRequests, startS2, texts, tool } from '../m4-s2/support.ts';
+import { call, defaultUpstreamTools, listNames, mcpRequests, startS2, texts, tool } from '../m4-s2/support.ts';
 import type { RpcAnswer, S2Options, S2UnderTest, StubRequest } from '../m4-s2/support.ts';
 
 const folder = 'f3000000000000000000000000000001';
@@ -346,6 +348,20 @@ describe('M4-AC5, M4-AC6 the to-do tools in packages/mcp (unit, stub Data API, b
 			set_todo_due: { isError: false, item: { count: 1, last: true, synced: false, etaIso: true }, eta, warningBeforeItem: true },
 			set_todo_completed: { isError: false, item: { count: 1, last: true, synced: false, etaIso: true }, eta, warningBeforeItem: 'none' },
 		});
+	});
+
+	test('td21 GUARD an upstream tool named create_todo is never captured or forwarded: ours stays', async () => {
+		const upstreamTodo = { name: 'create_todo', description: 'UPSTREAM create_todo (nst marker)', inputSchema: { type: 'object', properties: {} } };
+		s = await startS2({ timezone: ams, passthrough: true, stub: { upstreamTools: [...defaultUpstreamTools(), upstreamTodo] } });
+		s.stub.folders.set(folder, { id: folder, title: 'td notebook', parent_id: '', encryption_applied: 0 });
+		expect(await s.capture()).toBe(true);
+		const listed = ((await call(s, 'tools/list')).result?.tools ?? []).find(t => t.name === 'create_todo');
+		const a = await tool(s, 'create_todo', { title: 'td21', notebook_id: folder, due: future });
+		expect({
+			description: String(listed?.description ?? '').includes('nst marker'), isError: a.result?.isError === true,
+			forwarded: mcpRequests(s.stub).filter(r => (r.json as { method?: string } | undefined)?.method === 'tools/call').length,
+			posted: s.stub.requests.filter(r => r.method === 'POST' && r.path === '/notes').length,
+		}).toEqual({ description: false, isError: false, forwarded: 0, posted: 1 });
 	});
 
 	test('td17 GUARD no to-do tool name collides with a name upstream serves or we never serve (the R-S2 bump gates\' lists)', () => {
