@@ -21,6 +21,7 @@ import type { InFlightBudget, McpConfig, McpTool, WithApi } from './sdkServer.ts
 
 export type { ApiAccess, CallOptions, InFlightBudget, McpConfig, McpTool, ToolContent, ToolResult, WithApi } from './sdkServer.ts';
 export { ToolError } from './sdkServer.ts';
+export { canonicalTimezone, processTimezone } from './due.ts';
 
 export interface McpServerOptions {
 	dataApi: WithApi;
@@ -116,7 +117,7 @@ const knownMethods = new Set(['initialize', 'ping', 'tools/list', 'tools/call'])
 export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 	const { config, budget } = options;
 	const now = options.now ?? Date.now;
-	const s2 = createRegistry({ client: createDataApiClient(), passthrough: options.passthrough ?? true, dataApi: options.dataApi, log: options.log, allowRemoteLinks: config.allowRemoteLinks === true });
+	const s2 = createRegistry({ client: createDataApiClient(), passthrough: options.passthrough ?? true, dataApi: options.dataApi, log: options.log, allowRemoteLinks: config.allowRemoteLinks === true, timezone: config.timezone });
 	const sync = options.sync;
 	const currentTools = (): McpTool[] => options.tools ?? (sync ? [...s2.tools(), ...syncTools(sync)] : s2.tools());
 	const calls = createLimiter(config.callsPerMinute);

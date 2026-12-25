@@ -7,7 +7,8 @@
 //     result (R-S2 §9): a 404 is "not found" in our words, any other failure is thrown for the caller's mapper.
 import { DataApiHttpError } from 'data-api-client';
 import type { ApiAccess, DataApiClient, DataApiResponse } from 'data-api-client';
-import { allItems, encryptedListItem, failure } from './encryptedGuard.ts';
+import { parseDue } from './due.ts';
+import { allItems, encryptedListItem, encryptedText, failure } from './encryptedGuard.ts';
 import { partialRefusal } from './bodyGuard.ts';
 import { PartialSuccess, ToolError } from './sdkServer.ts';
 import type { SanitizerOptions } from './sanitizer.ts';
@@ -51,7 +52,12 @@ const stringList = (args: Args, name: string): string[] => {
 	return value as string[];
 };
 
-export const createFallback = (client: DataApiClient, sanitizer: SanitizerOptions): Record<string, Run> => {
+// R-S3: `Note.needAlarm` (upstream:packages/lib/models/Note.ts) is `is_todo && !todo_completed && todo_due >= now && !is_conflict`. A result carries at most one
+// of these as its own text item.
+export const pastDueWarning = 'warning: due date is in the past; no alarm will fire';
+export const completedWarning = 'warning: the to-do is completed; no alarm will fire unless it is reopened';
+
+export const createFallback = (client: DataApiClient, sanitizer: SanitizerOptions, timeZone: string): Record<string, Run> => {
 	const ok = (method: string, path: string, response: DataApiResponse): DataApiResponse => {
 		if (response.status < 200 || response.status >= 300) throw failure(method, path, response.status, response);
 		return response;
@@ -198,6 +204,115 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 		return json({ id, updated_time: saved.updated_time });
 	};
 
+	// ---- the to-do tools (R-S3): gap tools, ours on every transport ----
+
+	const dueOf = (args: Args): number | undefined => {
+		const due = args.due;
+		if (due === undefined || due === null) return undefined;
+		try {
+			return parseDue(due, timeZone);
+		} catch (error) {
+			throw new ToolError(error instanceof Error ? error.message : 'Invalid due');
+		}
+	};
+	const withWarning = (result: ToolResult, due: number | undefined, completed: boolean): ToolResult => {
+		if (due === undefined || due === 0) return result;
+		const warning = due < Date.now() ? pastDueWarning : completed ? completedWarning : undefined;
+		return warning === undefined ? result : { ...result, content: [...result.content, { type: 'text', text: warning }] };
+	};
+
+	const createTodo: Run = async (args, api) => {
+		const title = requireString(args, 'title');
+		if (!title.trim()) throw new ToolError('Missing or invalid "title" parameter');
+		const body = optionalString(args, 'body') ?? '';
+		const due = dueOf(args);
+		const tagTitles = stringList(args, 'tags').map(t => t.trim()).filter((t, i, all) => t !== '' && all.findIndex(o => o.toLowerCase() === t.toLowerCase()) === i);
+		let parent = optionalString(args, 'notebook_id');
+		if (parent) {
+			// M4-AC22: a notebook that is still encrypted reads as empty; REST would still make a note in one that doesn't exist.
+			const folder = isItemId(parent) ? await getItem(api, `/folders/${parent}`, 'id,encryption_applied') : null;
+			if (!folder) throw new ToolError(`Notebook not found: ${shown(parent)}`);
+			if (folder.encryption_applied === 1) throw new ToolError(encryptedText('Notebook', parent));
+		} else {
+			const folders = await allItems(client, api, '/folders', { fields: 'id,created_time', order_by: 'created_time', order_dir: 'DESC' });
+			const newest = folders.map(f => ({ id: String(f.id), created: Number(f.created_time ?? 0) })).sort((a, b) => b.created - a.created)[0];
+			if (!newest) throw new ToolError('No notebook available. Create one first or pass notebook_id.');
+			parent = newest.id;
+		}
+		// Metadata only, the due date included: the body never goes with POST /notes (ADR-0008).
+		const created = ok('POST', '/notes', await client.post(api, '/notes', { title, parent_id: parent, is_todo: 1, ...(due === undefined ? {} : { todo_due: due }) })).json as Record<string, unknown>;
+		if (!isItemId(created.id)) throw new DataApiHttpError('POST', '/notes', 200);
+		const id = created.id;
+		if (body !== '') {
+			try {
+				ok('PUT', '/notes/:id', await client.put(api, `/notes/${id}`, { body }));
+			} catch (error) {
+				// R-S3 §2: the note exists and is kept; the text says what did not happen.
+				throw new PartialSuccess(error, reason => (tagTitles.length > 0
+					? `Note ${id} was created with its title, but its body was not saved and its tags ${tagTitles.join(', ')} were not added: ${reason}. Call update_note with id ${id} to set the body, then manage_tags to add the tags.`
+					: `Note ${id} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${id} to set the body.`));
+			}
+		}
+		const added: string[] = [];
+		let createdNotAdded: string | undefined;
+		let next = 0;
+		try {
+			let known: Map<string, string> | undefined;
+			for (; next < tagTitles.length; next++) {
+				const tagTitle = tagTitles[next];
+				known ??= new Map((await allItems(client, api, '/tags', { fields: 'id,title' })).map(t => [String(t.title).toLowerCase(), String(t.id)]));
+				let tagId = known.get(tagTitle.toLowerCase());
+				if (!tagId) {
+					const made = ok('POST', '/tags', await client.post(api, '/tags', { title: tagTitle })).json as Record<string, unknown>;
+					if (!isItemId(made.id)) throw new DataApiHttpError('POST', '/tags', 200);
+					tagId = made.id;
+					known.set(tagTitle.toLowerCase(), tagId);
+					createdNotAdded = tagTitle;
+				}
+				ok('POST', '/tags/:id/notes', await client.post(api, `/tags/${tagId}/notes`, { id }));
+				added.push(tagTitle);
+				createdNotAdded = undefined;
+			}
+		} catch (error) {
+			const orphan = createdNotAdded;
+			const notTried = tagTitles.slice(next).filter(t => t !== orphan);
+			throw new PartialSuccess(error, reason => {
+				const clauses = [
+					added.length > 0 ? `tags ${added.join(', ')} were added` : '',
+					orphan === undefined ? '' : `tag ${orphan} was created but not added`,
+					notTried.length > 0 ? `${notTried.join(', ')} were not` : '',
+				].filter(c => c !== '');
+				return `Note ${id} was created, but not all its tags were added: ${clauses.join('; ')}: ${reason}. Call manage_tags on note ${id} for the rest.`;
+			});
+		}
+		return withWarning(json({ id, title: created.title ?? title, notebook_id: created.parent_id ?? parent, is_todo: true, todo_due: due ?? 0, tags: added }), due, false);
+	};
+
+	const setTodoDue: Run = async (args, api) => {
+		const id = requireString(args, 'note_id');
+		if (args.due === undefined) throw new ToolError('Missing "due" parameter: give a date, or null to clear it');
+		const due = dueOf(args);
+		const existing = await loadNote(api, id, 'id,is_todo,todo_completed,deleted_time,is_conflict');
+		// A due date makes the note a to-do (ADR-0004's row); clearing it keeps it one.
+		const saved = ok('PUT', '/notes/:id', await client.put(api, `/notes/${id}`, { is_todo: 1, todo_due: due ?? 0 })).json as Record<string, unknown>;
+		return withWarning(json({ id, todo_due: due ?? 0, updated_time: saved.updated_time }), due, Number(existing.todo_completed ?? 0) > 0);
+	};
+
+	const setTodoCompleted: Run = async (args, api) => {
+		const id = requireString(args, 'note_id');
+		const completed = args.completed;
+		if (typeof completed !== 'boolean') throw new ToolError('"completed" must be true or false');
+		const existing = await loadNote(api, id, 'id,is_todo,todo_completed,deleted_time,is_conflict');
+		// R-S3 §5: upstream would write `todo_completed` on a plain note, which no app shows.
+		if (Number(existing.is_todo ?? 0) !== 1) throw new ToolError(`Note ${id} is not a to-do. Use set_todo_due to make it one. Nothing was changed.`);
+		const was = Number(existing.todo_completed ?? 0);
+		// Completing a completed to-do keeps its time (idempotent); reopening an open one writes nothing.
+		if (completed ? was > 0 : was === 0) return json({ id, todo_completed: was });
+		const value = completed ? Date.now() : 0;
+		ok('PUT', '/notes/:id', await client.put(api, `/notes/${id}`, { todo_completed: value }));
+		return json({ id, todo_completed: value });
+	};
+
 	const deleteNote: Run = async (args, api) => {
 		const id = requireString(args, 'id');
 		await loadNote(api, id, 'id,deleted_time,is_conflict');
@@ -275,6 +390,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 	return {
 		search_notes: search, read_note: readNote, read_image: readImage, list_notebooks: listNotebooks, list_tags: listTags,
 		create_note: createNote, update_note: updateNote, delete_note: deleteNote, manage_tags: manageTags, create_notebook: createNotebook,
+		create_todo: createTodo, set_todo_due: setTodoDue, set_todo_completed: setTodoCompleted,
 	};
 };
 

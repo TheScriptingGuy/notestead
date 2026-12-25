@@ -232,7 +232,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	syncRef.seam = syncSeam;
 	const mcp = config.mcpEnabled ? createMcpServer({
 		dataApi: (fn, o) => strategy.withApi(fn, o),
-		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, allowRemoteLinks: config.mcpAllowRemoteLinks, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
+		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, allowRemoteLinks: config.mcpAllowRemoteLinks, timezone: config.mcpTimezone, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
 		log,
 		budget,
 		passthrough: config.mcpPassthrough,
@@ -252,6 +252,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	const address = health.address();
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
 
+	if (config.mcpEnabled) log(`timezone: ${config.mcpTimezone} (${config.mcpTimezoneFrom})`);
 	log(config.mcpEnabled ? 'MCP endpoint on /mcp (bearer token from the mcp_token secret)' : 'MCP endpoint off (no mcp_token secret)');
 
 	// R-S7 §5 steps 5-6: the snapshot (when the CLI's version changed), then the record, before the first CLI child. /healthz reads

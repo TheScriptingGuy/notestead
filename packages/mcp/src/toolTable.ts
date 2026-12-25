@@ -38,6 +38,10 @@ export const toolTable: ToolRow[] = [
 	{ name: 'delete_note', write: true, search: false, guardId: 'id', annotations: change(false, true) },
 	{ name: 'manage_tags', write: true, search: false, guardId: 'note_id', annotations: change(false, true) },
 	{ name: 'create_notebook', write: true, search: false, annotations: change(false, false) },
+	// R-S3: our own REST tools on every transport (upstream's `/mcp` has no to-do tool at the pin).
+	{ name: 'create_todo', write: true, search: false, annotations: change(false, false) },
+	{ name: 'set_todo_due', write: true, search: false, guardId: 'note_id', annotations: change(false, true) },
+	{ name: 'set_todo_completed', write: true, search: false, guardId: 'note_id', annotations: change(false, true) },
 ];
 
 export const isItemId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
