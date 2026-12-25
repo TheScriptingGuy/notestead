@@ -21,6 +21,16 @@ uses the Data API only. Upstream's semantic search and editor tools are never se
   (`NOTESTEAD_ALLOW_PERMANENT_DELETE=true` for stdio), and both delete tools carry `destructiveHint: true` either way. `move_notebook` refuses a move into the notebook itself or its
   sub-notebooks, and the top of a share. A trashed notebook is "not found". Joplin's built-in Conflicts and Trash folder ids are refused by the notebook tools. `reorder_note` places a note
   within its notebook's custom order (`order`, newest first), renumbers notes that tie, keeps every note's updated time, and refuses notes of different notebooks.
+- **Attachment, trash, revision and conflict tools** `attach_file {note_id, filename, mime, content_base64, insert?}`, `list_trash {limit?, cursor?}`, `restore_from_trash {id}`,
+  `list_note_revisions {note_id, limit?, cursor?}` and `list_conflicts {limit?, cursor?}` are our own REST tools on every transport (upstream's `/mcp` has none of them).
+  `attach_file` takes the file's content as standard base64, never a path (an argument named `path` is refused), creates the attachment with `POST /resources` and adds `![filename](:/id)` to the
+  end (`insert: "append"`, the default) or the start of the note with `PUT /notes/:id`. The file is limited to `MCP_MAX_ATTACHMENT_BYTES` decoded bytes (default and maximum 7 MiB, 7340032;
+  `NOTESTEAD_MAX_ATTACHMENT_BYTES` for stdio). `mime` is only checked for its `type/subtype` shape: Joplin stores the type its file name's extension gives, and the result reports it. If the attachment is
+  created but the note can't be changed, the result says so and how to add the link. `list_trash` lists trashed notes and notebooks (newest deletion first); `restore_from_trash` restores a note
+  with its trashed notebooks (the notes trashed with them stay in the trash) or a notebook with everything trashed inside it, and a note whose notebook no longer exists goes to a notebook called
+  "Restored items". Emptying the trash is not available through MCP: do it in a Joplin app. `list_note_revisions` lists a note's revisions, metadata only; revisions come from Joplin apps (the
+  headless service makes none), and restoring a revision is not supported. `list_conflicts` lists conflict copies without their text; `read_note` reads a copy (the result says `is_conflict`
+  and names `conflict_original_id`) and `delete_note` sends it to the trash. The three lists return `{items, next_cursor}` (`limit` 1 to 100, default 50; `next_cursor` is `null` on the last page).
 - **Sync tools (the supervisor's `/mcp` only; stdio lists neither):** `sync_status` returns the supervisor's `/status` body (`cycle` and `lastSync.cycle`
   included). `sync_now {wait?}` runs, or joins, one sync cycle (the scheduler's 30 s spacing applies) and, with `wait` true (the default), answers when that
   cycle ends with `{"state":"done","cycle","startedAt","finishedAt","result","error"?}`, a failed cycle included. After `MCP_SYNC_WAIT_MAX` (default 90 s) it answers
@@ -32,6 +42,7 @@ uses the Data API only. Upstream's semantic search and editor tools are never se
 - A note or notebook that reads `encryption_applied: 1` (decryption has not succeeded yet) is refused by the tools that would act on it, and the lists say
   how many listed items are still encrypted (M4-AC22).
 - A refusal of the gate during a sync cycle is a tool result with its own text and `Nothing was changed.`; any other failure is `Internal error`.
+- `read_image` on an attachment that is still encrypted says so (M4-AC22) in both modes; on the headless server it waits for an attachment whose file is still being downloaded.
 - The REST fallback's `read_image` returns the original PNG, JPEG, GIF or WebP up to 5 MiB, unresized; `resolution` is ignored.
 - The fallback sends `POST /notes` metadata only and the body by `PUT /notes/:id`. The Data API client refuses any `POST /notes` that carries `body`, `body_html`,
   `image_data_url` or `base_url` (that route downloads the files it names).
@@ -54,6 +65,7 @@ Runs the server over stdio against a Data API you already have (desktop Joplin's
 | `NOTESTEAD_DATA_API_TOKEN_FILE` | A file holding the token; exactly one trailing newline is removed. |
 | `NOTESTEAD_TIMEZONE` | The IANA zone a `due` without an offset is read in (`Europe/Amsterdam`; no abbreviations or spaces). Unset or empty is the process's zone (`TZ`); `MCP_TIMEZONE` is not read on stdio. Any other value exits 64. |
 | `NOTESTEAD_ALLOW_PERMANENT_DELETE` | `true` lets `delete_tag` and `delete_notebook {permanent: true}` run (`false` by default; `MCP_ALLOW_PERMANENT_DELETE` is not read on stdio). Any other value exits 64. |
+| `NOTESTEAD_MAX_ATTACHMENT_BYTES` | The largest file `attach_file` accepts, in decoded bytes (digits only, 1 to 7340032, default 7340032, which is 7 MiB; `MCP_MAX_ATTACHMENT_BYTES` is not read on stdio). Any other value exits 64. |
 | `NOTESTEAD_ALLOW_REMOTE_LINKS` | `true` lets bodies hold `https:` images and embeds (`false` by default; `MCP_ALLOW_REMOTE_LINKS` is not read on stdio). Any other value exits 64. |
 
 stdio serves the REST fallback only and never calls `/mcp`. The URL may have a plain path prefix; a backslash anywhere in it is refused. A Data API that cannot

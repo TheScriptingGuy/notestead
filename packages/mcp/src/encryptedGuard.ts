@@ -6,9 +6,9 @@ import { ToolError } from './sdkServer.ts';
 import type { ToolContent } from './sdkServer.ts';
 import { isItemId } from './toolTable.ts';
 
-export const encryptedText = (kind: 'Note' | 'Notebook' | 'Tag', id: string): string =>
+export const encryptedText = (kind: 'Note' | 'Notebook' | 'Tag' | 'Attachment', id: string): string =>
 	`${kind} ${id} is still encrypted on this Notestead server (its decryption has not succeeded yet), so it can't be read or changed. Retry after the next successful sync; if it persists, /healthz shows why.`;
-export const encryptedListText = (n: number, kind: 'notebooks' | 'tags' | 'notes'): string =>
+export const encryptedListText = (n: number, kind: 'notebooks' | 'tags' | 'notes' | 'items'): string =>
 	`${n} of the listed ${kind} are still encrypted on this Notestead server; their titles show as empty.`;
 
 export const failure = (method: string, path: string, status: number, body: { status: number; json?: unknown; text: string }): DataApiHttpError => new DataApiHttpError(method, path, status, errorOf(body));
@@ -29,13 +29,27 @@ export const allItems = async (client: DataApiClient, api: ApiAccess, path: stri
 };
 
 // A note id that reads `encryption_applied: 1` stops the tool. An id that is not a 32-hex id, or a note that is not there (404), is the tool's.
-export const guardNote = async (client: DataApiClient, api: ApiAccess, id: unknown): Promise<void> => {
-	if (!isItemId(id)) return;
+// The same read tells whether the note is a conflict copy (R-S5 §3: upstream's read_note and delete_note refuse a copy, ours serve it), at no extra request.
+export const guardNote = async (client: DataApiClient, api: ApiAccess, id: unknown): Promise<{ conflict: boolean }> => {
+	if (!isItemId(id)) return { conflict: false };
 	const path = `/notes/${id}`;
+	const response = await client.get(api, path, { fields: 'id,encryption_applied,is_conflict' });
+	if (response.status === 404) return { conflict: false };
+	if (response.status !== 200) throw failure('GET', path, response.status, response);
+	const note = response.json as { encryption_applied?: unknown; is_conflict?: unknown } | undefined;
+	if (note?.encryption_applied === 1) throw new ToolError(encryptedText('Note', id));
+	return { conflict: note?.is_conflict === 1 };
+};
+
+// F-S2-3 (R-S5 §8): an attachment that reads `encryption_applied: 1` stops the tool that would read it, with the same text in both modes. `id` may carry the `:/` of a link.
+export const guardResource = async (client: DataApiClient, api: ApiAccess, raw: unknown): Promise<void> => {
+	const id = typeof raw === 'string' ? raw.replace(/^:?\//, '') : raw;
+	if (!isItemId(id)) return;
+	const path = `/resources/${id}`;
 	const response = await client.get(api, path, { fields: 'id,encryption_applied' });
 	if (response.status === 404) return;
 	if (response.status !== 200) throw failure('GET', path, response.status, response);
-	if ((response.json as { encryption_applied?: unknown } | undefined)?.encryption_applied === 1) throw new ToolError(encryptedText('Note', id));
+	if ((response.json as { encryption_applied?: unknown } | undefined)?.encryption_applied === 1) throw new ToolError(encryptedText('Attachment', id));
 };
 
 // Of the listed tags only those with a note are listed (upstream's list_tags); an encrypted tag with no note is not counted.

@@ -5,7 +5,8 @@ import { DataApiHttpError, errorOf } from 'data-api-client';
 import type { ApiAccess, DataApiClient } from 'data-api-client';
 import { bodyPrecheck, partialRefusal } from './bodyGuard.ts';
 import { parseDue, processTimezone } from './due.ts';
-import { encryptedListItem, allItems, failure, guardNote } from './encryptedGuard.ts';
+import { attachTrashDescriptors, attachTrashPrecheck, createAttachTrashTools, defaultMaxAttachmentBytes } from './attachTrashTools.ts';
+import { encryptedListItem, allItems, failure, guardNote, guardResource } from './encryptedGuard.ts';
 import { createFallback } from './fallback.ts';
 import { createFolderTagTools, folderTagDescriptors, folderTagPrecheck } from './folderTagTools.ts';
 import { ToolError } from './sdkServer.ts';
@@ -26,6 +27,8 @@ export interface RegistryOptions {
 	timezone?: string;
 	// MCP_ALLOW_PERMANENT_DELETE (NOTESTEAD_ALLOW_PERMANENT_DELETE on stdio): delete_tag, and delete_notebook with `permanent`. Default false.
 	allowPermanentDelete?: boolean;
+	// MCP_MAX_ATTACHMENT_BYTES (NOTESTEAD_MAX_ATTACHMENT_BYTES on stdio): decoded bytes of an attach_file. Default and maximum 7 340 032.
+	maxAttachmentBytes?: number;
 }
 
 export interface Registry {
@@ -85,18 +88,19 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 	const sanitizer = { allowRemoteLinks: options.allowRemoteLinks === true };
 	const timeZone = options.timezone ?? processTimezone();
 	const allowPermanentDelete = options.allowPermanentDelete === true;
-	const fallback = { ...createFallback(client, sanitizer, timeZone), ...createFolderTagTools(client) };
+	const maxAttachmentBytes = options.maxAttachmentBytes ?? defaultMaxAttachmentBytes;
+	const fallback = { ...createFallback(client, sanitizer, timeZone), ...createFolderTagTools(client), ...createAttachTrashTools(client, sanitizer) };
 	// create_todo's description names the zone, so a model can't misread a time without an offset (QA's I2).
 	const createTodoDescriptor: Descriptor = {
 		description: `Create a to-do (a note with an alarm). due is ISO-8601, such as 2027-01-15T09:00, read as ${timeZone} time when it has no offset; an offset (2027-01-15T09:00+02:00) is always honoured, and so are epoch milliseconds. A date without a time is refused. Tags that do not exist are created.`,
 		inputSchema: schema({ title: { type: 'string', description: 'To-do title.' }, body: { type: 'string', description: 'To-do body in Markdown.' }, notebook_id: id('Notebook id; see list_notebooks. Without it the default notebook is used.'), due: { type: ['string', 'integer'], description: `Due date and time; read as ${timeZone} time without an offset.` }, tags: { type: 'array', items: { type: 'string' }, description: 'Tag titles to attach.' } }, ['title']),
 	};
-	const descriptorFor = (name: string): Descriptor => (name === 'create_todo' ? createTodoDescriptor : fallbackDescriptors[name] ?? folderTagDescriptors[name]);
+	const descriptorFor = (name: string): Descriptor => (name === 'create_todo' ? createTodoDescriptor : fallbackDescriptors[name] ?? folderTagDescriptors[name] ?? attachTrashDescriptors[name]);
 	// Before `withApi` (R-M4 §4): the body arguments (R-S7) and the due date (R-S3 §4), each refused on its own.
 	const precheck = (name: string, args: Record<string, unknown>): string | undefined => {
 		const body = bodyPrecheck(name, args, sanitizer);
 		if (body !== undefined) return body;
-		const early = folderTagPrecheck(name, args, allowPermanentDelete);
+		const early = folderTagPrecheck(name, args, allowPermanentDelete) ?? attachTrashPrecheck(name, args, maxAttachmentBytes);
 		if (early !== undefined) return early;
 		if (name !== 'create_todo' && name !== 'set_todo_due') return undefined;
 		if (name === 'set_todo_due' && args.due === undefined) return 'Missing "due" parameter: give a date, or null to clear it. Nothing was changed.';
@@ -144,7 +148,10 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 	};
 
 	const guarded = (row: ToolRow, run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>, extraForLists: boolean, before?: (args: Record<string, unknown>, api: ApiAccess) => Promise<void>): McpTool['run'] => async (args, api) => {
-		if (row.guardId) await guardNote(client, api, args[row.guardId]);
+		const note = row.guardId ? await guardNote(client, api, args[row.guardId]) : undefined;
+		// R-S5 §3: upstream's read_note and delete_note refuse a conflict copy, ours serve it: the guard's own read routed the call, in both modes.
+		if (note?.conflict === true && row.conflictServed) return fallback[row.name](args, api);
+		if (row.guardResource) await guardResource(client, api, args[row.guardResource]);
 		await before?.(args, api);
 		const result = await run(args, api);
 		// The fallback's list tools add their own item; the forwarded ones get it here.
@@ -160,7 +167,7 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 		const checked = up ? guarded(row, forward(row.name), true, row.name === 'update_note' ? checkPartialUpdate : undefined) : guarded(row, fallback[row.name], false);
 		// The write tools run one at a time (R-S7 §1): the lock is taken before the call's first Data API request, the encryption probe included.
 		const run: McpTool['run'] = row.write ? (args, api) => writeLock(() => checked(args, api)) : checked;
-		return { name: row.name, description: descriptor.description, inputSchema: descriptor.inputSchema, annotations: row.annotations, write: row.write, callOptions: args => callOptionsOf(row, args), precheck: row.write ? args => precheck(row.name, args) : undefined, run };
+		return { name: row.name, description: descriptor.description, inputSchema: descriptor.inputSchema, annotations: row.annotations, write: row.write, callOptions: args => callOptionsOf(row, args), precheck: row.write || row.ours ? args => precheck(row.name, args) : undefined, run };
 	});
 
 	const captureUpstream = async (): Promise<boolean> => {
