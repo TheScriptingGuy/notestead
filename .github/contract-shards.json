@@ -12,7 +12,6 @@
     "tests/contract/m2-s12a/",
     "tests/contract/m3-f4/",
     "tests/contract/m3-s1/",
-    "tests/contract/m3-s2/",
     "tests/contract/m3-s4/",
     "tests/contract/m3-s5/",
     "tests/contract/m3-s6d/",
@@ -40,6 +39,13 @@
     "tests/contract/m4-s1b/",
     "tests/contract/m4-s7/",
     "tests/contract/m4-s3/"
+   ]
+  },
+  {
+   "name": "c",
+   "paths": [
+    "tests/contract/m3-s2/",
+    "tests/contract/m4-s5/"
    ]
   }
  ]
