@@ -37,7 +37,8 @@
     "tests/contract/m3-s7/",
     "tests/contract/m4-s1a/",
     "tests/contract/m4-s1b/",
-    "tests/contract/m4-s7/"
+    "tests/contract/m4-s7/",
+    "tests/contract/m4-s3/"
    ]
   }
  ]
