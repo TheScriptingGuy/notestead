@@ -42,6 +42,16 @@
 //   ro08 a missing, trashed or conflict note (as note_id or before_id) → `Note not found: <id>`; no write.
 //   ro09 M4-AC22: an encrypted note as note_id or before_id → A10 §3's Note text; no write.
 //   ro10 trashed notes and conflict copies in the notebook are not neighbours, and are never written.
+// RED2 (ADR-0004 R-S4, fd48145):
+//   nb11 (R-S4 §6) a root shared notebook (share_id set, parent_id "") can't be moved: rootShareText, no PUT. Control: a shared sub-notebook
+//        (share_id set, parent_id set) moves.
+//   nb12 (R-S4 §6) upstream's conflicts folder is neither moved, renamed, deleted nor a move target: `Notebook not found` / `Parent notebook not
+//        found`, no write. The stub answers GET /folders/<conflicts id> with 200 and a built-in record, as upstream's Folder.load does (QA's
+//        reading at cli-v3.7.1, which differs from R-S4 §6's "REST has no such folder"): the probe alone doesn't give the text.
+//   ro11 (R-S4 §2) a tie is renumbered, then the final PUT of the moved note fails: isError with the partial text naming the renumbered notes;
+//        the moved note keeps its order. Control: the same tie with no failure gives the requested sequence.
+//   tg09 (R-S4 §3) delete_tag lists the tag's notes, unlinks each one (DELETE /tags/:id/notes/:note_id), then deletes the tag, in that order.
+//   tg10 (R-S4 §3) the second unlink fails: the count text, the tag kept. Control: the first unlink fails: `<text>. Nothing was changed.`
 //   wr01 M4-AC14's write-result item (R-S6 §5) ends every S4 write tool's successful result, once; none on list_all_tags, none on a refusal.
 //   gd01 GUARD (R-S2 bump gates) no S4 tool name is one upstream serves or we never serve.
 //   gd02 GUARD an upstream listing tools with the S4 names is not captured for them: our descriptors stay, and no tools/call reaches /mcp.
@@ -50,7 +60,7 @@ import { encryptedListText, encryptedText } from '../../support/m4s2Tools.ts';
 import {
 	customSequence, cycleText, folderTagNameCollisions, folderTagToolNames, folderTagTools, folderTagWriteNames, noteNotFound, notebookNotFound,
 	notebookPermanentOffText, parentNotFound, placed, reorderOneOfText, reorderOtherNotebookText, reorderSameNoteText, tagDeleteOffText, tagNotFound,
-	tagTitleTakenText,
+	tagTitleTakenText, conflictFolderId, reorderPartialText, rootShareText, tagPartialText,
 } from '../../support/m4s4FolderTagTools.ts';
 import { syncItemShape } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
@@ -528,6 +538,96 @@ describe('M4-AC9, M4-AC10, M4-AC11 the notebook, tag and ordering tools in packa
 			const a = await tool(s, 'reorder_note', { note_id: nC, before_id: nB });
 			const written = writes(s).map(r => r.path.slice(7));
 			expect({ isError: isError(a), sequence: sequence(s, f1), hidden: written.filter(id => id === nTrash || id === nConf) }).toEqual({ isError: false, sequence: [nA, nC, nB], hidden: [] });
+		});
+
+		// ---- RED2: ADR-0004 R-S4 ----
+
+		test(`nb11 (${mode}) R-S4 §6 a root shared notebook can't be moved; control: a shared sub-notebook moves`, async () => {
+			s = await start(mode);
+			const root = 'f4000000000000000000000000000011';
+			const sub = 'f4000000000000000000000000000012';
+			s.stub.folders.set(root, { id: root, title: 'nb11 shared root', parent_id: '', share_id: 'nst-share-1', encryption_applied: 0 });
+			s.stub.folders.set(sub, { id: sub, title: 'nb11 shared sub', parent_id: root, share_id: 'nst-share-1', encryption_applied: 0 });
+			const refused = await tool(s, 'move_notebook', { notebook_id: root, parent_id: f4 });
+			const refusedWrites = writes(s).length;
+			const moved = await tool(s, 'move_notebook', { notebook_id: sub, parent_id: f4 });
+			expect({ refused: refusedWith(refused), refusedWrites, root: s.stub.folders.get(root)?.parent_id, moved: isError(moved), sub: s.stub.folders.get(sub)?.parent_id })
+				.toEqual({ refused: { isError: true, text: [rootShareText(root)] }, refusedWrites: 0, root: '', moved: false, sub: f4 });
+		});
+
+		test(`nb12 (${mode}) R-S4 §6 the conflicts folder (which REST answers with 200) is not moved, renamed, deleted or used as a target`, async () => {
+			s = await start(mode, { allowPermanentDelete: true });
+			const probe = await fetch(`${s.stub.url}/folders/${conflictFolderId}?token=x`);
+			const out = [
+				await tool(s, 'move_notebook', { notebook_id: conflictFolderId, parent_id: f4 }),
+				await tool(s, 'rename_notebook', { notebook_id: conflictFolderId, title: 'nb12' }),
+				await tool(s, 'delete_notebook', { notebook_id: conflictFolderId }),
+				await tool(s, 'move_notebook', { notebook_id: f4, parent_id: conflictFolderId }),
+			].map(refusedWith);
+			expect({ stubAnswers: probe.status, out, writes: writes(s).length, f4: s.stub.folders.get(f4)?.parent_id }).toEqual({
+				stubAnswers: 200,
+				out: [notebookNotFound(conflictFolderId), notebookNotFound(conflictFolderId), notebookNotFound(conflictFolderId), parentNotFound(conflictFolderId)].map(t => ({ isError: true, text: [t] })),
+				writes: 0, f4: '',
+			});
+		});
+
+		test(`ro11 (${mode}) R-S4 §2 a tie is renumbered, then placing the note fails: the partial text; control: no failure gives the sequence`, async () => {
+			const tie = (u: S2UnderTest): void => {
+				// A 3000, B 2000 (created 20), C 2000 (created 10), E 1000: placing E before C needs a value between two equal orders.
+				u.stub.notes.set(nC, note(nC, f1, 2000, 10));
+				u.stub.notes.set(nE, note(nE, f1, 1000, 5));
+			};
+			s = await start(mode, { describeRefusal: () => 'nst busy' });
+			tie(s);
+			s.stub.set({ restAnswerFor: r => (r.method === 'PUT' && r.path === `/notes/${nE}` ? { status: 500, body: JSON.stringify({ error: 'nst cli text' }) } : undefined) });
+			const a = await tool(s, 'reorder_note', { note_id: nE, before_id: nC });
+			const renumbered = [...new Set(writes(s).filter(r => r.method === 'PUT' && r.path !== `/notes/${nE}`).map(r => r.path.slice(7)))];
+			const failed = { ...refusedWith(a), renumbered: renumbered.length > 0, order: s.stub.notes.get(nE)?.order, cliText: texts(a).join('\n').includes('nst cli text') };
+			const want = reorderPartialText(renumbered, nE, 'nst busy');
+			await s.close();
+			s = await start(mode, { describeRefusal: () => 'nst busy' });
+			tie(s);
+			const ok = await tool(s, 'reorder_note', { note_id: nE, before_id: nC });
+			expect({ failed, control: { isError: isError(ok), sequence: sequence(s, f1) } }).toEqual({
+				failed: { isError: true, text: [want], renumbered: true, order: 1000, cliText: false },
+				control: { isError: false, sequence: [nA, nB, nE, nC] },
+			});
+		});
+
+		test(`tg09 (${mode}) R-S4 §3 delete_tag lists the tag's notes, unlinks each, then deletes the tag`, async () => {
+			s = await start(mode, { allowPermanentDelete: true });
+			s.stub.tagNotes.set(t1, new Set([nA, nB]));
+			const mark = s.stub.requests.length;
+			const a = await tool(s, 'delete_tag', { tag_id: t1 });
+			const after = s.stub.requests.slice(mark).filter(r => r.path !== '/mcp');
+			const firstUnlink = after.findIndex(r => r.method === 'DELETE' && r.path.startsWith(`/tags/${t1}/notes/`));
+			expect({
+				isError: isError(a),
+				listedFirst: after.slice(0, Math.max(firstUnlink, 0)).some(r => r.method === 'GET' && r.path === `/tags/${t1}/notes`),
+				writes: after.filter(r => r.method !== 'GET').map(shape),
+				unlinked: after.filter(r => r.method === 'DELETE' && r.path.startsWith(`/tags/${t1}/notes/`)).map(r => r.path.split('/')[4]).sort(),
+				tag: s.stub.tags.has(t1), notesKept: [nA, nB].every(id => s!.stub.notes.has(id) && !(Number(s!.stub.notes.get(id)?.deleted_time ?? 0) > 0)),
+			}).toEqual({
+				isError: false, listedFirst: true, writes: ['DELETE /tags/:id/notes/:id', 'DELETE /tags/:id/notes/:id', 'DELETE /tags/:id'], unlinked: [nA, nB].sort(), tag: false, notesKept: true,
+			});
+		});
+
+		test(`tg10 (${mode}) R-S4 §3 the second unlink fails: the count text, the tag kept; control: the first fails: "<text>. Nothing was changed."`, async () => {
+			const run = async (failAt: number): Promise<Record<string, unknown>> => {
+				s = await start(mode, { allowPermanentDelete: true, describeRefusal: () => 'nst busy' });
+				s.stub.tagNotes.set(t1, new Set([nA, nB]));
+				let unlinks = 0;
+				s.stub.set({ restAnswerFor: r => (r.method === 'DELETE' && r.path.startsWith(`/tags/${t1}/notes/`) && ++unlinks === failAt ? { status: 500, body: JSON.stringify({ error: 'nst cli text' }) } : undefined) });
+				const a = await tool(s, 'delete_tag', { tag_id: t1 });
+				const out = { ...refusedWith(a), tag: s.stub.tags.has(t1), links: s.stub.tagNotes.get(t1)?.size ?? 0, tagDeletes: writes(s).filter(r => r.method === 'DELETE' && r.path === `/tags/${t1}`).length };
+				await s.close();
+				s = undefined;
+				return out;
+			};
+			expect({ second: await run(2), first: await run(1) }).toEqual({
+				second: { isError: true, text: [tagPartialText('Tag One', 1, 'nst busy')], tag: true, links: 1, tagDeletes: 0 },
+				first: { isError: true, text: ['nst busy. Nothing was changed.'], tag: true, links: 2, tagDeletes: 0 },
+			});
 		});
 	}
 

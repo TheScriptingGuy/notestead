@@ -91,3 +91,18 @@ export const placed = (ids: string[], moved: string, anchor: string, where: 'bef
 	const at = rest.indexOf(anchor) + (where === 'after' ? 1 : 0);
 	return [...rest.slice(0, at), moved, ...rest.slice(at)];
 };
+
+// ---- R-S4 (ADR-0004, 2026-12-25) ----
+
+// R-S4 §2: a tie renumbered notes, then the final placement failed. `<ids>` are the renumbered notes, in the order they were written.
+export const reorderPartialText = (renumbered: string[], noteId: string, reason: string): string =>
+	`The order of notes ${renumbered.join(', ')} was changed, but note ${noteId} was not placed: ${reason}. Call reorder_note again.`;
+// R-S4 §3: delete_tag unlinked some notes (a count), then failed before the tag was deleted. The text is the ruling's, `<n> notes` for any n.
+export const tagPartialText = (name: string, unlinked: number, reason: string): string =>
+	`Tag ${name} was removed from ${unlinked} notes but not deleted: ${reason}. Call delete_tag again.`;
+// R-S4 §6: upstream's isRootSharedFolder (share_id set, parent_id empty) can't be moved.
+export const rootShareText = (id: string): string => `Notebook ${id} is the top of a share and can't be moved; stop sharing it in a Joplin app first. Nothing was changed.`;
+// R-S4 §6: upstream's virtual folders (cli-v3.7.1 packages/lib/models/utils/getConflictFolderId.ts, services/trash/getTrashFolderId.ts). Folder.load
+// returns a built-in record for both ids (models/Folder.ts:1003-1007), so REST `GET /folders/:id` answers 200 for them, not 404.
+export const conflictFolderId = 'c04f1c7c04f1c7c04f1c7c04f1c7c04f';
+export const trashFolderId = 'de1e7ede1e7ede1e7ede1e7ede1e7ede';

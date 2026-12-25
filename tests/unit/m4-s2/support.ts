@@ -40,6 +40,8 @@ export interface StoreItem {
 	user_created_time?: number;
 	user_updated_time?: number;
 	is_conflict?: number;
+	// M4-S4 R-S4 §6: a shared notebook.
+	share_id?: string;
 }
 
 export interface StubOptions {
@@ -82,6 +84,12 @@ export const defaultUpstreamTools = (): Record<string, unknown>[] => [
 	...loadSnapshot().tools.map(t => ({ ...t })),
 	...neverServed.map(name => ({ name, description: `(Disabled tool) ${name}`, inputSchema: { type: 'object', properties: {} } })),
 ];
+
+// M4-S4 R-S4 §6: upstream's virtual folders (cli-v3.7.1 models/Folder.ts:1003-1007, conflictFolder() and getTrashFolder()).
+const virtualFolders: Record<string, StoreItem> = {
+	c04f1c7c04f1c7c04f1c7c04f1c7c04f: { id: 'c04f1c7c04f1c7c04f1c7c04f1c7c04f', title: 'Conflicts', parent_id: '', share_id: '', deleted_time: 0, encryption_applied: 0 },
+	de1e7ede1e7ede1e7ede1e7ede1e7ede: { id: 'de1e7ede1e7ede1e7ede1e7ede1e7ede', title: 'Trash', parent_id: '', share_id: '', deleted_time: 0, encryption_applied: 0 },
+};
 
 // M4-S4: `order_by` (one field) and `order_dir`, as upstream's paginatedResults applies them; without `order_by`, the store's order.
 const ordered = (list: StoreItem[], query: Record<string, string>): StoreItem[] => {
@@ -165,6 +173,9 @@ export const startStub = async (initial: StubOptions = {}): Promise<Stub> => {
 				return req.method === 'GET' ? send(res, 200, { items: [], has_more: false }) : send(res, 200, {});
 			}
 			if (req.method === 'GET' && id && !sub) {
+				// M4-S4 R-S4 §6: as upstream's Folder.load, the conflicts and trash folders are built-in records that answer 200.
+				const virtual = kind === 'folders' ? virtualFolders[id] : undefined;
+				if (virtual && !items.has(id)) return send(res, 200, virtual);
 				const item = items.get(id);
 				return item ? send(res, 200, item) : send(res, 404, { error: 'Not Found' });
 			}
