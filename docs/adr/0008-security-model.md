@@ -36,6 +36,7 @@ A fifth fact since gate 1: 5. **The HTTPS front is Cloudflare Tunnel** (ADR-0006
   - Image/link targets may only be `:/<32-hex resource id>`, `#anchors` or (flag `MCP_ALLOW_REMOTE_LINKS`, default off) `https:`.
     - *(Amended by the user's O20 = B, 2026-12-23; ADR-0004 R-M4 §7)* **Links** (Markdown links, reference-style links, autolinks, HTML `<a href>`) may also target `https:` by default. A link loads only when the user clicks it.
     - **Images and embeds** (`![]()`, `<img>`, `<source>`, `srcset`, `<embed>`, `<iframe>`, `<object>`, `<video>`, `<audio>`, `<link>`) load when the note is rendered, so they may target `https:` only with `MCP_ALLOW_REMOTE_LINKS=true`.
+    - *(ADR-0004 R-S7 §3, 2026-12-25)* This class is every URL the renderer may fetch, not only the elements listed: CSS `url()` and `@import` in `style` attributes and `<style>`, SVG `href`, `poster`, `background`, `ping` and the like. Only `href` on `<a>`/`<area>` and Markdown links are links. `mailto:` and `joplin://` links stay refused pending the user's O21.
     - `http:` is refused in both.
   - It rejects (does not silently rewrite) `file:`, `data:`, `http:`, `javascript:`, protocol-relative `//` targets and HTML `<img src=…>`/`<a href=…>` with those schemes. The error names the offending target so the LLM can correct itself.
 - **Attachments** (`attach_file` tool) take **content** (base64, size-capped) and a filename, and never a path. They are uploaded with `POST /resources` multipart.
