@@ -1,6 +1,8 @@
 // DNS-2 static checks of the CI workflow (docs/test-plans/DNS-2.md, D8 and the AC1/AC2 rows). Pure functions over text:
 // `checkReadOnlyStep` (what "read-only" means for a step's `run` text), `checkRunnerEvidenceStep` (AC1, the
 // `runner-dns-evidence` step of job `test`), `checkDnsWiring` (AC2, the `dns-timeline` and `aardvark-journal` steps).
+// M4-CI1 (ADR-0007 A7): each check takes the job id (default `test`, the E2E job), so the contract shard jobs carry the same
+// steps (W9, tests/acceptance/support/contractShards.mts), and the evidence precedes the job's first test step (`contract` or `e2e`).
 // Line numbers are 1-based inside the step's `run` text (0 when the violation is about a whole step or the workflow).
 // Erasable TypeScript only: Node runs this file through built-in type stripping.
 import { parse } from 'yaml';
@@ -113,18 +115,18 @@ export const checkReadOnlyStep = (stepRun: string): Violation[] => {
 	return violations;
 };
 
-const loadSteps = (workflowText: string): Step[] => {
+const loadSteps = (workflowText: string, jobId: string): Step[] => {
 	const doc = parse(workflowText) as { jobs?: Record<string, { steps?: Step[] }> } | null;
-	return doc?.jobs?.test?.steps ?? [];
+	return doc?.jobs?.[jobId]?.steps ?? [];
 };
 
 const indexOfId = (steps: Step[], id: string): number => steps.findIndex(s => s.id === id);
 
 // The step with `id`, exactly one of it; otherwise a violation naming the id.
-const oneStep = (steps: Step[], id: string, violations: Violation[]): { step: Step; index: number } | undefined => {
+const oneStep = (steps: Step[], id: string, violations: Violation[], jobId: string): { step: Step; index: number } | undefined => {
 	const found = steps.filter(s => s.id === id);
 	if (found.length !== 1) {
-		violations.push({ rule: 'step-count', line: 0, text: `job test needs exactly one step with id: ${id}, found ${found.length}` });
+		violations.push({ rule: 'step-count', line: 0, text: `job ${jobId} needs exactly one step with id: ${id}, found ${found.length}` });
 		return undefined;
 	}
 	return { step: found[0], index: indexOfId(steps, id) };
@@ -156,16 +158,17 @@ const requiredCommands: Required[] = [
 	},
 ];
 
-// DNS2-AC1 (plan row dns2-a1-01): the `runner-dns-evidence` step of job `test`.
-export const checkRunnerEvidenceStep = (workflowText: string): Violation[] => {
+// DNS2-AC1 (plan row dns2-a1-01): the `runner-dns-evidence` step of job `test` (or of `jobId`, M4-CI1 W9).
+export const checkRunnerEvidenceStep = (workflowText: string, jobId = 'test'): Violation[] => {
 	const violations: Violation[] = [];
-	const steps = loadSteps(workflowText);
-	const found = oneStep(steps, 'runner-dns-evidence', violations);
+	const steps = loadSteps(workflowText, jobId);
+	const found = oneStep(steps, 'runner-dns-evidence', violations, jobId);
 	if (!found) return violations;
 	const podmanAt = indexOfId(steps, 'podman');
-	const contractAt = indexOfId(steps, 'contract');
-	if (podmanAt < 0 || found.index <= podmanAt || contractAt < 0 || found.index >= contractAt) {
-		violations.push({ rule: 'step-order', line: 0, text: `runner-dns-evidence is step ${found.index}, podman ${podmanAt}, contract ${contractAt}: it must come after podman and before contract` });
+	// The first test step: the contract layer or the E2E layer, whichever the job runs first.
+	const testAt = steps.findIndex(s => s.id === 'contract' || s.id === 'e2e');
+	if (podmanAt < 0 || found.index <= podmanAt || testAt < 0 || found.index >= testAt) {
+		violations.push({ rule: 'step-order', line: 0, text: `runner-dns-evidence is step ${found.index}, podman ${podmanAt}, first test step (contract or e2e) ${testAt}: it must come after podman and before the first test step` });
 	}
 	const run = found.step.run ?? '';
 	violations.push(...checkReadOnlyStep(run));
@@ -187,8 +190,8 @@ export const checkRunnerEvidenceStep = (workflowText: string): Violation[] => {
 const journalCommand = 'journalctl -t aardvark-dns -t netavark --no-pager -o short-iso-precise';
 const timelineCommand = 'node tests/harness/tools/dns-timeline.ts test-results';
 
-const timelineStepViolations = (steps: Step[], uploadAt: number, violations: Violation[]): void => {
-	const timeline = oneStep(steps, 'dns-timeline', violations);
+const timelineStepViolations = (steps: Step[], uploadAt: number, violations: Violation[], jobId: string): void => {
+	const timeline = oneStep(steps, 'dns-timeline', violations, jobId);
 	if (!timeline) return;
 	const { step, index } = timeline;
 	const gateAt = indexOfId(steps, 'gate');
@@ -204,8 +207,8 @@ const timelineStepViolations = (steps: Step[], uploadAt: number, violations: Vio
 	if (uploadAt >= 0 && index >= uploadAt) violations.push({ rule: 'before-upload', line: 0, text: 'dns-timeline must run before the upload step' });
 };
 
-const journalStepViolations = (steps: Step[], uploadAt: number, violations: Violation[]): void => {
-	const journal = oneStep(steps, 'aardvark-journal', violations);
+const journalStepViolations = (steps: Step[], uploadAt: number, violations: Violation[], jobId: string): void => {
+	const journal = oneStep(steps, 'aardvark-journal', violations, jobId);
 	if (!journal) return;
 	const { step, index } = journal;
 	if (step.if !== 'always()') violations.push({ rule: 'journal-if', line: 0, text: `aardvark-journal has if: ${String(step.if)}, not always()` });
@@ -220,29 +223,29 @@ const journalStepViolations = (steps: Step[], uploadAt: number, violations: Viol
 const uploadIndex = (steps: Step[]): number => steps.findIndex(s => (s.uses ?? '').startsWith('actions/upload-artifact'));
 
 // DNS2-AC2 wiring, plan row dns2-a2-01: the `dns-timeline` step.
-export const checkDnsTimelineStep = (workflowText: string): Violation[] => {
+export const checkDnsTimelineStep = (workflowText: string, jobId = 'test'): Violation[] => {
 	const violations: Violation[] = [];
-	const steps = loadSteps(workflowText);
-	timelineStepViolations(steps, uploadIndex(steps), violations);
+	const steps = loadSteps(workflowText, jobId);
+	timelineStepViolations(steps, uploadIndex(steps), violations, jobId);
 	return violations;
 };
 
 // Plan row dns2-a2-02: the `aardvark-journal` step.
-export const checkJournalStep = (workflowText: string): Violation[] => {
+export const checkJournalStep = (workflowText: string, jobId = 'test'): Violation[] => {
 	const violations: Violation[] = [];
-	const steps = loadSteps(workflowText);
-	journalStepViolations(steps, uploadIndex(steps), violations);
+	const steps = loadSteps(workflowText, jobId);
+	journalStepViolations(steps, uploadIndex(steps), violations, jobId);
 	return violations;
 };
 
 // Plan rows dns2-a2-01 to 03: both steps, and the upload step they must precede.
-export const checkDnsWiring = (workflowText: string): Violation[] => {
+export const checkDnsWiring = (workflowText: string, jobId = 'test'): Violation[] => {
 	const violations: Violation[] = [];
-	const steps = loadSteps(workflowText);
+	const steps = loadSteps(workflowText, jobId);
 	const uploadAt = uploadIndex(steps);
-	timelineStepViolations(steps, uploadAt, violations);
-	journalStepViolations(steps, uploadAt, violations);
-	if (uploadAt < 0) violations.push({ rule: 'step-count', line: 0, text: 'job test has no upload-artifact step to order against' });
+	timelineStepViolations(steps, uploadAt, violations, jobId);
+	journalStepViolations(steps, uploadAt, violations, jobId);
+	if (uploadAt < 0) violations.push({ rule: 'step-count', line: 0, text: `job ${jobId} has no upload-artifact step to order against` });
 	return violations;
 };
 
