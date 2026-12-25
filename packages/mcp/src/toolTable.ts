@@ -19,6 +19,8 @@ export interface ToolRow {
 	// M4-AC22: the argument holding the note id to check before the tool runs, or the kind of list whose encrypted items are counted.
 	guardId?: string;
 	listKind?: 'notebooks' | 'tags';
+	// Our own tool: upstream's `/mcp` is never asked for it, even if a later CLI lists a tool of this name (the R-S2 bump gate flags that for review).
+	ours?: true;
 	annotations: Annotations;
 }
 
@@ -38,6 +40,10 @@ export const toolTable: ToolRow[] = [
 	{ name: 'delete_note', write: true, search: false, guardId: 'id', annotations: change(false, true) },
 	{ name: 'manage_tags', write: true, search: false, guardId: 'note_id', annotations: change(false, true) },
 	{ name: 'create_notebook', write: true, search: false, annotations: change(false, false) },
+	// R-S3: our own REST tools on every transport (upstream's `/mcp` has no to-do tool at the pin).
+	{ name: 'create_todo', write: true, search: false, ours: true, annotations: change(false, false) },
+	{ name: 'set_todo_due', write: true, search: false, ours: true, guardId: 'note_id', annotations: change(false, true) },
+	{ name: 'set_todo_completed', write: true, search: false, ours: true, guardId: 'note_id', annotations: change(false, true) },
 ];
 
 export const isItemId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);

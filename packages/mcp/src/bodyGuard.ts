@@ -13,7 +13,7 @@ const bodyArguments = (tool: string, args: Record<string, unknown>): [string, st
 	const add = (name: string, value: unknown): void => {
 		if (typeof value === 'string') out.push([name, value]);
 	};
-	if (tool === 'create_note') add('body', args.body);
+	if (tool === 'create_note' || tool === 'create_todo') add('body', args.body);
 	if (tool === 'update_note') {
 		add('body', args.body);
 		add('append', args.append);

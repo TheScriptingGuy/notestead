@@ -1,7 +1,7 @@
 // M4-AC7 through the MCP server (docs/test-plans/M4-S7.md; ADR-0008; ADR-0004 R-M4 §4, §6, §7). The S2 registry under a real node:http
 // server against the stub Data API (tests/unit/m4-s2/support.ts), in both modes: the passthrough (upstream's tools/list captured, so
 // create_note and update_note are forwarded to the stub's /mcp) and the REST fallback (passthrough: false).
-//   ms01 every body-carrying argument (create_note body; update_note body, append, prepend, replace_text.replace) with a refused body
+//   ms01 every body-carrying argument (create_note body; create_todo body (M4-S3); update_note body, append, prepend, replace_text.replace) with a refused body
 //        (a sample of the table's `never` and `remote` rows, flag unset) → isError, the text names the target; NOTHING reached the
 //        Data API: zero withApi calls (R-M4 §4: a refusal before withApi arms no debounce), zero REST requests, zero /mcp forwards.
 //   ms02 NEG of ms01: the same arguments with accepted bodies (a resource image, an anchor, an https link: O20 = B) succeed in one
@@ -34,6 +34,8 @@ const modes: Mode[] = ['passthrough', 'fallback'];
 // The ways a body reaches a note (the update_note partial operations need an existing note).
 const bodyArgs = (text: string): [string, string, Record<string, unknown>][] => [
 	['create_note body', 'create_note', { title: 'ms note', body: text, notebook_id: folder }],
+	// M4-S3 (docs/test-plans/M4-S3.md): create_todo's body is checked before withApi like create_note's (bodyPrecheck).
+	['create_todo body', 'create_todo', { title: 'ms todo', body: text, notebook_id: folder }],
 	['update_note body', 'update_note', { id: note, body: text }],
 	['update_note append', 'update_note', { id: note, append: text }],
 	['update_note prepend', 'update_note', { id: note, prepend: text }],
@@ -88,7 +90,8 @@ describe('M4-AC7 the sanitizer in the MCP server (unit, stub Data API, both mode
 					s = await start(mode);
 					const calls = s.calls.length;
 					const a = await tool(s, name, args);
-					const reached = mode === 'fallback'
+					// create_todo is a gap tool: REST in both modes (never forwarded to /mcp).
+					const reached = mode === 'fallback' || name === 'create_todo'
 						? s.stub.requests.filter(q => q.method === 'PUT' && q.path.startsWith('/notes/')).map(q => String((q.json as { body?: unknown } | undefined)?.body ?? '')).some(b => b.includes(r.text))
 						: mcpRequests(s.stub).some(q => JSON.stringify((q.json as { params?: { arguments?: unknown } } | undefined)?.params?.arguments ?? {}).includes(JSON.stringify(r.text).slice(1, -1)));
 					out.push({ row: r.id, what, isError: a.result?.isError === true, withApi: s.calls.slice(calls).map(c => c.options?.write === true), reached });

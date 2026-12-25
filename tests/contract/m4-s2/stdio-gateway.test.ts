@@ -21,7 +21,7 @@ import type { Stack } from '../support/podman.ts';
 import { startJoplinServer, startWeb, webEnvFor } from '../support/services.ts';
 import { direct, directJson, makeGatewayToken, removeDir, startGatewayHeadless, startStatusWatch, tempDir, waitReady } from '../m3-s6/support.ts';
 import type { GatewaySecret } from '../m3-s6/support.ts';
-import { allowList } from '../../support/m4s2Tools.ts';
+import { stdioToolNames } from '../../support/m4s3TodoTools.ts';
 
 const minute = 60_000;
 const trustedPeer = 10;
@@ -125,7 +125,7 @@ describe('M4-S2 the stdio bin against the gateway through web (contract)', () =>
 			clipper: { mcp: clipper['POST /mcp'] === true, folders: clipper['GET /folders'] === true },
 			leak: r.raw.includes(gw.value) || r.stderr.includes(gw.value),
 		}).toEqual({
-			ok: true, error: undefined, tools: [...allowList].sort(),
+			ok: true, error: undefined, tools: [...stdioToolNames].sort(),
 			list: { isError: false, hasFolder: true },
 			read: { isError: false, body: directNote.body },
 			clipper: { mcp: false, folders: true },

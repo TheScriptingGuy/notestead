@@ -8,7 +8,7 @@ import { Redactor } from './redact.ts';
 import { StopTheWorldStrategy } from './stopTheWorldStrategy.ts';
 import type { StopTheWorldOptions } from './stopTheWorldStrategy.ts';
 
-const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900, gatewayEnabled: false, gatewayToken: '', gatewayAllowFileUrls: false, mcpEnabled: false, mcpToken: '', mcpAllowedOrigins: [], mcpReadOnly: false, mcpAllowRemoteLinks: false, mcpPassthrough: true, mcpSyncWaitMaxS: 90, mcpRateLimitCalls: 60, mcpRateLimitWrites: 10 };
+const config: SupervisorConfig = { serverUrl: 'http://web:8089/joplin-server', username: 'u@example.com', syncPassword: 'sync pw Δ', masterPassword: 'master pw Δ', syncIntervalS: 300, writeDebounceS: 30, cycleQueueTimeoutS: 60, healthStallAfterS: 900, gatewayEnabled: false, gatewayToken: '', gatewayAllowFileUrls: false, mcpEnabled: false, mcpToken: '', mcpAllowedOrigins: [], mcpReadOnly: false, mcpAllowRemoteLinks: false, mcpTimezone: 'UTC', mcpTimezoneFrom: 'process', mcpPassthrough: true, mcpSyncWaitMaxS: 90, mcpRateLimitCalls: 60, mcpRateLimitWrites: 10 };
 const completed = ['Starting synchronisation...', 'Completed: 05/10/2026 18:15 (6s)'];
 const up: ProbeResult = { ok: true, detail: 'ok' };
 const refused: ProbeResult = { ok: false, detail: 'ECONNREFUSED' };

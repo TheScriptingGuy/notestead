@@ -3,10 +3,17 @@
 The Notestead MCP server (ADR-0004). `createMcpServer` is the streamable-HTTP handler the headless supervisor mounts at `/mcp`.
 
 ## Tools
-Ten tools: `search_notes`, `read_note`, `read_image`, `list_notebooks`, `list_tags`, `create_note`, `update_note`, `delete_note`, `manage_tags`, `create_notebook`.
+The tools: `search_notes`, `read_note`, `read_image`, `list_notebooks`, `list_tags`, `create_note`, `update_note`, `delete_note`, `manage_tags`, `create_notebook`, and the to-do tools below.
 Each is answered by upstream's `/mcp` (after the supervisor captured its `tools/list`; `MCP_PASSTHROUGH`, see the headless README) or by the REST fallback, which
 uses the Data API only. Upstream's semantic search and editor tools are never served. Every tool carries our annotations, with `openWorldHint: false`.
 
+- **To-do tools** `create_todo {title, body?, notebook_id?, due?, tags?}`, `set_todo_due {note_id, due}` and `set_todo_completed {note_id, completed}` are our own REST tools on every
+  transport and in every mode (upstream's `/mcp` has no to-do tool at the pinned CLI, so nothing is forwarded). `due` is ISO-8601 with an offset (always honoured), ISO-8601
+  without one (read in `MCP_TIMEZONE`, default the process's zone, i.e. `TZ`; `NOTESTEAD_TIMEZONE` on stdio), or epoch milliseconds. A time in a DST gap moves forward, one in an
+  overlap takes the earlier instant, and a date without a time is refused. A past due date is accepted with `warning: due date is in the past; no alarm will fire`; a future one on a
+  completed to-do carries `warning: the to-do is completed; no alarm will fire unless it is reopened` (one warning at most). `set_todo_due` with `null` clears the date and turns a
+  plain note into a to-do otherwise; `set_todo_completed` refuses a note that is not a to-do. `create_todo` makes the note (title, notebook, to-do flag and due date by
+  `POST /notes`), then writes the body, then attaches the tags; a failure after the note exists says what exists and how to finish, and keeps the note.
 - **Sync tools (the supervisor's `/mcp` only; stdio lists neither):** `sync_status` returns the supervisor's `/status` body (`cycle` and `lastSync.cycle`
   included). `sync_now {wait?}` runs, or joins, one sync cycle (the scheduler's 30 s spacing applies) and, with `wait` true (the default), answers when that
   cycle ends with `{"state":"done","cycle","startedAt","finishedAt","result","error"?}`, a failed cycle included. After `MCP_SYNC_WAIT_MAX` (default 90 s) it answers
@@ -38,6 +45,7 @@ Runs the server over stdio against a Data API you already have (desktop Joplin's
 | `NOTESTEAD_DATA_API_URL` | Required. `http(s)://host[:port]` with an optional plain path prefix; no query, fragment, user info or backslash (a trailing `/` is removed). |
 | `NOTESTEAD_DATA_API_TOKEN` | The Data API token. Exactly one of this and the file variable. |
 | `NOTESTEAD_DATA_API_TOKEN_FILE` | A file holding the token; exactly one trailing newline is removed. |
+| `NOTESTEAD_TIMEZONE` | The IANA zone a `due` without an offset is read in (`Europe/Amsterdam`; no abbreviations or spaces). Unset or empty is the process's zone (`TZ`); `MCP_TIMEZONE` is not read on stdio. Any other value exits 64. |
 | `NOTESTEAD_ALLOW_REMOTE_LINKS` | `true` lets bodies hold `https:` images and embeds (`false` by default; `MCP_ALLOW_REMOTE_LINKS` is not read on stdio). Any other value exits 64. |
 
 stdio serves the REST fallback only and never calls `/mcp`. The URL may have a plain path prefix; a backslash anywhere in it is refused. A Data API that cannot

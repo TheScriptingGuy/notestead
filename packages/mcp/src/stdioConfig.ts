@@ -3,6 +3,7 @@
 // file, exactly one trailing `\n` or `\r\n` is removed (as every secret file, ADR-0003 A14 §3). The token must then be visible ASCII.
 // Every message names the variable and the rule, never a value.
 import { readFileSync } from 'node:fs';
+import { canonicalTimezone, processTimezone } from './due.ts';
 
 export class StdioConfigError extends Error {}
 
@@ -12,9 +13,11 @@ export interface StdioConfig {
 	token: string;
 	// NOTESTEAD_ALLOW_REMOTE_LINKS (ADR-0004 R-S7 §5): true lets bodies hold https images and embeds. Default false.
 	allowRemoteLinks: boolean;
+	// NOTESTEAD_TIMEZONE (R-S3 §1): an IANA zone, in Intl's canonical spelling; unset or empty is the process's zone.
+	timezone: string;
 }
 
-export const stdioEnvNames = { url: 'NOTESTEAD_DATA_API_URL', token: 'NOTESTEAD_DATA_API_TOKEN', tokenFile: 'NOTESTEAD_DATA_API_TOKEN_FILE', allowRemoteLinks: 'NOTESTEAD_ALLOW_REMOTE_LINKS' } as const;
+export const stdioEnvNames = { url: 'NOTESTEAD_DATA_API_URL', token: 'NOTESTEAD_DATA_API_TOKEN', tokenFile: 'NOTESTEAD_DATA_API_TOKEN_FILE', allowRemoteLinks: 'NOTESTEAD_ALLOW_REMOTE_LINKS', timezone: 'NOTESTEAD_TIMEZONE' } as const;
 
 const stripOneNewline = (text: string): string => {
 	if (text.endsWith('\r\n')) return text.slice(0, -2);
@@ -55,6 +58,13 @@ const parseFlag = (raw: string | undefined, name: string): boolean => {
 	throw new StdioConfigError(`${name} must be true or false`);
 };
 
+const parseTimezone = (raw: string | undefined, name: string): string => {
+	if (raw === undefined || raw === '') return processTimezone();
+	const zone = canonicalTimezone(raw);
+	if (zone === undefined) throw new StdioConfigError(`${name} must be an IANA time zone such as Europe/Amsterdam (no abbreviations, no spaces)`);
+	return zone;
+};
+
 export const loadStdioConfig = (env: NodeJS.ProcessEnv, readFile: (path: string) => string = p => readFileSync(p, 'utf8')): StdioConfig => {
 	const { url, token, tokenFile } = stdioEnvNames;
 	const dataApiUrl = parseDataApiUrl(env[url]);
@@ -77,5 +87,5 @@ export const loadStdioConfig = (env: NodeJS.ProcessEnv, readFile: (path: string)
 		throw new StdioConfigError(`the Data API token is required: set ${token} or ${tokenFile}`);
 	}
 	if (!/^[\x21-\x7e]+$/.test(value)) throw new StdioConfigError(`${source} ${tokenRule}${source === tokenFile ? ' (one trailing newline is allowed)' : ''}`);
-	return { dataApiUrl, token: value, allowRemoteLinks: parseFlag(env[stdioEnvNames.allowRemoteLinks], stdioEnvNames.allowRemoteLinks) };
+	return { dataApiUrl, token: value, allowRemoteLinks: parseFlag(env[stdioEnvNames.allowRemoteLinks], stdioEnvNames.allowRemoteLinks), timezone: parseTimezone(env[stdioEnvNames.timezone], stdioEnvNames.timezone) };
 };

@@ -3,6 +3,7 @@
 // environment of a child process or in a log line. Error messages name the variable or file, never a value.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { canonicalTimezone, processTimezone } from 'mcp';
 
 export interface SupervisorConfig {
 	// The Joplin Server URL the CLI syncs with (`sync.9.path`), without a trailing slash.
@@ -30,6 +31,9 @@ export interface SupervisorConfig {
 	mcpReadOnly: boolean;
 	// ADR-0008 (O20 = B), R-S7 §3: true lets MCP bodies hold https images and embeds; https links are always allowed.
 	mcpAllowRemoteLinks: boolean;
+	// ADR-0004 R-S3 §1: the zone a to-do's due date without an offset is read in, and whether MCP_TIMEZONE or the process's zone gave it.
+	mcpTimezone: string;
+	mcpTimezoneFrom: 'MCP_TIMEZONE' | 'process';
 	// ADR-0004 R-S2 §1: false (MCP_PASSTHROUGH=false) serves the MCP tools through the REST fallback only; upstream's `/mcp` is off.
 	mcpPassthrough: boolean;
 	// Whole seconds; validated whether or not MCP is on.
@@ -117,6 +121,15 @@ export const parseServerUrl = (value: string | undefined): string => {
 	if (url.username || url.password) throw new ConfigError('JOPLIN_SERVER_URL must not contain credentials (use the joplin_password secret)');
 	if (url.search || url.hash || value.includes('?') || value.includes('#')) throw new ConfigError('JOPLIN_SERVER_URL must not contain a query or a fragment');
 	return url.href.replace(/\/+$/, '');
+};
+
+// R-S3 §1: MCP_TIMEZONE is an IANA zone in Intl's canonical spelling (no abbreviations, no padding); unset or empty is the process's zone.
+const parseTimezone = (env: NodeJS.ProcessEnv): { mcpTimezone: string; mcpTimezoneFrom: 'MCP_TIMEZONE' | 'process' } => {
+	const raw = env.MCP_TIMEZONE;
+	if (raw === undefined || raw === '') return { mcpTimezone: processTimezone(), mcpTimezoneFrom: 'process' };
+	const zone = canonicalTimezone(raw);
+	if (zone === undefined) throw new ConfigError(`MCP_TIMEZONE must be an IANA time zone such as Europe/Amsterdam, got "${raw}" (no abbreviations, no spaces)`);
+	return { mcpTimezone: zone, mcpTimezoneFrom: 'MCP_TIMEZONE' };
 };
 
 // ADR-0003 A14 §2: unset or empty is off, exactly `true` or `false` otherwise; nothing else (no case folding, no trimming).
@@ -211,6 +224,7 @@ export const loadConfig = (
 		mcpAllowedOrigins: parseOrigins(env, 'MCP_ALLOWED_ORIGINS'),
 		mcpReadOnly: parseFlag(env, 'MCP_READ_ONLY'),
 		mcpAllowRemoteLinks: parseFlag(env, 'MCP_ALLOW_REMOTE_LINKS'),
+		...parseTimezone(env),
 		mcpPassthrough: parseSwitchDefaultOn(env, 'MCP_PASSTHROUGH'),
 		mcpSyncWaitMaxS: parseSeconds(env, 'MCP_SYNC_WAIT_MAX'),
 		mcpRateLimitCalls: parseRateLimit(env, 'MCP_RATE_LIMIT_CALLS', 60),

@@ -4,6 +4,7 @@
 import { DataApiHttpError, errorOf } from 'data-api-client';
 import type { ApiAccess, DataApiClient } from 'data-api-client';
 import { bodyPrecheck, partialRefusal } from './bodyGuard.ts';
+import { parseDue, processTimezone } from './due.ts';
 import { encryptedListItem, allItems, failure, guardNote } from './encryptedGuard.ts';
 import { createFallback } from './fallback.ts';
 import { ToolError } from './sdkServer.ts';
@@ -20,6 +21,8 @@ export interface RegistryOptions {
 	log: (line: string) => void;
 	// MCP_ALLOW_REMOTE_LINKS (NOTESTEAD_ALLOW_REMOTE_LINKS on stdio): https images and embeds in a body. Default false.
 	allowRemoteLinks?: boolean;
+	// MCP_TIMEZONE (NOTESTEAD_TIMEZONE on stdio): the zone a due date without an offset is read in. Default: the process's.
+	timezone?: string;
 }
 
 export interface Registry {
@@ -48,6 +51,8 @@ export const fallbackDescriptors: Record<string, Descriptor> = {
 	update_note: { description: 'Change a note. Only the fields given change. Use append, prepend or replace_text for small edits; body replaces the whole body.', inputSchema: schema({ id: id('The note id.'), title: { type: 'string' }, body: { type: 'string', description: 'The whole new body.' }, append: { type: 'string', description: 'Text added after the body.' }, prepend: { type: 'string', description: 'Text added before the body.' }, replace_text: { type: 'object', description: 'Replace the single place where "find" occurs.', properties: { find: { type: 'string' }, replace: { type: 'string' } }, required: ['find', 'replace'] }, notebook_id: id('Move the note to this notebook.'), todo_completed: { type: 'boolean' } }, ['id']) },
 	delete_note: { description: 'Move a note to the trash. It is not removed for good and can be restored.', inputSchema: schema({ id: id('The note id.') }, ['id']) },
 	manage_tags: { description: 'Add or remove tags on a note by title. Tags that do not exist are created.', inputSchema: schema({ note_id: id('The note id.'), add: { type: 'array', items: { type: 'string' } }, remove: { type: 'array', items: { type: 'string' } } }, ['note_id']) },
+	set_todo_due: { description: 'Set or clear the due date (alarm) of a to-do. A plain note becomes a to-do. Pass null to clear it.', inputSchema: schema({ note_id: id('The note id.'), due: { type: ['string', 'integer', 'null'], description: 'ISO-8601 date and time (2027-01-15T09:00, or with an offset), or epoch milliseconds; null clears the due date.' } }, ['note_id', 'due']) },
+	set_todo_completed: { description: 'Mark a to-do completed, or reopen it. A note that is not a to-do is refused.', inputSchema: schema({ note_id: id('The note id.'), completed: { type: 'boolean', description: 'true completes the to-do, false reopens it.' } }, ['note_id', 'completed']) },
 	create_notebook: { description: 'Create a notebook, optionally inside another one.', inputSchema: schema({ title: { type: 'string' }, parent_id: id('The parent notebook id.') }, ['title']) },
 };
 
@@ -75,7 +80,28 @@ const createLock = (): <T>(fn: () => Promise<T>) => Promise<T> => {
 export const createRegistry = (options: RegistryOptions): Registry => {
 	const { client, passthrough, dataApi, log } = options;
 	const sanitizer = { allowRemoteLinks: options.allowRemoteLinks === true };
-	const fallback = createFallback(client, sanitizer);
+	const timeZone = options.timezone ?? processTimezone();
+	const fallback = createFallback(client, sanitizer, timeZone);
+	// create_todo's description names the zone, so a model can't misread a time without an offset (QA's I2).
+	const createTodoDescriptor: Descriptor = {
+		description: `Create a to-do (a note with an alarm). due is ISO-8601, such as 2027-01-15T09:00, read as ${timeZone} time when it has no offset; an offset (2027-01-15T09:00+02:00) is always honoured, and so are epoch milliseconds. A date without a time is refused. Tags that do not exist are created.`,
+		inputSchema: schema({ title: { type: 'string', description: 'To-do title.' }, body: { type: 'string', description: 'To-do body in Markdown.' }, notebook_id: id('Notebook id; see list_notebooks. Without it the default notebook is used.'), due: { type: ['string', 'integer'], description: `Due date and time; read as ${timeZone} time without an offset.` }, tags: { type: 'array', items: { type: 'string' }, description: 'Tag titles to attach.' } }, ['title']),
+	};
+	const descriptorFor = (name: string): Descriptor => (name === 'create_todo' ? createTodoDescriptor : fallbackDescriptors[name]);
+	// Before `withApi` (R-M4 §4): the body arguments (R-S7) and the due date (R-S3 §4), each refused on its own.
+	const precheck = (name: string, args: Record<string, unknown>): string | undefined => {
+		const body = bodyPrecheck(name, args, sanitizer);
+		if (body !== undefined) return body;
+		if (name !== 'create_todo' && name !== 'set_todo_due') return undefined;
+		if (name === 'set_todo_due' && args.due === undefined) return 'Missing "due" parameter: give a date, or null to clear it. Nothing was changed.';
+		if (args.due === undefined || args.due === null) return undefined;
+		try {
+			parseDue(args.due, timeZone);
+			return undefined;
+		} catch (error) {
+			return `${error instanceof Error ? error.message : 'Invalid due'}. Nothing was changed.`;
+		}
+	};
 	const writeLock = createLock();
 	let captured = new Map<string, Descriptor>();
 	let rpcId = 0;
@@ -124,11 +150,11 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 
 	const tools = (): McpTool[] => toolTable.map(row => {
 		const up = captured.get(row.name);
-		const descriptor = up ?? fallbackDescriptors[row.name];
+		const descriptor = up ?? descriptorFor(row.name);
 		const checked = up ? guarded(row, forward(row.name), true, row.name === 'update_note' ? checkPartialUpdate : undefined) : guarded(row, fallback[row.name], false);
 		// The write tools run one at a time (R-S7 §1): the lock is taken before the call's first Data API request, the encryption probe included.
 		const run: McpTool['run'] = row.write ? (args, api) => writeLock(() => checked(args, api)) : checked;
-		return { name: row.name, description: descriptor.description, inputSchema: descriptor.inputSchema, annotations: row.annotations, write: row.write, callOptions: args => callOptionsOf(row, args), precheck: row.write ? args => bodyPrecheck(row.name, args, sanitizer) : undefined, run };
+		return { name: row.name, description: descriptor.description, inputSchema: descriptor.inputSchema, annotations: row.annotations, write: row.write, callOptions: args => callOptionsOf(row, args), precheck: row.write ? args => precheck(row.name, args) : undefined, run };
 	});
 
 	const captureUpstream = async (): Promise<boolean> => {
@@ -140,7 +166,7 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 			const next = new Map<string, Descriptor>();
 			for (const entry of listed as Record<string, unknown>[]) {
 				const name = entry?.name;
-				if (typeof name !== 'string' || !toolTable.some(row => row.name === name)) continue;
+				if (typeof name !== 'string' || !toolTable.some(row => row.name === name && row.ours !== true)) continue;
 				const { description, inputSchema } = entry;
 				// A tool upstream lists as disabled is served by the fallback.
 				if (typeof description !== 'string' || description === '' || description.includes(disabledMark) || typeof inputSchema !== 'object' || inputSchema === null) continue;

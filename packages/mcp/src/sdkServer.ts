@@ -18,6 +18,8 @@ export interface McpConfig {
 	readOnly: boolean;
 	// ADR-0008 (O20 = B), R-S7 §3: true lets a body hold https images and embeds. https links are always allowed. Default false.
 	allowRemoteLinks?: boolean;
+	// MCP_TIMEZONE (R-S3 §1): the zone a due date without an offset is read in. Absent: the process's zone.
+	timezone?: string;
 	// tools/call requests per sliding minute; writes are a second, smaller allowance.
 	callsPerMinute: number;
 	writesPerMinute: number;

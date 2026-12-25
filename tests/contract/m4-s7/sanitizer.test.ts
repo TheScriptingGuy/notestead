@@ -34,7 +34,7 @@ import type { Stack } from '../support/podman.ts';
 import { items, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { loadSnapshot } from '../../support/m4s2Tools.ts';
-import { bootMcp, clipperRequests, createPng, json, listTools, mcpToken, noteTitlesIn, restGet, text, tool, writesIn } from '../m4-s2/support.ts';
+import { bootMcp, settledClipper, createPng, json, listTools, mcpToken, noteTitlesIn, restGet, text, tool, writesIn } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
 import { existsSync } from 'node:fs';
 import { findRepoRoot } from '../../support/repoRoot.ts';
@@ -148,13 +148,13 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 			const folder = createdId(await tool(m, 'create_notebook', { title: `M4-S7 c ${t}` }), 'create_notebook');
 			const existing = createdId(await tool(m, 'create_note', { title: `M4-S7 existing ${t}`, body: `seed ${t}`, notebook_id: folder }), 'create_note (seed)');
 			const resources = await resourceCount(m);
-			const mark = clipperRequests(m.r).length;
+			const mark = (await settledClipper(m.r)).length;
 			const answers = {
 				create: await tool(m, 'create_note', { title: `M4-S7 exfil ${t}`, body: `Look: ${exfil}`, notebook_id: folder }),
 				updateBody: await tool(m, 'update_note', { id: existing, body: exfil }),
 				updateAppend: await tool(m, 'update_note', { id: existing, append: `\n${exfil}` }),
 			};
-			const cliWrites = writesIn(clipperRequests(m.r).slice(mark));
+			const cliWrites = writesIn((await settledClipper(m.r)).slice(mark));
 			expect({
 				answers: Object.fromEntries(Object.entries(answers).map(([k, a]) => [k, refusal(a, 'database.sqlite')])),
 				cliWrites,
@@ -224,7 +224,7 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 		const t = hex();
 		const folder = createdId(await tool(m, 'create_notebook', { title: `M4-S7 ac8 ${t}` }), 'create_notebook');
 		const bodies = [`ac8 note ${t} [src](https://example.com/${t})`, `ac8 todo ${t}`];
-		const mark = clipperRequests(m.r).length;
+		const mark = (await settledClipper(m.r)).length;
 		const tap = tapDataApi(m.r.port);
 		let answers: Answer[] = [];
 		try {
@@ -236,7 +236,7 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 			tap.restore();
 		}
 		const writes = tap.seen.filter(s => s.method !== 'GET');
-		const cli = writesIn(clipperRequests(m.r).slice(mark));
+		const cli = writesIn((await settledClipper(m.r)).slice(mark));
 		expect({
 			errors: answers.filter(a => a.status !== 200 || a.result?.isError === true).map(a => a.raw.slice(0, 300)),
 			control: tap.seen.some(s => s.method === 'GET'),
@@ -257,7 +257,7 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 		const { m } = await live('P');
 		const t = hex();
 		const folder = createdId(await tool(m, 'create_notebook', { title: `M4-S7 ac8 pt ${t}` }), 'create_notebook');
-		const mark = clipperRequests(m.r).length;
+		const mark = (await settledClipper(m.r)).length;
 		const tap = tapDataApi(m.r.port);
 		let answers: Answer[] = [];
 		try {
@@ -272,7 +272,7 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 		expect({
 			errors: answers.filter(a => a.status !== 200 || a.result?.isError === true).map(a => a.raw.slice(0, 300)),
 			wire: writes,
-			cli: writesIn(clipperRequests(m.r).slice(mark)),
+			cli: writesIn((await settledClipper(m.r)).slice(mark)),
 			titles: (await noteTitlesIn(m.r, folder)).sort(),
 		}).toEqual({
 			errors: [],
@@ -290,11 +290,11 @@ describe('M4-S7 the body sanitizer and the POST /notes guard (contract, real CLI
 		const seeded = `mid ${t}`;
 		const id = createdId(await tool(m, 'create_note', { title: `M4-S7 drift ${t}`, body: seeded, notebook_id: folder }), 'create_note (seed)');
 		const args = { prepend: 'pre ', append: ' post', replace_text: { find: `${t} post`, replace: `${t} DONE [src](https://example.com/${t})` } };
-		const mark = clipperRequests(m.r).length;
+		const mark = (await settledClipper(m.r)).length;
 		const a = await tool(m, 'update_note', { id, ...args });
 		expect({
 			error: a.status !== 200 || a.result?.isError === true ? a.raw.slice(0, 300) : null,
-			forwarded: writesIn(clipperRequests(m.r).slice(mark)),
+			forwarded: writesIn((await settledClipper(m.r)).slice(mark)),
 			stored: await bodyOf(m, id),
 		}).toEqual({ error: null, forwarded: ['POST /mcp'], stored: compute(seeded, args) });
 		expect(compute(seeded, args)).toBe(`pre mid ${t} DONE [src](https://example.com/${t})`);
