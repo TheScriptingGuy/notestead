@@ -13,7 +13,7 @@
 // which only accepts this stack's own published port.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,7 +66,30 @@ export interface HeadlessService {
 	container: string;
 	secretsDir: string;
 	email: string;
+	// M4-S8 (docs/test-plans/M4-S8.md D2): set when the service runs with its MCP endpoint on (compose.headless-mcp.yaml): the
+	// MCP_TIMEZONE it was given. The token is a file in secretsDir (mcp_token), never in this record or the descriptor.
+	mcp?: { timezone: string };
 }
+
+// The compose files and their variables of a headless service (the MCP override when `mcp` is set; M4-S8 D2).
+const headlessCompose = (service: HeadlessService): { files: string[]; env: Record<string, string> } => ({
+	files: ['compose.headless.yaml', ...(service.mcp ? ['compose.headless-mcp.yaml'] : [])],
+	env: {
+		NST_JOPLIN_USERNAME: service.email, NST_SECRETS_DIR: service.secretsDir, NST_SYNC_INTERVAL: headlessSyncInterval(),
+		...(service.mcp ? { NST_MCP_TIMEZONE: service.mcp.timezone } : {}),
+	},
+});
+
+// The MCP bearer token of a service started with `mcp`, read from its secrets dir (for redaction only; M4-S8 D2).
+export const headlessMcpToken = (service: HeadlessService): string | undefined => {
+	if (!service.mcp) return undefined;
+	try {
+		const value = readFileSync(join(service.secretsDir, 'mcp_token'), 'utf8').trim();
+		return value.length >= 32 ? value : undefined;
+	} catch {
+		return undefined;
+	}
+};
 
 export interface StackState {
 	project: string;
@@ -514,17 +537,24 @@ const headlessReady: ComposeReady = (containers, composeExit, note) => {
 // self-test run (NST_SELFTEST_OUT set) that asks for another value with NST_SELFTEST_SYNC_INTERVAL (M4-H1's rotation self-test).
 export const headlessSyncInterval = (): string => (process.env.NST_SELFTEST_OUT && process.env.NST_SELFTEST_SYNC_INTERVAL) || '3600';
 
-export const upHeadless = async (state: StackState, account: Account, label: string, timeoutMs = 10 * 60_000): Promise<HeadlessService> => {
+// opts.mcp (M4-S8 D2): the MCP endpoint on, with a fresh random mcp_token (64 hex, registered for redaction before the service starts)
+// and MCP_TIMEZONE = opts.mcp.timezone (compose.headless-mcp.yaml).
+export const upHeadless = async (state: StackState, account: Account, label: string, timeoutMs = 10 * 60_000, opts: { mcp?: { timezone: string } } = {}): Promise<HeadlessService> => {
 	const project = `${state.project}-hl-${label}`;
 	const secretsDir = join(state.workDir, `secrets-${label}`);
 	mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
 	writeFileSync(join(secretsDir, 'joplin_password'), `${account.password}\n`, { mode: 0o444 });
 	writeFileSync(join(secretsDir, 'e2ee_master_password'), account.masterPassword, { mode: 0o444 });
 	chmodSync(secretsDir, 0o755); // the headless user (uid 1000 in the container) reads the bind-mounted files
-	const service: HeadlessService = { label, project, container: '', secretsDir, email: account.email };
+	const service: HeadlessService = { label, project, container: '', secretsDir, email: account.email, ...(opts.mcp ? { mcp: { timezone: opts.mcp.timezone } } : {}) };
+	if (opts.mcp) {
+		const token = randomBytes(32).toString('hex');
+		registerSecrets([{ label: `mcp_token_${label}`, value: token }]);
+		writeFileSync(join(secretsDir, 'mcp_token'), `${token}\n`, { mode: 0o444 });
+	}
 	state.headless.push(service);
-	const containers = await composeUp(state, `up-headless-${label}`, project, ['compose.headless.yaml'], ['headless'],
-		{ NST_JOPLIN_USERNAME: account.email, NST_SECRETS_DIR: secretsDir, NST_SYNC_INTERVAL: headlessSyncInterval() }, timeoutMs, headlessReady);
+	const compose = headlessCompose(service);
+	const containers = await composeUp(state, `up-headless-${label}`, project, compose.files, ['headless'], compose.env, timeoutMs, headlessReady);
 	service.container = containers.headless;
 	registerToken(service);
 	if (state.owned) saveDescriptor(state);
@@ -722,6 +752,8 @@ export const secretsFor = (state: StackState): KnownSecret[] => {
 	for (const hs of state.headless) {
 		const token = hs.container ? dataApiToken(hs.container) : undefined;
 		if (token) secrets.push({ label: `data_api_token_${hs.label}`, value: token });
+		const mcpToken = headlessMcpToken(hs);
+		if (mcpToken) secrets.push({ label: `mcp_token_${hs.label}`, value: mcpToken });
 	}
 	return secrets;
 };
@@ -740,7 +772,8 @@ export const downHeadless = (state: StackState, service: HeadlessService | undef
 	if (!service) return;
 	const secrets = secretsFor(state);
 	if (service.container) writeFileSync(join(state.logsDir, `${service.container}.log`), containerLog(state, service.container, undefined, secrets));
-	composeDown(state, `down-headless-${service.label}`, service.project, ['compose.headless.yaml'], { NST_JOPLIN_USERNAME: service.email, NST_SECRETS_DIR: service.secretsDir, NST_SYNC_INTERVAL: headlessSyncInterval() });
+	const compose = headlessCompose(service);
+	composeDown(state, `down-headless-${service.label}`, service.project, compose.files, compose.env);
 	rmSync(service.secretsDir, { recursive: true, force: true });
 	state.headless = state.headless.filter(h => h !== service);
 	if (state.owned) saveDescriptor(state);
