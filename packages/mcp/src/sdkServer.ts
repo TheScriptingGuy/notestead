@@ -16,6 +16,8 @@ export interface McpConfig {
 	// Exact origins (scheme, host, port) a browser client may come from; a request without Origin is always accepted.
 	allowedOrigins: string[];
 	readOnly: boolean;
+	// ADR-0008 (O20 = B), R-S7 §3: true lets a body hold https images and embeds. https links are always allowed. Default false.
+	allowRemoteLinks?: boolean;
 	// tools/call requests per sliding minute; writes are a second, smaller allowance.
 	callsPerMinute: number;
 	writesPerMinute: number;
@@ -33,6 +35,17 @@ export interface ToolResult {
 // A refusal or a failure whose text is our own (a constant, with only ids the caller gave): it is the result's text as it is.
 export class ToolError extends Error {}
 
+// ADR-0004 R-S7 §2 (M4-AC24): a tool that made several write requests failed after one of them had succeeded. `describe` builds the result's text
+// from the refusal's first part (the mapper's text, or `Internal error`): it says what exists and how to finish, and never "Nothing was changed".
+export class PartialSuccess extends Error {
+	public readonly describe: (reason: string) => string;
+
+	public constructor(cause: unknown, describe: (reason: string) => string) {
+		super('partial success', { cause });
+		this.describe = describe;
+	}
+}
+
 export interface McpTool {
 	name: string;
 	description: string;
@@ -42,6 +55,9 @@ export interface McpTool {
 	callOptions?: (args: Record<string, unknown>) => CallOptions;
 	// A tool that changes data: hidden by `readOnly`, counted by the writes limit, run with `withApi(fn, { write: true })`.
 	write: boolean;
+	// R-M4 §4, R-S7 §1: a refusal of the arguments on their own, decided before the call's `withApi` (nothing is armed, nothing is sent): the text of the
+	// refusal, or undefined.
+	precheck?: (args: Record<string, unknown>) => string | undefined;
 	run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>;
 	// A tool that never touches the Data API (the sync tools): it runs without a `dataApi` call, so it never holds a token or waits for a cycle.
 	local?: (args: Record<string, unknown>) => Promise<ToolResult>;
@@ -87,6 +103,8 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 		if (!tool) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool');
 		if (options.readOnly && tool.write) return { content: [{ type: 'text', text: 'This Notestead MCP server is read-only (MCP_READ_ONLY); nothing was changed.' }], isError: true };
 		const args = request.params.arguments ?? {};
+		const refused = tool.precheck?.(args);
+		if (refused !== undefined) return { content: [{ type: 'text', text: refused }], isError: true };
 		try {
 			if (tool.local) return { ...await tool.local(args) };
 			const result = { ...await options.dataApi(api => tool.run(args, api), { write: tool.write, ...tool.callOptions?.(args) }) };
@@ -95,14 +113,16 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 			return result;
 		} catch (error) {
 			if (error instanceof ToolError) return { content: [{ type: 'text', text: error.message }], isError: true };
-			options.log(`MCP tool ${tool.name} failed: ${error instanceof Error ? error.name : 'error'}`);
+			const cause = error instanceof PartialSuccess ? error.cause : error;
+			options.log(`MCP tool ${tool.name} failed${error instanceof PartialSuccess ? ' after a partial success' : ''}: ${cause instanceof Error ? cause.name : 'error'}`);
 			// Not relayed: the gate's or the CLI's text may name internals. Only what the injected mapper recognises is told (R-M4 §2).
 			let refusal: string | undefined;
 			try {
-				refusal = options.describeRefusal?.(error);
+				refusal = options.describeRefusal?.(cause);
 			} catch {
 				refusal = undefined;
 			}
+			if (error instanceof PartialSuccess) return { content: [{ type: 'text', text: error.describe(refusal ?? 'Internal error') }], isError: true };
 			return { content: [{ type: 'text', text: refusal === undefined ? 'Internal error' : `${refusal}${refusalSuffix}` }], isError: true };
 		}
 	});

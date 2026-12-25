@@ -19,10 +19,16 @@ uses the Data API only. Upstream's semantic search and editor tools are never se
   how many listed items are still encrypted (M4-AC22).
 - A refusal of the gate during a sync cycle is a tool result with its own text and `Nothing was changed.`; any other failure is `Internal error`.
 - The REST fallback's `read_image` returns the original PNG, JPEG, GIF or WebP up to 5 MiB, unresized; `resolution` is ignored.
-- The fallback sends `POST /notes` metadata only and the body by `PUT /notes/:id`.
-
-**Not yet checked (M4-S7):** the body text that `create_note` and `update_note` write is stored as given. A remote image or a `file:` link in it is not removed
-or flagged until the rendering guard of M4-S7 lands. Until then no release, image publish or deployment of an MCP-enabled build is allowed (ADR-0004 R-S2 §6).
+- The fallback sends `POST /notes` metadata only and the body by `PUT /notes/:id`. The Data API client refuses any `POST /notes` that carries `body`, `body_html`,
+  `image_data_url` or `base_url` (that route downloads the files it names).
+- **Note bodies are checked** (ADR-0008, M4-AC7) in `create_note`'s `body` and in `update_note`'s `body`, `append`, `prepend` and `replace_text.replace`, on every transport.
+  Only targets are judged: `:/<resource id>` items and `#anchors` are always allowed; `https:` links are allowed; `https:` images and embeds (everything the renderer
+  fetches: `![]()`, `<img>`, `<iframe>`, `<video>`, CSS `url()`, ...) load only with `MCP_ALLOW_REMOTE_LINKS=true` on the server (`NOTESTEAD_ALLOW_REMOTE_LINKS=true` for stdio).
+  `file:`, `data:`, `http:`, `javascript:`, `//`, relative paths and every other scheme (`mailto:` and `joplin://` included, for now) are refused, in any case, spelling or
+  encoding (ADR-0003 A16's normaliser), and the result names the target. A partial `update_note` is judged on the body it makes, and only on targets it adds; a full `body` is
+  judged whole, so keep a target the note already has with `append`, `prepend` or `replace_text`. Write tools run one at a time inside the process.
+- A write tool that fails after one of its requests succeeded says what exists and how to finish (`create_note`: the note was created, call `update_note`; `manage_tags`: which
+  tags were changed). It never says `Nothing was changed.` then, and the half-made note is kept.
 
 ## stdio: `notestead-mcp`
 Runs the server over stdio against a Data API you already have (desktop Joplin's, or the headless gateway from the LAN).
@@ -32,6 +38,7 @@ Runs the server over stdio against a Data API you already have (desktop Joplin's
 | `NOTESTEAD_DATA_API_URL` | Required. `http(s)://host[:port]` with an optional plain path prefix; no query, fragment, user info or backslash (a trailing `/` is removed). |
 | `NOTESTEAD_DATA_API_TOKEN` | The Data API token. Exactly one of this and the file variable. |
 | `NOTESTEAD_DATA_API_TOKEN_FILE` | A file holding the token; exactly one trailing newline is removed. |
+| `NOTESTEAD_ALLOW_REMOTE_LINKS` | `true` lets bodies hold `https:` images and embeds (`false` by default; `MCP_ALLOW_REMOTE_LINKS` is not read on stdio). Any other value exits 64. |
 
 stdio serves the REST fallback only and never calls `/mcp`. The URL may have a plain path prefix; a backslash anywhere in it is refused. A Data API that cannot
 be reached, or that refuses the token, is a tool result that names `NOTESTEAD_DATA_API_URL` or `NOTESTEAD_DATA_API_TOKEN` (never the token). When stdin ends,

@@ -5,7 +5,7 @@ const url = 'http://127.0.0.1:41184';
 
 describe('stdio configuration', () => {
 	test('a URL and an environment token; a trailing slash is removed', () => {
-		expect(loadStdioConfig({ NOTESTEAD_DATA_API_URL: `${url}/`, NOTESTEAD_DATA_API_TOKEN: token })).toEqual({ dataApiUrl: url, token });
+		expect(loadStdioConfig({ NOTESTEAD_DATA_API_URL: `${url}/`, NOTESTEAD_DATA_API_TOKEN: token })).toEqual({ dataApiUrl: url, token, allowRemoteLinks: false });
 	});
 
 	test('a token file loses exactly one trailing newline (LF or CRLF), not two', () => {

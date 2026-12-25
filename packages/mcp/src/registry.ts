@@ -3,10 +3,13 @@
 // does not list it, and always on stdio. Both paths share M4-AC22's guard, which runs inside the tool's one `withApi` call.
 import { DataApiHttpError, errorOf } from 'data-api-client';
 import type { ApiAccess, DataApiClient } from 'data-api-client';
-import { encryptedListItem, allItems, guardNote } from './encryptedGuard.ts';
+import { bodyPrecheck, partialRefusal } from './bodyGuard.ts';
+import { encryptedListItem, allItems, failure, guardNote } from './encryptedGuard.ts';
 import { createFallback } from './fallback.ts';
+import { ToolError } from './sdkServer.ts';
 import type { McpTool, ToolResult, WithApi } from './sdkServer.ts';
-import { callOptionsOf, toolTable } from './toolTable.ts';
+import { callOptionsOf, isItemId, toolTable } from './toolTable.ts';
+import { computeUpdatedBody, isPartial } from './updateBody.ts';
 import type { ToolRow } from './toolTable.ts';
 
 export interface RegistryOptions {
@@ -15,6 +18,8 @@ export interface RegistryOptions {
 	passthrough: boolean;
 	dataApi: WithApi;
 	log: (line: string) => void;
+	// MCP_ALLOW_REMOTE_LINKS (NOTESTEAD_ALLOW_REMOTE_LINKS on stdio): https images and embeds in a body. Default false.
+	allowRemoteLinks?: boolean;
 }
 
 export interface Registry {
@@ -48,9 +53,30 @@ export const fallbackDescriptors: Record<string, Descriptor> = {
 
 const disabledMark = '(Disabled tool)';
 
+// R-S7 §1: one in-process lock for the write tools, so two parallel calls can't form a refused target between them. Taken inside the call's
+// `withApi`, before its first Data API request, and released after its last. A queued call holds no Data API state.
+const createLock = (): <T>(fn: () => Promise<T>) => Promise<T> => {
+	let tail: Promise<void> = Promise.resolve();
+	return async fn => {
+		const before = tail;
+		let release!: () => void;
+		tail = new Promise<void>(resolve => {
+			release = resolve;
+		});
+		await before;
+		try {
+			return await fn();
+		} finally {
+			release();
+		}
+	};
+};
+
 export const createRegistry = (options: RegistryOptions): Registry => {
 	const { client, passthrough, dataApi, log } = options;
-	const fallback = createFallback(client);
+	const sanitizer = { allowRemoteLinks: options.allowRemoteLinks === true };
+	const fallback = createFallback(client, sanitizer);
+	const writeLock = createLock();
 	let captured = new Map<string, Descriptor>();
 	let rpcId = 0;
 
@@ -65,8 +91,29 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 		return message.result as ToolResult;
 	};
 
-	const guarded = (row: ToolRow, run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>, extraForLists: boolean): McpTool['run'] => async (args, api) => {
+	// R-S7 §1, the passthrough's half of the in-call check (the fallback's `update_note` does it with the note it already loads): read the stored body
+	// and judge the body the forwarded call will produce, on the targets it adds. A note that is not there is upstream's to report.
+	const checkPartialUpdate = async (args: Record<string, unknown>, api: ApiAccess): Promise<void> => {
+		if (!isPartial(args) || !isItemId(args.id)) return;
+		const path = `/notes/${args.id}`;
+		const response = await client.get(api, path, { fields: 'body' });
+		if (response.status === 404) return;
+		if (response.status !== 200) throw failure('GET', path, response.status, response);
+		const stored = String((response.json as { body?: unknown } | undefined)?.body ?? '');
+		let computed: string;
+		try {
+			computed = computeUpdatedBody(stored, args);
+		} catch {
+			// A `replace_text` that doesn't match: upstream says so in its own words.
+			return;
+		}
+		const refused = partialRefusal(stored, computed, sanitizer);
+		if (refused !== undefined) throw new ToolError(refused);
+	};
+
+	const guarded = (row: ToolRow, run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>, extraForLists: boolean, before?: (args: Record<string, unknown>, api: ApiAccess) => Promise<void>): McpTool['run'] => async (args, api) => {
 		if (row.guardId) await guardNote(client, api, args[row.guardId]);
+		await before?.(args, api);
 		const result = await run(args, api);
 		// The fallback's list tools add their own item; the forwarded ones get it here.
 		if (!extraForLists || !row.listKind || result.isError === true) return result;
@@ -78,8 +125,10 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 	const tools = (): McpTool[] => toolTable.map(row => {
 		const up = captured.get(row.name);
 		const descriptor = up ?? fallbackDescriptors[row.name];
-		const run = up ? guarded(row, forward(row.name), true) : guarded(row, fallback[row.name], false);
-		return { name: row.name, description: descriptor.description, inputSchema: descriptor.inputSchema, annotations: row.annotations, write: row.write, callOptions: args => callOptionsOf(row, args), run };
+		const checked = up ? guarded(row, forward(row.name), true, row.name === 'update_note' ? checkPartialUpdate : undefined) : guarded(row, fallback[row.name], false);
+		// The write tools run one at a time (R-S7 §1): the lock is taken before the call's first Data API request, the encryption probe included.
+		const run: McpTool['run'] = row.write ? (args, api) => writeLock(() => checked(args, api)) : checked;
+		return { name: row.name, description: descriptor.description, inputSchema: descriptor.inputSchema, annotations: row.annotations, write: row.write, callOptions: args => callOptionsOf(row, args), precheck: row.write ? args => bodyPrecheck(row.name, args, sanitizer) : undefined, run };
 	});
 
 	const captureUpstream = async (): Promise<boolean> => {
