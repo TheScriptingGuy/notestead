@@ -36,7 +36,7 @@ import { apiBytes, items, sha256, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { attachTooLargeText, attachmentCap, b64, notInTrashText, pathArgumentText, pngBytes, s5Tools } from '../../support/m4s5Tools.ts';
-import { bootMcp, json, listTools, mcpToken, restGet, settledClipper, text, tool, writesIn } from '../m4-s2/support.ts';
+import { bootMcp, json, listTools, mcpToken, restGet, restWrite, settledClipper, text, tool, writesIn } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
 
 const minute = 60_000;
@@ -83,7 +83,9 @@ describe('M4-S5 attachments, trash, revisions (contract, plain accounts, real CL
 	const note = async (m: Mcp, folder: string, title: string, body: string): Promise<string> => createdId(await tool(m, 'create_note', { title, body, notebook_id: folder }), `create_note ${title}`);
 	const record = async (m: Mcp, path: string, fields: string): Promise<{ status: number } & Record<string, unknown>> => {
 		const res = await restGet(m.r, `${path}${path.includes('?') ? '&' : '?'}fields=${fields}`);
-		return { status: res.status, ...res.body };
+		// Only the asked fields (D3): the Data API adds `type_` to every item.
+		const picked = Object.fromEntries(fields.split(',').filter(f => f in res.body).map(f => [f, res.body[f]]));
+		return { status: res.status, ...picked };
 	};
 	const fileSha = async (m: Mcp, rid: string): Promise<{ status: number; sha: string; size: number }> => m.r.withApi(async api => {
 		const res = await apiBytes(api, `/resources/${rid}/file`);
@@ -175,7 +177,7 @@ describe('M4-S5 attachments, trash, revisions (contract, plain accounts, real CL
 			const gone = await makeNotebook(m, `nst s5 gone ${t}`);
 			const inside = await note(m, gone, `nst s5 inside ${t}`, 'inside');
 			succeeded(await tool(m, 'delete_note', { id: lone }), 'delete_note');
-			succeeded(await tool(m, 'delete_notebook', { id: gone }), 'delete_notebook');
+			succeeded(await tool(m, 'delete_notebook', { notebook_id: gone }), 'delete_notebook');
 			const trash = await allTrash(m);
 			const pick = (id: string): Record<string, unknown> | null => {
 				const it = trash.find(i => i.id === id);
@@ -196,7 +198,7 @@ describe('M4-S5 attachments, trash, revisions (contract, plain accounts, real CL
 			const folder = await makeNotebook(m, `nst s5 restore ${t}`);
 			const target = await note(m, folder, `nst s5 target ${t}`, 'target');
 			const sibling = await note(m, folder, `nst s5 sibling ${t}`, 'sibling');
-			succeeded(await tool(m, 'delete_notebook', { id: folder }), 'delete_notebook');
+			succeeded(await tool(m, 'delete_notebook', { notebook_id: folder }), 'delete_notebook');
 			const pre = Number((await record(m, `/folders/${folder}`, 'id,deleted_time')).deleted_time);
 			if (!(pre > 0)) throw new Error(`precondition: the notebook is not in the trash (deleted_time ${pre})`);
 			const a = await tool(m, 'restore_from_trash', { id: target });
@@ -258,8 +260,12 @@ describe('M4-S5 attachments, trash, revisions (contract, plain accounts, real CL
 		const t = hex();
 		const folder = await makeNotebook(m, `nst s5 sanitize ${t}`);
 		const remote = `![r](http://127.0.0.1:9/nst-${t}.png)`;
-		const nid = await note(m, folder, `nst s5 sanitize note ${t}`, remote);
+		// D2: MCP refuses to write an http: image (R-S7), so the user's own remote image is put there through REST, as another writer would.
+		const nid = await note(m, folder, `nst s5 sanitize note ${t}`, 'seed');
+		const put = await restWrite(m.r, 'PUT', `/notes/${nid}`, { body: remote });
+		if (put.status !== 200) throw new Error(`precondition: PUT /notes/${nid} answered ${put.status}`);
 		const stored = String((await record(m, `/notes/${nid}`, 'id,body')).body);
+		if (stored !== remote) throw new Error('precondition: the seeded body is not the remote image as written');
 		const before = await resourceCount(m);
 		const mark = (await settledClipper(m.r)).length;
 		const a = await tool(m, 'attach_file', { note_id: nid, filename: `s-${t}.png`, mime: 'image/png', content_base64: b64(pngBytes(4, 4, 1)) });

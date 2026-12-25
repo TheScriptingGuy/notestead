@@ -6,8 +6,8 @@
 //   - deviceRevisions: the device writes revisions through its own Data API (`POST /revisions`, a documented route of rest_api.md) under a
 //     short-lived `server start`, then syncs them up: "revision metadata synced from another device" (M4-AC13), since the CLI's RevisionService
 //     runs only in its GUI mode (cli-v3.7.1 app-cli/app/app.ts:452);
-//   - deleteBlobOnServer: removes an attachment's blob from the Joplin Server as the user (its own items API), so the headless's resource
-//     fetcher fails and the blob never decrypts (ADR-0003 A9 §1, L28): the deterministic way to hold an attachment past CYCLE_QUEUE_TIMEOUT;
+//   - corruptBlobOnServer: damages an attachment's blob on the Joplin Server as the user (its own items API), so the headless downloads it
+//     but can't decrypt it and it stays pending (ADR-0003 A9 §1): the deterministic way to hold an attachment past CYCLE_QUEUE_TIMEOUT (D4);
 //   - cycle (awaited, for cycles expected to succeed) and cycleNoWait (requested, then polled with a named deadline: never awaits a sync).
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -18,7 +18,7 @@ import { sessionFor } from '../support/headless.ts';
 import type { HeadlessStack, User } from '../support/headless.ts';
 import { waitFor } from '../support/podman.ts';
 import { direct } from '../support/services.ts';
-import { apiBytes, apiGet, freePort } from '../m3-s3/support.ts';
+import { apiGet, freePort } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { decryptHost, pingUp, query, startLiveServer } from '../m3-s8/support.ts';
 import type { HostProfile } from '../m3-s8/support.ts';
@@ -45,7 +45,8 @@ export const cycleNoWait = async (r: Running, why: string): Promise<'ok' | 'fail
 	void r.sup.strategy.requestSync('manual').catch(() => undefined);
 	return waitFor(`the headless cycle after ${from} (${why}) to finish and serve`, async () => {
 		const st = cycleStatus(r);
-		return st.lastAttempt && st.lastAttempt.cycle > from && st.state === 'serving' && st.apiUp ? st.lastAttempt.result : undefined;
+		// Serving, or degraded and still serving (L30): the Data API answers either way.
+		return st.lastAttempt && st.lastAttempt.cycle > from && st.apiUp ? st.lastAttempt.result : undefined;
 	}, { timeoutMs: 10 * minute, intervalMs: 250 });
 };
 
@@ -106,16 +107,27 @@ export const revisionBody = (noteId: string, word: string, at: number): Record<s
 	title_diff: '', body_diff: `@@ -0,0 +1,${word.length} @@\n+${word}\n`, metadata_diff: '{"new":{},"deleted":[]}',
 });
 
-// The blob of resource `rid` removed from the Joplin Server (the user's own items API); its metadata stays.
-export const deleteBlobOnServer = async (hs: HeadlessStack, user: User, rid: string): Promise<{ deleted: number; after: number }> => {
+// D4 (docs/test-plans/M4-S5.md): a blob DELETED on the server is not a pending blob at the pin. The Joplin Server driver's `get` writes the
+// 404 answer into the local file, ResourceFetcher marks it downloaded, and DecryptionWorker's `invalidIdentifier` branch ("most likely already
+// decrypted") moves it into place and sets encryption_blob_encrypted 0 (upstream:packages/lib/models/Resource.ts:219-232). So the hold ends.
+// A blob that is downloaded but can't be decrypted stays pending: here one character inside the first chunk's cipher text is changed on the
+// server, the JED header kept, so decryptFile fails its authentication check (not `invalidIdentifier`), the resource keeps
+// {encryption_applied 0, encryption_blob_encrypted 1}, and A9 §1's hold runs to its bound. A single damaged item shows only in the CLI log (L30).
+export const corruptBlobOnServer = async (hs: HeadlessStack, user: User, rid: string): Promise<{ get: number; put: number; changedAt: number }> => {
 	const session = await sessionFor(hs.server, user.email, user.password.value);
-	const del = await direct(hs.server, `/api/items/root:/.resource/${rid}:`, { method: 'DELETE', headers: { 'X-API-AUTH': session } });
-	const after = await direct(hs.server, `/api/items/root:/.resource/${rid}:/content`, { headers: { 'X-API-AUTH': session } });
-	return { deleted: del.status, after: after.status };
+	const path = `/api/items/root:/.resource/${rid}:/content`;
+	const got = await direct(hs.server, path, { headers: { 'X-API-AUTH': session } });
+	const blob = Buffer.from(got.body);
+	const marker = blob.indexOf('"ct":"');
+	const at = marker < 0 ? -1 : marker + 6 + 8;
+	if (got.status !== 200 || !blob.subarray(0, 3).equals(Buffer.from('JED')) || at < 0 || at >= blob.length) {
+		return { get: got.status, put: 0, changedAt: -1 };
+	}
+	blob[at] = blob[at] === 0x41 ? 0x42 : 0x41;
+	const put = await direct(hs.server, path, { method: 'PUT', headers: { 'X-API-AUTH': session, 'Content-Type': 'application/octet-stream' }, body: blob });
+	return { get: got.status, put: put.status, changedAt: at };
 };
 
-// The file of `rid` read straight from the CLI, with no hold: its status only (evidence of a blob still pending).
-export const rawFileStatus = (r: Running, rid: string): Promise<number> => r.withApi(async api => (await apiBytes(api, `/resources/${rid}/file`)).status);
 export const blobState = (r: Running, rid: string): Promise<{ status: number; encryption_applied: unknown; encryption_blob_encrypted: unknown }> => r.withApi(async api => {
 	const res = await apiGet(api, `/resources/${rid}?fields=id,encryption_applied,encryption_blob_encrypted`);
 	return { status: res.status, encryption_applied: res.body.encryption_applied, encryption_blob_encrypted: res.body.encryption_blob_encrypted };

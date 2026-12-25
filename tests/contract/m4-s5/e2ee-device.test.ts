@@ -17,9 +17,10 @@
 //                the attachment note has none.
 //   ac12-hold-<EP|EF> M4-AC12 / O16 = A: the device attaches a PNG (`attach`) and syncs; after one headless cycle read_image returns it (EF: the
 //                image content's bytes equal the PNG; EP: an image content item), and the held REST file read has the same sha256.
-//   ac12-timeout-EF (last on B) M4-AC12 / O16 = A NEG: the device attaches a second file and syncs; its blob is deleted on the server; a headless
-//                cycle (not awaited) brings the metadata but can't fetch the blob (precondition: encryption_applied 0, encryption_blob_encrypted
-//                1, the raw file read is not 200). read_image is refused after the CYCLE_QUEUE_TIMEOUT bound (15 s) with exactly I14's text.
+//   ac12-timeout-EF (last on B) M4-AC12 / O16 = A NEG: the device attaches a second PNG and syncs; one character of its blob's cipher text is
+//                changed on the server (D4: a deleted blob is not pending at the pin); a headless cycle (not awaited) brings the metadata, the blob
+//                can't be decrypted (precondition: encryption_applied 0, encryption_blob_encrypted 1, held for 5 s). read_image is refused after
+//                the CYCLE_QUEUE_TIMEOUT bound (15 s) with exactly I14's text.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -34,7 +35,8 @@ import type { HostProfile } from '../m3-s8/support.ts';
 import { attachmentHoldText, conflictItemKeys, pngBytes, revisionItemKeys } from '../../support/m4s5Tools.ts';
 import { bootMcp, json, mcpToken, restGet, text, tool } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
-import { blobState, cycle, cycleNoWait, deleteBlobOnServer, deviceAttach, deviceRevisions, deviceSync, rawFileStatus, revisionBody } from './support.ts';
+import { holdsFor } from '../../support/poll.ts';
+import { blobState, corruptBlobOnServer, cycle, cycleNoWait, deviceAttach, deviceRevisions, deviceSync, revisionBody } from './support.ts';
 
 const minute = 60_000;
 const logsDir = (): string => join(repoRoot, 'test-results', 'contract', 'm4-s5', 'e2ee-device');
@@ -200,18 +202,20 @@ describe('M4-S5 conflicts, revisions and held attachments with E2EE and another 
 	holdRow('EF');
 	conflictRow('EF');
 
-	test('ac12-timeout-EF M4-AC12 O16 = A NEG an attachment whose blob never arrives: read_image is refused after the 15 s bound with the hold text', async () => {
+	test('ac12-timeout-EF M4-AC12 O16 = A NEG an attachment whose blob can\'t be decrypted: read_image is refused after the 15 s bound with the hold text', async () => {
 		const { user, seed, m, dev } = await account('EF');
 		const t = hex();
-		const { resourceId } = await deviceAttach(dev, seed.folder, `nst s5 lost ${t}`, `lost-${t}.bin`, randomBytes(4096));
-		const removed = await deleteBlobOnServer(hs, user, resourceId);
-		if (removed.deleted >= 300 || removed.after !== 404) throw new Error(`precondition: the blob was not removed from the server (DELETE ${removed.deleted}, then GET ${removed.after})`);
-		await cycleNoWait(m.r, 'bring the metadata of the attachment whose blob is gone');
+		const { resourceId } = await deviceAttach(dev, seed.folder, `nst s5 damaged ${t}`, `damaged-${t}.png`, pngBytes(16, 16, 9));
+		const damaged = await corruptBlobOnServer(hs, user, resourceId);
+		if (damaged.get !== 200 || damaged.put >= 300 || damaged.put === 0) throw new Error(`precondition: the blob was not changed on the server (${JSON.stringify(damaged)})`);
+		const attempt = await cycleNoWait(m.r, 'bring the attachment whose blob can\'t be decrypted');
+		// Precondition, held for 5 s so a late flip (D4) can't pass for a pending blob: metadata decrypted, blob still encrypted.
 		const state = await blobState(m.r, resourceId);
-		const raw = await rawFileStatus(m.r, resourceId);
-		if (state.status !== 200 || state.encryption_applied !== 0 || state.encryption_blob_encrypted !== 1 || raw === 200) {
-			throw new Error(`precondition: the attachment is not pending (${JSON.stringify(state)}, raw file read ${raw})`);
-		}
+		if (state.status !== 200 || state.encryption_applied !== 0 || state.encryption_blob_encrypted !== 1) throw new Error(`precondition: the attachment is not pending (${JSON.stringify(state)}; cycle ${attempt})`);
+		await holdsFor('the damaged attachment stays pending (encryption_blob_encrypted 1)', async () => {
+			const now = await blobState(m.r, resourceId);
+			return now.encryption_blob_encrypted === 1 ? undefined : `the blob state changed to ${JSON.stringify(now)}`;
+		}, { windowMs: 5_000, intervalMs: 500 });
 		const started = Date.now();
 		const a = await tool(m, 'read_image', { id: resourceId });
 		const waited = Date.now() - started;
