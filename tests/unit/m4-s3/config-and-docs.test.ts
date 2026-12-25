@@ -1,5 +1,7 @@
 // M4-S3's operator settings and documentation (docs/test-plans/M4-S3.md; ADR-0004 Decision 3 `create_todo`: "Without an offset it is
 // resolved in MCP_TIMEZONE"; R-S7 §5's pattern: stdio has its own NOTESTEAD_ variable and ignores MCP_*).
+//   (M4-S3-r1 M1) tz01 and tz03 refuse legacy abbreviations and links without `/` (EST, CET, PST, PST8PDT, MST, …) and accept UTC, GMT and
+//   Area/Location names (the control), per QA's rule I10.
 //   tz01 MCP_TIMEZONE (seam T3: loadConfig's mcpTimezone): an IANA zone the runtime knows is accepted, in its canonical spelling
 //        (`europe/amsterdam` → `Europe/Amsterdam`); a name it doesn't know, an abbreviation that is no zone, and a value with spaces
 //        refuse the start with a ConfigError naming MCP_TIMEZONE (the supervisor's exit 64). The default (unset, empty) is Q1, not here.
@@ -36,7 +38,16 @@ const section = (text: string, title: string): string => {
 	return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, ' ');
 };
 
-const refusedZones = ['Mars/Olympus', 'CEST', 'Europe/Amsterdam ', ' UTC', 'Europe/Nstnowhere'];
+// R-S3 §1 plus the lead's M4-S3-r1 M1 (QA's rule I10): a zone is accepted only when it names an Area/Location (contains `/`) or is exactly
+// UTC or GMT in any case, and Intl knows it. Legacy abbreviations and links without `/` are refused even though Intl maps them: `EST` would
+// be America/Panama (no DST), `CET` Europe/Brussels, `PST`/`PST8PDT` America/Los_Angeles, `MST` America/Phoenix.
+const refusedZones = [
+	'Mars/Olympus', 'CEST', 'Europe/Amsterdam ', ' UTC', 'Europe/Nstnowhere',
+	'EST', 'CET', 'PST', 'PST8PDT', 'MST', 'EST5EDT', 'CST6CDT', 'MST7MDT', 'HST', 'EET', 'MET', 'WET', 'Japan', 'GB', 'Zulu', 'UCT', 'Universal',
+];
+// The control: these stay accepted, stored as Intl spells them.
+const acceptedZones = ['UTC', 'GMT', 'utc', 'Etc/UTC', 'Europe/Amsterdam', 'europe/amsterdam', 'America/New_York', 'US/Eastern', 'Etc/GMT+5'];
+const intlName = (z: string): string => new Intl.DateTimeFormat('en-US', { timeZone: z }).resolvedOptions().timeZone;
 const outcomeOf = (load: Load, env: NodeJS.ProcessEnv, variable: string, key: string, dir?: string): Record<string, unknown> => {
 	try {
 		return { value: load(env, dir)[key] };
@@ -62,10 +73,10 @@ describe('M4-S3 MCP_TIMEZONE, NOTESTEAD_TIMEZONE and the docs', () => {
 		const load = await loadConfig();
 		const of = (raw: string): Record<string, unknown> => outcomeOf(load, { ...base, MCP_TIMEZONE: raw }, 'MCP_TIMEZONE', 'mcpTimezone', dir);
 		expect({
-			accepted: ['Europe/Amsterdam', 'europe/amsterdam', 'UTC', 'America/New_York'].map(of),
+			accepted: acceptedZones.map(of),
 			refused: refusedZones.map(of),
 		}).toEqual({
-			accepted: ['Europe/Amsterdam', 'Europe/Amsterdam', 'UTC', 'America/New_York'].map(value => ({ value })),
+			accepted: acceptedZones.map(z => ({ value: intlName(z) })),
 			refused: refusedZones.map(() => ({ refused: true, names: true })),
 		});
 	});
@@ -82,12 +93,12 @@ describe('M4-S3 MCP_TIMEZONE, NOTESTEAD_TIMEZONE and the docs', () => {
 		const of = (env: NodeJS.ProcessEnv): Record<string, unknown> => outcomeOf(load, { ...stdioBase, ...env }, 'NOTESTEAD_TIMEZONE', 'timezone');
 		const exit = await exitOf({ ...stdioBase, NOTESTEAD_TIMEZONE: 'Mars/Olympus' });
 		expect({
-			accepted: ['Europe/Amsterdam', 'europe/amsterdam', 'America/New_York'].map(z => of({ NOTESTEAD_TIMEZONE: z })),
+			accepted: acceptedZones.map(z => of({ NOTESTEAD_TIMEZONE: z })),
 			refused: refusedZones.map(z => of({ NOTESTEAD_TIMEZONE: z })),
 			mcpVariableIgnored: JSON.stringify(of({ MCP_TIMEZONE: 'Asia/Tokyo' })) === JSON.stringify(of({})),
 			bin: { code: exit.code, names: exit.stderr.includes('NOTESTEAD_TIMEZONE') },
 		}).toEqual({
-			accepted: ['Europe/Amsterdam', 'Europe/Amsterdam', 'America/New_York'].map(value => ({ value })),
+			accepted: acceptedZones.map(z => ({ value: intlName(z) })),
 			refused: refusedZones.map(() => ({ refused: true, names: true })),
 			mcpVariableIgnored: true,
 			bin: { code: 64, names: true },

@@ -31,11 +31,11 @@ describe('M4-S3 MCP_TIMEZONE in the supervisor (unit, fake CLI)', () => {
 
 	test('sz03 an invalid MCP_TIMEZONE: exit 64, one line naming MCP_TIMEZONE, no CLI command', async () => {
 		const out: Record<string, unknown>[] = [];
-		for (const value of ['Mars/Olympus', 'CEST', 'Europe/Amsterdam ']) {
+		for (const value of ['Mars/Olympus', 'CEST', 'Europe/Amsterdam ', 'EST']) {
 			const r = await g.h.bootRefused({ MCP_TIMEZONE: value }, undefined, { mcp_token: `${newToken()}\n` });
 			out.push({ value, exits: r.exits, cliStarts: r.cliStarts, naming: r.lines.filter(l => l.includes('MCP_TIMEZONE')).length });
 			await g.cleanup();
 		}
-		expect(out).toEqual(['Mars/Olympus', 'CEST', 'Europe/Amsterdam '].map(value => ({ value, exits: [64], cliStarts: 0, naming: 1 })));
+		expect(out).toEqual(['Mars/Olympus', 'CEST', 'Europe/Amsterdam ', 'EST'].map(value => ({ value, exits: [64], cliStarts: 0, naming: 1 })));
 	});
 });
