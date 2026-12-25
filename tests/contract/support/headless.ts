@@ -26,6 +26,7 @@ import { contractDeviceChoice } from '../../stack/imageTags.ts';
 import { dataApiPort, dataApiPortEnv } from '../../support/dataApiPort.ts';
 import { registerDataApiToken } from '../../support/dataApiTokens.ts';
 import { registeredSecrets } from '../../support/secrets.ts';
+import { withTimeout } from '../../support/poll.ts';
 
 export const story = 'm1-s5';
 export const resultsDir = join(repoRoot, 'test-results', 'contract', story);
@@ -507,7 +508,12 @@ export const startWatcher = async (h: Headless, needles: { label: string; value:
 		gone: () => out.split('\n').filter(l => l.startsWith('GONE ')).map(l => JSON.parse(l.slice('GONE '.length)) as WatchedProcess),
 		stop: async () => {
 			child.stdin.end();
-			const code = await closed;
+			// Bounded (M4-S6 VERIFY: an m3-s2 ac20-serve-back run stalled to the 40 min Jest timeout with no named step, and left an
+			// open handle; this await was the only unbounded one on that path). A watcher that does not end is killed and named.
+			const code = await withTimeout(`step "the process watcher in ${h.name} ends after stdin closes"`, closed, 120_000).catch((e: unknown) => {
+				child.kill('SIGKILL');
+				throw new Error(`${e instanceof Error ? e.message : String(e)}; stderr tail: ${errorOutput.slice(-1000)}`);
+			});
 			const line = out.split('\n').filter(l => l.startsWith('REPORT ')).pop();
 			if (!line) throw new Error(`the process watcher printed no report (exit ${code}): ${errorOutput.slice(-1000)}`);
 			const report = JSON.parse(line.slice('REPORT '.length)) as WatchReport;

@@ -226,14 +226,17 @@ describe('M4-S6 sync_now and sync_status in the supervisor (unit, fake timers, s
 
 	test('sv12 deferred time counts toward the cap: MCP_SYNC_WAIT_MAX=2, sync_now {wait:true} 1 s after a cycle answers running at 2 s before cycle N starts', async () => {
 		const m = await bootMcp(g, { env: { MCP_SYNC_WAIT_MAX: '2' }, script: cyclesTake(2_000) });
-		const first = await toolCall(m, 'sync_now', { wait: true }, 30_000);
-		const s1 = Date.parse(String(first.body.startedAt));
+		// Set-up independent of the cap (dispute D1): cycle 1 is requested with wait:false and awaited through /status, since a 2 s sync
+		// with the 2 s cap could only answer `running`.
+		const first = await toolCall(m, 'sync_now', { wait: false });
+		const one = await untilStatus(m, 'cycle 1 done', b => cycleDone(b, 1), 30_000, 100);
+		const s1 = Date.parse(String(lastSyncOf(one)?.startedAt));
 		await advance(1_000);
 		const mark = m.ctx.cli.events.length;
 		const a = await toolCall(m, 'sync_now', { wait: true }, 10_000, 100);
 		const during = await statusNow(m);
-		expect({ first: [first.body.state, first.body.cycle], rpcError: a.error?.message ?? null, body: a.body, atCap: a.fakeMs >= 2_000 && a.fakeMs <= 3_000, counter: during.cycle, syncsYet: syncStartsSince(m, mark) })
-			.toEqual({ first: ['done', 1], rpcError: null, body: { state: 'running', cycle: 2 }, atCap: true, counter: 1, syncsYet: 0 });
+		expect({ first: [first.body.state, first.body.cycle, lastSyncOf(one)?.result], rpcError: a.error?.message ?? null, body: a.body, atCap: a.fakeMs >= 2_000 && a.fakeMs <= 3_000, counter: during.cycle, syncsYet: syncStartsSince(m, mark) })
+			.toEqual({ first: ['running', 1, 'ok'], rpcError: null, body: { state: 'running', cycle: 2 }, atCap: true, counter: 1, syncsYet: 0 });
 		const done = await untilStatus(m, 'cycle 2 done', b => cycleDone(b, 2), 60_000, 100);
 		expect({ cycle: lastSyncOf(done)?.cycle, result: lastSyncOf(done)?.result, syncs: syncStartsSince(m, mark), startedAtWindowEnd: Math.abs(Date.parse(String(lastSyncOf(done)?.startedAt)) - (s1 + cycleSpacingMs)) <= 250 })
 			.toEqual({ cycle: 2, result: 'ok', syncs: 1, startedAtWindowEnd: true });

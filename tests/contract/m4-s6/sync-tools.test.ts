@@ -104,12 +104,18 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 	}, { timeoutMs, intervalMs: 250 });
 	// The server's view as the user: 200 once the item was synced up, 404 before.
 	const onServer = async (user: User, id: string): Promise<number> => (await serverRaw(hs, user, `root:/${id}.md`)).status;
-	// A note written through the Data API without arming the write debounce (a test's setup, not a product write).
+	// A note written through the Data API without arming the write debounce (a test's setup, not a product write). The account may
+	// have no notebook yet, and the Data API refuses a note without one (500 "Cannot find folder for note", dispute D3), so the note
+	// goes into a notebook made in the same call.
 	const restNote = (m: Mcp, title: string): Promise<string> => m.r.withApi(async api => {
-		const res = await fetch(`${api.baseUrl}/notes?token=${encodeURIComponent(api.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }), signal: AbortSignal.timeout(60_000) });
-		const created = await res.json() as { id?: string };
-		if (res.status !== 200 || !isId(created.id)) throw new Error(`precondition: POST /notes answered ${res.status}`);
-		return created.id;
+		const post = async (path: string, payload: Record<string, unknown>): Promise<string> => {
+			const res = await fetch(`${api.baseUrl}${path}?token=${encodeURIComponent(api.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(60_000) });
+			const created = await res.json() as { id?: string };
+			if (res.status !== 200 || !isId(created.id)) throw new Error(`precondition: POST ${path} answered ${res.status}`);
+			return created.id;
+		};
+		const parentId = await post('/folders', { title: `${title} nb` });
+		return post('/notes', { title, parent_id: parentId });
 	});
 
 	beforeAll(async () => {
@@ -206,7 +212,6 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 		writeFileSync(join(m.r.dir, 'slow-cli.json'), JSON.stringify({ syncDelayMs: 25_000 }));
 		try {
 			const mark = m.r.events.length;
-			const clipperMark = clipperRequests(m.r).length;
 			const cap = await step('sync_now {wait:true} at MCP_SYNC_WAIT_MAX=2', minute, tool(m, 'sync_now', { wait: true }));
 			await untilApiDown('ac14-cap+ac20', m);
 			const quick: Answer[] = [];
@@ -221,7 +226,9 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 			const stillDown = m.r.sup.strategy.status().apiUp === false;
 			const written = await step('create_notebook sent during the outage', 4 * minute, write);
 			const done = await untilCycleDone('ac14-cap+ac20', m, c0 + 1);
-			const clipper = clipperRequests(m.r).slice(clipperMark);
+			// The supervisor empties log-clipper.txt before every `server start` (ADR-0008; dispute D2), so after the cycle the whole file
+			// is exactly the requests of the server that started in it: the capture, then the forwarded call.
+			const clipper = clipperRequests(m.r);
 			const id = json(written).id;
 			const restFolder = isId(id) ? (await step('REST read of the notebook', minute, m.r.withApi(async api => (await fetch(`${api.baseUrl}/folders/${id}?fields=id&token=${encodeURIComponent(api.token)}`, { signal: AbortSignal.timeout(60_000) })).status))) : 0;
 			expect({
@@ -256,13 +263,13 @@ describe('M4-S6 sync tools (contract, real CLI, in-process supervisor)', () => {
 		const { m } = await step('boot F', 13 * minute, live('F'));
 		await quiesce('ac20-neg', m);
 		const c0 = await cycleOf(m);
-		const clipperMark = clipperRequests(m.r).length;
 		// Not awaited: requestSync settles only on a successful cycle; the row polls for its effects instead.
 		void m.r.sup.strategy.requestSync('manual');
 		await untilApiDown('ac20-neg', m);
 		const written = await step('create_notebook sent during the outage', 4 * minute, tool(m, 'create_notebook', { title: `M4-S6 neg ${hex()}` }));
 		await untilCycleDone('ac20-neg', m, c0 + 1);
-		const clipper = clipperRequests(m.r).slice(clipperMark);
+		// The whole file: it was emptied when the cycle's `server start` began (ADR-0008; dispute D2).
+		const clipper = clipperRequests(m.r);
 		expect({ status: written.status, isError: written.result?.isError === true, id: isId(json(written).id), fallbackLog: { mcp: clipper.includes('POST /mcp'), restFolders: clipper.filter(l => l === 'POST /folders').length } })
 			.toEqual({ status: 200, isError: false, id: true, fallbackLog: { mcp: false, restFolders: 1 } });
 	}, 30 * minute);
