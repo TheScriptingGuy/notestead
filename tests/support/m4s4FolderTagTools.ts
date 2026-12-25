@@ -106,3 +106,8 @@ export const rootShareText = (id: string): string => `Notebook ${id} is the top 
 // returns a built-in record for both ids (models/Folder.ts:1003-1007), so REST `GET /folders/:id` answers 200 for them, not 404.
 export const conflictFolderId = 'c04f1c7c04f1c7c04f1c7c04f1c7c04f';
 export const trashFolderId = 'de1e7ede1e7ede1e7ede1e7ede1e7ede';
+
+// R-S4 §7: the two built-in folder ids are refused by rename_notebook, delete_notebook and move_notebook (source and parent), before withApi.
+export const builtinFolders = [{ id: conflictFolderId, name: 'Conflicts' }, { id: trashFolderId, name: 'Trash' }] as const;
+export const builtinFolderText = (id: string, name: 'Conflicts' | 'Trash'): string =>
+	`${id} is Joplin's built-in ${name} folder; it can't be renamed, moved, deleted or used as a parent notebook. Nothing was changed.`;
