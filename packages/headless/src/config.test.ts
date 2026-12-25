@@ -49,6 +49,7 @@ describe('config', () => {
 			mcpAllowedOrigins: [],
 			mcpReadOnly: false,
 			mcpPassthrough: true,
+			mcpSyncWaitMaxS: 90,
 			mcpRateLimitCalls: 60,
 			mcpRateLimitWrites: 10,
 		});
@@ -59,6 +60,13 @@ describe('config', () => {
 		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u' };
 		expect([undefined, '', 'true', 'false'].map(v => loadConfig({ ...env, ...(v === undefined ? {} : { MCP_PASSTHROUGH: v }) }, dir).mcpPassthrough)).toEqual([true, true, true, false]);
 		expect(() => loadConfig({ ...env, MCP_PASSTHROUGH: 'yes' }, dir)).toThrow(/MCP_PASSTHROUGH/);
+	});
+
+	test('mCP_SYNC_WAIT_MAX takes whole seconds from 1 to 90 and refuses anything else', () => {
+		writeSecrets();
+		const env = { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: 'u' };
+		expect([undefined, '1', '90'].map(v => loadConfig({ ...env, ...(v === undefined ? {} : { MCP_SYNC_WAIT_MAX: v }) }, dir).mcpSyncWaitMaxS)).toEqual([90, 1, 90]);
+		for (const bad of ['0', '91', '1.5', '2s', '']) expect(() => loadConfig({ ...env, MCP_SYNC_WAIT_MAX: bad }, dir)).toThrow(/MCP_SYNC_WAIT_MAX/);
 	});
 
 	test('the MCP endpoint: the mcp_token secret turns it on; its settings are validated', () => {

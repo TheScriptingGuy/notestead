@@ -30,6 +30,8 @@ export interface SupervisorConfig {
 	mcpReadOnly: boolean;
 	// ADR-0004 R-S2 §1: false (MCP_PASSTHROUGH=false) serves the MCP tools through the REST fallback only; upstream's `/mcp` is off.
 	mcpPassthrough: boolean;
+	// Whole seconds; validated whether or not MCP is on.
+	mcpSyncWaitMaxS: number;
 	mcpRateLimitCalls: number;
 	mcpRateLimitWrites: number;
 }
@@ -42,6 +44,8 @@ export const settingRanges = {
 	WRITE_DEBOUNCE: { default: 30, min: 1, max: 3_600 },
 	CYCLE_QUEUE_TIMEOUT: { default: 60, min: 1, max: 90 },
 	HEALTH_STALL_AFTER: { default: 900, min: 300, max: 3_600 },
+	// ADR-0004 gate 1, R-S6 §7: how long `sync_now` waits for its cycle (ADR-0006: the Cloudflare front waits 125 s).
+	MCP_SYNC_WAIT_MAX: { default: 90, min: 1, max: 90 },
 } as const;
 
 export const parseSeconds = (env: NodeJS.ProcessEnv, name: keyof typeof settingRanges): number => {
@@ -205,6 +209,7 @@ export const loadConfig = (
 		mcpAllowedOrigins: parseOrigins(env, 'MCP_ALLOWED_ORIGINS'),
 		mcpReadOnly: parseFlag(env, 'MCP_READ_ONLY'),
 		mcpPassthrough: parseSwitchDefaultOn(env, 'MCP_PASSTHROUGH'),
+		mcpSyncWaitMaxS: parseSeconds(env, 'MCP_SYNC_WAIT_MAX'),
 		mcpRateLimitCalls: parseRateLimit(env, 'MCP_RATE_LIMIT_CALLS', 60),
 		mcpRateLimitWrites: parseRateLimit(env, 'MCP_RATE_LIMIT_WRITES', 10),
 	};

@@ -51,6 +51,7 @@ podman run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-n
 | `MCP_ALLOWED_ORIGINS` | Comma-separated origins a browser MCP client may come from. Each entry must be written as a browser sends it (`https://notes.example.com`: lowercase, no path, no trailing `/`, no default port); anything else exits 64 naming the entry's position. Default: none (a request without `Origin` is always accepted). |
 | `MCP_READ_ONLY` | `true` hides write tools from `tools/list` and refuses calls to them. `true` or `false` (default `false`). |
 | `MCP_PASSTHROUGH` | Unset, empty or `true` (default): the MCP tools are answered by upstream's own `/mcp` in the CLI (ADR-0004 Decision 2), whose `tools/list` the supervisor captures after each `server start`. `false` turns upstream's MCP off (`mcp.enabled` and the ten `ai.tool.<id>.enabled` settings are written `false`) and serves the same ten tools through the Data API (the REST fallback). Any other value is refused (exit 64). The settings are written explicitly at every start, so a profile that has them on is corrected. |
+| `MCP_SYNC_WAIT_MAX` | Seconds the MCP tool `sync_now` waits for its cycle (default and maximum 90, minimum 1; whole seconds). Past it the tool answers `{"state":"running","cycle":N}` and the cycle goes on. Anything else exits 64. |
 | `MCP_RATE_LIMIT_CALLS`, `MCP_RATE_LIMIT_WRITES` | Tool calls, and write-tool calls, allowed per sliding minute (defaults 60 and 10; plain digits, 1 to 10000). |
 
 A value outside its range, or not a whole number, makes the supervisor exit 64 and name the setting before any CLI command runs.
@@ -70,10 +71,13 @@ the volume on an encrypted disk.
   a configuration failure (below); `503 {"state":"stopping"}`. Tests and clients that need the Data API wait for `state: "ready"`, never for 200 alone.
 - `GET /status` (same port, backend network only, no auth; `web` doesn't publish it, and neither is published unless an opt-in
   says so, and none exists yet) is the full fact (ADR-0003 A7 §5, A13). Keys without `?` are always present and are `null` until
-  a value exists (never `0` or `""`): `{"state","reason"?,"apiUp","cliVersion","syncVersion","searchReady","outageSince"?,"lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?}|null,"lastSuccessAt":ISO|null,"nextSyncAt":ISO|null,"queuedRequests","outageMsP50","outageMsP95"}`.
+  a value exists (never `0` or `""`): `{"state","reason"?,"apiUp","cliVersion","syncVersion","searchReady","outageSince"?,"cycle","lastSync":{"startedAt","finishedAt","result":"ok"|"failed","error"?,"cycle"}|null,"lastSuccessAt":ISO|null,"nextSyncAt":ISO|null,"queuedRequests","outageMsP50","outageMsP95"}`.
   - `state` is `/healthz`'s word at the same moment; `reason` is present exactly while `state` is `degraded` (one of
     `crash-loop`, `e2ee-password`, `e2ee-decrypt`, `sync-auth`) and equals `/healthz`'s; `outageSince` only while the Data API
     is down after the first success.
+  - `cycle` is the number of the last cycle started since the supervisor started, from 0 (the initial attempts are 0). `lastSync.cycle` is
+    the attempt's number: cycle N is done when `lastSync.cycle` is at least N (a later poll may already find N+1 recorded). The MCP
+    tool `sync_status` returns this same body, and `sync_now` answers with the cycle's `lastSync`.
   - `lastSync` is the last attempt, `lastSuccessAt` the last success (the `/healthz` `lastSync`); `error` is our own label
     (`target:auth:403`, `verdict:no-completed`, `crash:sync:exit-1`, …), never CLI or server text.
   - `cliVersion` is the installed `joplin` package's version and `syncVersion` its sync version, which equals the pin's.
