@@ -26,3 +26,9 @@
 - The `results` job: `download-artifact` with `pattern: test-results-*` and no `merge-multiple` (one directory per artifact), and the artifact layout it finds.
 - The contract step times per shard (AC2, measurement plan in `docs/delivery/ci-step-budgets.md`).
 - Four 26.04 shard runners plus two E2E runners at once: runner availability and the image build in each shard job.
+
+## Run evidence (e2e 51701405394 on `e7b77a7`, all green; ci green)
+- Contract step times: a x64 40.2 min (116 tests), a arm64 36.5 (116), b x64 38.3 (118), b arm64 41.7 (118). Jobs: 41.1, 37.3, 39.1, 54.0 min. E2E jobs: x64 37.3 (92 tests), arm64 43.1 (92). `results` 9 s. Whole workflow 54 min. Firefox failed on x64 as usual (non-gating).
+- `b` on arm64 job time (54.0) is the "Playwright's Chromium" step taking 11.6 min, not the contract step. The contract step is 28 min under the 70 min trigger, so no rebalance now.
+- `download-artifact` with `pattern: test-results-*` and no merge gave one directory per artifact: the run's artifacts are `test-results-contract-{a,b}-{ubuntu-26.04,ubuntu-26.04-arm}`, `test-results-e2e-{ubuntu-26.04,ubuntu-26.04-arm}` and `web-bundle-x64`; the `results` job's steps "Download every result artifact", "Run summary" and "Every expected result artifact is present and has its result" all succeeded, and that last step exits 1 on a missing or misnamed directory.
+- Method: public jobs API, `curl https://api.github.com/repos/<owner>/<repo>/actions/jobs/<id>` (no token needed; `gh` was not logged in here).

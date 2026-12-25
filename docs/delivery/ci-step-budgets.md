@@ -34,12 +34,17 @@ from the job's step timings: `gh api repos/<owner>/<repo>/actions/jobs/<job id>`
 files", `completed_at` minus `started_at`. The E2E job's duration comes the same way. Record the four times in the table below, and compare each
 with 80 min (AC2) and 70 min (the trigger).
 
-| Run | Shard | Runner | Contract step | Files |
-|---|---|---|---|---|
-| (merging run, to fill in) | a | ubuntu-26.04 | | 27 |
-| | a | ubuntu-26.04-arm | | 27 |
-| | b | ubuntu-26.04 | | 20 |
-| | b | ubuntu-26.04-arm | | 20 |
+| Run | Shard | Runner | Contract step | Job | Tests | Files |
+|---|---|---|---|---|---|---|
+| e2e 51701405394 (`e7b77a7`) | a | ubuntu-26.04 | 40.2 min | 41.1 min | 116 | 27 |
+| | a | ubuntu-26.04-arm | 36.5 min | 37.3 min | 116 | 27 |
+| | b | ubuntu-26.04 | 38.3 min | 39.1 min | 118 | 20 |
+| | b | ubuntu-26.04-arm | 41.7 min | 54.0 min | 118 | 20 |
+
+- Measured from the job step timings (`started_at`, `completed_at` of the step "Contract layer, this shard's tests/contract files"), from the public jobs API.
+- **AC2:** every shard's contract step is under 80 min (the slowest is 41.7 min), and under the 70 min trigger by 28 min. The E2E jobs took 37.3 min (x64; E2E step 32.9, Firefox 3.3) and 43.1 min (arm64; E2E step 38.6, Firefox 3.1). The whole workflow took 54 min, down from about 2.5 h.
+- **Slowest shard: `b` on arm64.** Its contract step (41.7 min) is the longest, but its job took 54.0 min because "Playwright's Chromium" took 11.6 min that run (the apt step; the same step is under a minute elsewhere), which is not the contract layer. `a` and `b` differ by 1.9 min on x64 and 5.2 min on arm64, inside the 15 min rebalance rule. No rebalance is advisable now. The next look is at the first run where any shard's step passes 55 min, or the two shards differ by more than 15 min; the trigger stays 70 min.
+- `results` took 9 s.
 
 ## History: the unsharded contract layer (run 51562565200, commit f7e6258)
 
