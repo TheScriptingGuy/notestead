@@ -16,8 +16,9 @@
 //   ac9-trash-<P|F> delete_notebook on A (holding note n and sub-notebook S with note m): REST GET /folders/A deleted_time > 0, S and both notes
 //                 deleted_time > 0 (upstream trashes the children); GET /folders no longer lists A or S, GET /folders?include_deleted=1 does.
 //   ac9-perm-P    NEG {permanent: true} without MCP_ALLOW_PERMANENT_DELETE: isError, the flag text; REST A deleted_time 0; no write in the log.
-//   ac9-conflicts-P (R-S4 §6, RED2) the real CLI answers GET /folders/<conflicts id> with 200 (upstream's Folder.load returns a built-in record; QA's
-//                 reading, checked here); move_notebook of it, and into it, are refused with the not-found texts; no write in the CLI log.
+//   ac9-conflicts-P (R-S4 §7) GUARD: at the pin, GET /folders/<id> returns the built-in record (status 200, the same id) for the conflicts and the
+//                 trash folder ids; if a bump changes either id this fails. move_notebook of the conflicts folder, and into the trash folder, are
+//                 refused with R-S4 §7's text; no write in the CLI log.
 //   ac9-perm-F    with the flag, {permanent: true}: GET /folders/A and its note are 404 (gone, not in the trash).
 //   ac10-list-<P|F> a tag with no note (REST POST /tags) and one with a note: list_all_tags lists both; list_tags (upstream's on P, the
 //                 fallback's on F) omits the empty one (the negative control: the two listings differ exactly there).
@@ -40,7 +41,7 @@ import type { Stack } from '../support/podman.ts';
 import { createRestNote, items, stopSupervisor } from '../m3-s3/support.ts';
 import type { Running } from '../m3-s3/support.ts';
 import { loadSnapshot } from '../../support/m4s2Tools.ts';
-import { conflictFolderId, customSequence, cycleText, folderTagTools, notebookPermanentOffText, tagDeleteOffText, tagTitleTakenText } from '../../support/m4s4FolderTagTools.ts';
+import { builtinFolderText, builtinFolders, conflictFolderId, customSequence, cycleText, folderTagTools, notebookPermanentOffText, tagDeleteOffText, tagTitleTakenText } from '../../support/m4s4FolderTagTools.ts';
 import { bootMcp, json, listTools, mcpToken, restGet, restWrite, settledClipper, text, tool, writesIn } from '../m4-s2/support.ts';
 import type { Answer, Mcp } from '../m4-s2/support.ts';
 
@@ -274,17 +275,24 @@ describe('M4-S4 notebooks, tags, ordering (contract, real CLI, in-process superv
 			.toEqual({ answer: { status: 200, isError: true, text: notebookPermanentOffText }, folder: { status: 200, deleted_time: 0 }, cli: [] });
 	}, 30 * minute);
 
-	test('ac9-conflicts-P R-S4 §6 the conflicts folder (REST answers 200 for it) is neither moved nor a move target; no write reached the CLI', async () => {
+	test('ac9-conflicts-P R-S4 §7 GUARD the built-in conflicts and trash ids answer 200 at the pin; the tools refuse both; no write reached the CLI', async () => {
 		const { m } = await live('P');
-		const a = await makeNotebook(m, `M4-S4 conflicts ${hex()}`);
-		const probe = (await restGet(m.r, `/folders/${conflictFolderId}?fields=id,title,parent_id`)).status;
+		const a = await makeNotebook(m, `M4-S4 builtin ${hex()}`);
+		const probes = [];
+		for (const f of builtinFolders) {
+			const res = await restGet(m.r, `/folders/${f.id}?fields=id,parent_id`);
+			probes.push({ id: f.id, status: res.status, sameId: res.body.id === f.id });
+		}
 		const mark = (await settledClipper(m.r)).length;
 		const moveIt = await tool(m, 'move_notebook', { notebook_id: conflictFolderId, parent_id: a });
-		const moveInto = await tool(m, 'move_notebook', { notebook_id: a, parent_id: conflictFolderId });
+		const moveInto = await tool(m, 'move_notebook', { notebook_id: a, parent_id: builtinFolders[1].id });
 		const cli = await cliWritesSince(m, mark);
-		expect({ probe, answers: [moveIt, moveInto].map(refused), parent: (await folderField(m, a)).parent_id, cli }).toEqual({
-			probe: 200,
-			answers: [{ status: 200, isError: true, text: `Notebook not found: ${conflictFolderId}` }, { status: 200, isError: true, text: `Parent notebook not found: ${conflictFolderId}` }],
+		expect({ probes, answers: [moveIt, moveInto].map(refused), parent: (await folderField(m, a)).parent_id, cli }).toEqual({
+			probes: builtinFolders.map(f => ({ id: f.id, status: 200, sameId: true })),
+			answers: [
+				{ status: 200, isError: true, text: builtinFolderText(conflictFolderId, 'Conflicts') },
+				{ status: 200, isError: true, text: builtinFolderText(builtinFolders[1].id, 'Trash') },
+			],
 			parent: '', cli: [],
 		});
 	}, 30 * minute);

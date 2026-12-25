@@ -45,8 +45,8 @@
 // RED2 (ADR-0004 R-S4, fd48145):
 //   nb11 (R-S4 §6) a root shared notebook (share_id set, parent_id "") can't be moved: rootShareText, no PUT. Control: a shared sub-notebook
 //        (share_id set, parent_id set) moves.
-//   nb12 (R-S4 §6) upstream's conflicts folder is neither moved, renamed, deleted nor a move target: `Notebook not found` / `Parent notebook not
-//        found`, no write. The stub answers GET /folders/<conflicts id> with 200 and a built-in record, as upstream's Folder.load does (QA's
+//   nb12 (R-S4 §6, §7) upstream's conflicts folder is neither moved, renamed, deleted nor a move target: R-S4 §7's built-in text, before withApi
+//        (tests/unit/m4-s4/builtin-folders.test.ts has the full matrix, both ids). The stub answers GET /folders/<conflicts id> with 200 and a built-in record, as upstream's Folder.load does (QA's
 //        reading at cli-v3.7.1, which differs from R-S4 §6's "REST has no such folder"): the probe alone doesn't give the text.
 //   ro11 (R-S4 §2) a tie is renumbered, then the final PUT of the moved note fails: isError with the partial text naming the renumbered notes;
 //        the moved note keeps its order. Control: the same tie with no failure gives the requested sequence.
@@ -60,7 +60,7 @@ import { encryptedListText, encryptedText } from '../../support/m4s2Tools.ts';
 import {
 	customSequence, cycleText, folderTagNameCollisions, folderTagToolNames, folderTagTools, folderTagWriteNames, noteNotFound, notebookNotFound,
 	notebookPermanentOffText, parentNotFound, placed, reorderOneOfText, reorderOtherNotebookText, reorderSameNoteText, tagDeleteOffText, tagNotFound,
-	tagTitleTakenText, conflictFolderId, reorderPartialText, rootShareText, tagPartialText,
+	tagTitleTakenText, builtinFolderText, conflictFolderId, reorderPartialText, rootShareText, tagPartialText,
 } from '../../support/m4s4FolderTagTools.ts';
 import { syncItemShape } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
@@ -555,19 +555,19 @@ describe('M4-AC9, M4-AC10, M4-AC11 the notebook, tag and ordering tools in packa
 				.toEqual({ refused: { isError: true, text: [rootShareText(root)] }, refusedWrites: 0, root: '', moved: false, sub: f4 });
 		});
 
-		test(`nb12 (${mode}) R-S4 §6 the conflicts folder (which REST answers with 200) is not moved, renamed, deleted or used as a target`, async () => {
+		test(`nb12 (${mode}) R-S4 §7 the conflicts folder (which REST answers with 200) is not moved, renamed, deleted or used as a target`, async () => {
 			s = await start(mode, { allowPermanentDelete: true });
 			const probe = await fetch(`${s.stub.url}/folders/${conflictFolderId}?token=x`);
+			const calls = s.calls.length;
+			const mark = s.stub.requests.length;
 			const out = [
 				await tool(s, 'move_notebook', { notebook_id: conflictFolderId, parent_id: f4 }),
 				await tool(s, 'rename_notebook', { notebook_id: conflictFolderId, title: 'nb12' }),
 				await tool(s, 'delete_notebook', { notebook_id: conflictFolderId }),
 				await tool(s, 'move_notebook', { notebook_id: f4, parent_id: conflictFolderId }),
 			].map(refusedWith);
-			expect({ stubAnswers: probe.status, out, writes: writes(s).length, f4: s.stub.folders.get(f4)?.parent_id }).toEqual({
-				stubAnswers: 200,
-				out: [notebookNotFound(conflictFolderId), notebookNotFound(conflictFolderId), notebookNotFound(conflictFolderId), parentNotFound(conflictFolderId)].map(t => ({ isError: true, text: [t] })),
-				writes: 0, f4: '',
+			expect({ stubAnswers: probe.status, out, withApi: s.calls.length - calls, sent: sent(s, mark), f4: s.stub.folders.get(f4)?.parent_id }).toEqual({
+				stubAnswers: 200, out: [0, 1, 2, 3].map(() => ({ isError: true, text: [builtinFolderText(conflictFolderId, 'Conflicts')] })), withApi: 0, sent: [], f4: '',
 			});
 		});
 
