@@ -8,8 +8,9 @@
 //        failure of du01 is the code's, not the table's.
 //   du03 the zone is a parameter, not the process's: the same wall-clock time in two zones gives two instants 5 h 30 min apart, and
 //        neither depends on process.env.TZ.
+//   du04 (R-S3 §4) a date without a time is refused with the hint `due "2027-01-15" has no time; give one, for example 2027-01-15T09:00`.
 import { describe, expect, test } from '@jest/globals';
-import { dueRows, zonedEpoch } from '../../support/m4s3TodoTools.ts';
+import { dueRows, noTimeHint, zonedEpoch } from '../../support/m4s3TodoTools.ts';
 import { loadParseDue, outcome } from './support.ts';
 
 describe('M4-AC5 parseDue: ISO-8601 with or without an offset, or epoch ms (unit, table-driven)', () => {
@@ -26,6 +27,17 @@ describe('M4-AC5 parseDue: ISO-8601 with or without an offset, or epoch ms (unit
 			return { id: r.id, epoch: zonedEpoch(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), r.zone) };
 		});
 		expect(seen).toEqual(plain.map(r => ({ id: r.id, epoch: r.expect })));
+	});
+
+	test('du04 (R-S3 §4) a date without a time is refused with the hint naming it and the fix', async () => {
+		const parse = await loadParseDue();
+		let message = 'not refused';
+		try {
+			parse('2027-01-15', 'Europe/Amsterdam');
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		expect(message).toBe(noTimeHint('2027-01-15'));
 	});
 
 	test('du03 the zone is the parameter: 09:00 in Asia/Kolkata and in UTC are 5 h 30 min apart, with process.env.TZ set to a third zone', async () => {

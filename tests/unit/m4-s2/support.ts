@@ -30,6 +30,9 @@ export interface StoreItem {
 	body?: string;
 	parent_id?: string;
 	is_todo?: number;
+	// M4-S3: to-do fields a test seeds (a completed to-do, a due date).
+	todo_due?: number;
+	todo_completed?: number;
 	encryption_applied?: number;
 	deleted_time?: number;
 }

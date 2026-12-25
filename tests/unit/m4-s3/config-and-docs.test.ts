@@ -7,7 +7,10 @@
 //        mcpTimezone (static; the contract rows ac5-* prove it end to end).
 //   tz03 stdio (seam T4: loadStdioConfig's timezone) reads NOTESTEAD_TIMEZONE with the same rule; anything else is a StdioConfigError
 //        naming NOTESTEAD_TIMEZONE, and the bin exits 64 before stdin is read. NEG: MCP_TIMEZONE set alone is not read by stdio (the
-//        value stdio resolves with MCP_TIMEZONE=Asia/Kolkata only is the one it resolves with nothing set).
+//        value stdio resolves with MCP_TIMEZONE=Asia/Tokyo only is the one it resolves with nothing set).
+//   tz04 (R-S3 §1) the default: MCP_TIMEZONE unset or empty is the process's zone (Intl's resolved zone, which follows TZ): with
+//        process.env.TZ=America/New_York, mcpTimezone is America/New_York, and stdio's timezone too. Control: MCP_TIMEZONE (and
+//        NOTESTEAD_TIMEZONE) set wins. (A Kolkata row would read Asia/Calcutta: V8's ICU canonical name; no row depends on it.)
 //   doc-s3a packages/mcp/README.md §Tools names create_todo, set_todo_due and set_todo_completed and MCP_TIMEZONE; §stdio names
 //           NOTESTEAD_TIMEZONE.
 //   doc-s3b packages/headless/README.md §Run has one MCP_TIMEZONE row.
@@ -59,10 +62,10 @@ describe('M4-S3 MCP_TIMEZONE, NOTESTEAD_TIMEZONE and the docs', () => {
 		const load = await loadConfig();
 		const of = (raw: string): Record<string, unknown> => outcomeOf(load, { ...base, MCP_TIMEZONE: raw }, 'MCP_TIMEZONE', 'mcpTimezone', dir);
 		expect({
-			accepted: ['Europe/Amsterdam', 'europe/amsterdam', 'UTC', 'Asia/Kolkata', 'America/New_York'].map(of),
+			accepted: ['Europe/Amsterdam', 'europe/amsterdam', 'UTC', 'America/New_York'].map(of),
 			refused: refusedZones.map(of),
 		}).toEqual({
-			accepted: ['Europe/Amsterdam', 'Europe/Amsterdam', 'UTC', 'Asia/Kolkata', 'America/New_York'].map(value => ({ value })),
+			accepted: ['Europe/Amsterdam', 'Europe/Amsterdam', 'UTC', 'America/New_York'].map(value => ({ value })),
 			refused: refusedZones.map(() => ({ refused: true, names: true })),
 		});
 	});
@@ -79,18 +82,39 @@ describe('M4-S3 MCP_TIMEZONE, NOTESTEAD_TIMEZONE and the docs', () => {
 		const of = (env: NodeJS.ProcessEnv): Record<string, unknown> => outcomeOf(load, { ...stdioBase, ...env }, 'NOTESTEAD_TIMEZONE', 'timezone');
 		const exit = await exitOf({ ...stdioBase, NOTESTEAD_TIMEZONE: 'Mars/Olympus' });
 		expect({
-			accepted: ['Europe/Amsterdam', 'europe/amsterdam', 'Asia/Kolkata'].map(z => of({ NOTESTEAD_TIMEZONE: z })),
+			accepted: ['Europe/Amsterdam', 'europe/amsterdam', 'America/New_York'].map(z => of({ NOTESTEAD_TIMEZONE: z })),
 			refused: refusedZones.map(z => of({ NOTESTEAD_TIMEZONE: z })),
-			mcpVariableIgnored: JSON.stringify(of({ MCP_TIMEZONE: 'Asia/Kolkata' })) === JSON.stringify(of({})),
+			mcpVariableIgnored: JSON.stringify(of({ MCP_TIMEZONE: 'Asia/Tokyo' })) === JSON.stringify(of({})),
 			bin: { code: exit.code, names: exit.stderr.includes('NOTESTEAD_TIMEZONE') },
 		}).toEqual({
-			accepted: ['Europe/Amsterdam', 'Europe/Amsterdam', 'Asia/Kolkata'].map(value => ({ value })),
+			accepted: ['Europe/Amsterdam', 'Europe/Amsterdam', 'America/New_York'].map(value => ({ value })),
 			refused: refusedZones.map(() => ({ refused: true, names: true })),
 			mcpVariableIgnored: true,
 			bin: { code: 64, names: true },
 		});
-		// The NEG is only meaningful if stdio's own value is a zone (not Asia/Kolkata by accident).
-		expect(of({}).value).not.toBe('Asia/Kolkata');
+		// The NEG is only meaningful if stdio's own value is a zone (not Asia/Tokyo by accident).
+		expect(of({}).value).not.toBe('Asia/Tokyo');
+	});
+
+	test('tz04 (R-S3 §1) unset or empty means the process\'s zone (TZ); the variable set wins; the same for stdio', async () => {
+		const load = await loadConfig();
+		const loadStdio = await loadStdioConfig();
+		const before = process.env.TZ;
+		process.env.TZ = 'America/New_York';
+		try {
+			const sup = (env: NodeJS.ProcessEnv): unknown => load({ ...base, ...env }, dir).mcpTimezone;
+			const std = (env: NodeJS.ProcessEnv): unknown => loadStdio({ ...stdioBase, ...env }).timezone;
+			expect({
+				supervisor: { unset: sup({}), empty: sup({ MCP_TIMEZONE: '' }), set: sup({ MCP_TIMEZONE: 'Europe/Amsterdam' }) },
+				stdio: { unset: std({}), empty: std({ NOTESTEAD_TIMEZONE: '' }), set: std({ NOTESTEAD_TIMEZONE: 'Europe/Amsterdam' }) },
+			}).toEqual({
+				supervisor: { unset: 'America/New_York', empty: 'America/New_York', set: 'Europe/Amsterdam' },
+				stdio: { unset: 'America/New_York', empty: 'America/New_York', set: 'Europe/Amsterdam' },
+			});
+		} finally {
+			if (before === undefined) delete process.env.TZ;
+			else process.env.TZ = before;
+		}
 	});
 
 	test('doc-s3a mcp README: §Tools names the three to-do tools and MCP_TIMEZONE; §stdio names NOTESTEAD_TIMEZONE', () => {

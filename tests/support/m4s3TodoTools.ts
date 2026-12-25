@@ -44,6 +44,19 @@ export const pastDueWarning = 'warning: due date is in the past; no alarm will f
 export const bodyNotSavedText = (id: string, reason: string): string =>
 	`Note ${id} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${id} to set the body.`;
 
+// R-S3 §2 (M4-AC24): the body was not saved and tags were requested (no tag step ran).
+export const bodyAndTagsNotSavedText = (id: string, tags: string[], reason: string): string =>
+	`Note ${id} was created with its title, but its body was not saved and its tags ${tags.join(', ')} were not added: ${reason}. Call update_note with id ${id} to set the body, then manage_tags to add the tags.`;
+// R-S3 §2: the body was saved (or none given) and the tags failed part-way; `clauses` are the non-empty ones, in R-S3's order.
+export const tagsPartText = (id: string, clauses: string[], reason: string): string =>
+	`Note ${id} was created, but not all its tags were added: ${clauses.join('; ')}: ${reason}. Call manage_tags on note ${id} for the rest.`;
+// R-S3 §4: a date without a time.
+export const noTimeHint = (due: string): string => `due "${due}" has no time; give one, for example ${due}T09:00`;
+// R-S3 §5: set_todo_completed on a plain note.
+export const notATodoText = (id: string): string => `Note ${id} is not a to-do. Use set_todo_due to make it one. Nothing was changed.`;
+// R-S3 §6: set_todo_due with a future date on a completed to-do (at most one warning item; a past date gives pastDueWarning instead).
+export const completedWarning = 'warning: the to-do is completed; no alarm will fire unless it is reopened';
+
 // The epoch ms of a wall-clock time in an IANA zone, computed here without the code under test: the zone's offset at a first guess, then
 // at the corrected instant (two passes settle every time outside a DST gap or overlap; the gap and overlap rows are literal).
 const offsetMs = (epoch: number, timeZone: string): number => {
@@ -93,8 +106,9 @@ export const dueRows: DueRow[] = [
 	{ id: 'd11', what: 'epoch ms (a number) is taken as is', due: Date.UTC(2027, 0, 15, 8, 0), zone: 'Asia/Kolkata', expect: Date.UTC(2027, 0, 15, 8, 0) },
 	{ id: 'd12', what: 'the day DST starts, after the change (CEST)', due: '2027-03-28T09:00', zone: ams, expect: Date.UTC(2027, 2, 28, 7, 0) },
 	{ id: 'd13', what: 'the day DST ends, after the change (CET)', due: '2027-10-31T09:00', zone: ams, expect: Date.UTC(2027, 9, 31, 8, 0) },
-	{ id: 'd14', what: 'a time in the spring gap (02:30 does not exist) moves forward by the gap: 03:30 CEST', due: '2027-03-28T02:30', zone: ams, expect: Date.UTC(2027, 2, 28, 1, 30), q: 'Q3' },
-	{ id: 'd15', what: 'a time in the autumn overlap (02:30 happens twice) is the earlier one: 02:30 CEST', due: '2027-10-31T02:30', zone: ams, expect: Date.UTC(2027, 9, 31, 0, 30), q: 'Q3' },
+	// R-S3 §3 (confirmed): the "compatible" rule.
+	{ id: 'd14', what: 'a time in the spring gap (02:30 does not exist) moves forward by the gap: 03:30 CEST', due: '2027-03-28T02:30', zone: ams, expect: Date.UTC(2027, 2, 28, 1, 30), q: 'R-S3 §3' },
+	{ id: 'd15', what: 'a time in the autumn overlap (02:30 happens twice) is the earlier one: 02:30 CEST', due: '2027-10-31T02:30', zone: ams, expect: Date.UTC(2027, 9, 31, 0, 30), q: 'R-S3 §3' },
 	{ id: 'd16', what: 'refused: words', due: 'tomorrow at nine', zone: ams, expect: 'refused' },
 	{ id: 'd17', what: 'refused: empty', due: '', zone: ams, expect: 'refused' },
 	{ id: 'd18', what: 'refused: a day that does not exist (no roll-over to March)', due: '2027-02-30T09:00', zone: ams, expect: 'refused' },
@@ -102,7 +116,7 @@ export const dueRows: DueRow[] = [
 	{ id: 'd20', what: 'refused: hour 24', due: '2027-01-15T24:00', zone: ams, expect: 'refused' },
 	{ id: 'd21', what: 'refused: minute 60', due: '2027-01-15T09:60', zone: ams, expect: 'refused' },
 	{ id: 'd22', what: 'refused: an offset beyond ±14:00', due: '2027-01-15T09:00+25:00', zone: ams, expect: 'refused' },
-	{ id: 'd23', what: 'refused: a date without a time', due: '2027-01-15', zone: ams, expect: 'refused', q: 'Q4' },
+	{ id: 'd23', what: 'refused: a date without a time', due: '2027-01-15', zone: ams, expect: 'refused', q: 'R-S3 §4' },
 	{ id: 'd24', what: 'refused: a day-first local format', due: '15/01/2027 09:00', zone: ams, expect: 'refused' },
 	{ id: 'd25', what: 'refused: a negative number', due: -1, zone: ams, expect: 'refused' },
 	{ id: 'd26', what: 'refused: a fraction of a millisecond', due: 1799999999999.5, zone: ams, expect: 'refused' },

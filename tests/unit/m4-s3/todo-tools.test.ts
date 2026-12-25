@@ -26,11 +26,17 @@
 //   td13 set_todo_due and set_todo_completed on a note that doesn't exist → `Note not found: <id>`; no PUT.
 //   td14 set_todo_due with a refused due → isError naming it; no withApi call, no PUT.
 //   td15 a configured zone is used: timezone Asia/Kolkata resolves 09:00 to 03:30 UTC (create_todo and set_todo_due).
+//   td18 (R-S3 §4) create_todo and set_todo_due with a date without a time → isError with the hint text; no withApi call, no request.
+//   td19 (R-S3 §5) set_todo_completed on a plain note → `Note <id> is not a to-do. Use set_todo_due to make it one. Nothing was changed.`
+//        and no write request. Control: the same call on a to-do succeeds.
+//   td20 (R-S3 §6) set_todo_due with a future date on a completed to-do → exactly one warning item, `warning: the to-do is completed; no
+//        alarm will fire unless it is reopened`. Controls: an open to-do with a future date has no warning item; a completed one with a
+//        past date has the past-date text only. Reopening (completed:false) never warns.
 //   td16 M4-AC14's write-result item (R-S6 §5) on every to-do tool's successful result: exactly one, last, after the warning item.
 //   td17 GUARD (R-S2 bump gates): no to-do tool name is one upstream serves or we never serve (the snapshot and neverServed lists).
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { encryptedText } from '../../support/m4s2Tools.ts';
-import { gapNameCollisions, pastDueWarning, todoTools, todoToolNames } from '../../support/m4s3TodoTools.ts';
+import { completedWarning, gapNameCollisions, notATodoText, noTimeHint, pastDueWarning, todoTools, todoToolNames } from '../../support/m4s3TodoTools.ts';
 import { syncItems, syncItemShape } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import { call, listNames, mcpRequests, startS2, texts, tool } from '../m4-s2/support.ts';
@@ -42,6 +48,8 @@ const todo = 'a3000000000000000000000000000001';
 const plain = 'a3000000000000000000000000000002';
 const encNote = 'a3000000000000000000000000000003';
 const emptyNote = 'a3000000000000000000000000000004';
+const doneTodo = 'a3000000000000000000000000000005';
+const doneAt = Date.UTC(2026, 11, 1, 12, 0);
 const oldTag = 'b3000000000000000000000000000001';
 const missing = 'ffffffffffffffffffffffffffff3333';
 const ams = 'Europe/Amsterdam';
@@ -62,6 +70,7 @@ const start = async (mode: Mode, extra: S2Options = {}): Promise<S2UnderTest> =>
 	s.stub.notes.set(plain, { id: plain, title: 'td plain', body: 'b', parent_id: folder, is_todo: 0, encryption_applied: 0 });
 	s.stub.notes.set(encNote, { id: encNote, title: '', body: '', parent_id: folder, is_todo: 1, encryption_applied: 1 });
 	s.stub.notes.set(emptyNote, { id: emptyNote, title: '', body: '', parent_id: folder, is_todo: 1, encryption_applied: 0 });
+	s.stub.notes.set(doneTodo, { id: doneTodo, title: 'td done', body: 'b', parent_id: folder, is_todo: 1, todo_completed: doneAt, encryption_applied: 0 });
 	s.stub.tags.set(oldTag, { id: oldTag, title: 'td02old' });
 	if (mode === 'passthrough' && !await s.capture()) throw new Error('precondition: the passthrough did not capture upstream\'s tools/list');
 	return s;
@@ -91,13 +100,13 @@ describe('M4-AC5, M4-AC6 the to-do tools in packages/mcp (unit, stub Data API, b
 
 	for (const mode of modes) {
 		test(`td01 (${mode}) tools/list holds the three with the table's annotations; create_todo names the zone; MCP_READ_ONLY hides and refuses them`, async () => {
-			s = await start(mode, { timezone: 'Asia/Kolkata' });
+			s = await start(mode, { timezone: 'America/New_York' });
 			const list = (await call(s, 'tools/list')).result?.tools ?? [];
 			const listed = todoTools.map(row => {
 				const t = list.find(x => x.name === row.name);
 				return { name: row.name, annotations: t?.annotations ?? null, schemaType: (t?.inputSchema as { type?: unknown } | undefined)?.type ?? null };
 			});
-			const describesZone = JSON.stringify(list.find(x => x.name === 'create_todo') ?? {}).includes('Asia/Kolkata');
+			const describesZone = JSON.stringify(list.find(x => x.name === 'create_todo') ?? {}).includes('America/New_York');
 			await s.close();
 			s = await start(mode, { readOnly: true });
 			const roNames = await listNames(s);
@@ -262,6 +271,48 @@ describe('M4-AC5, M4-AC6 the to-do tools in packages/mcp (unit, stub Data API, b
 			const a = await tool(s, 'set_todo_due', { note_id: todo, due: '2027-13-01T09:00' });
 			expect({ isError: a.result?.isError === true, names: texts(a).join('\n').includes('2027-13-01T09:00'), withApi: s.calls.length - calls, writes: writes(s).length, due: field(s, todo, 'todo_due') })
 				.toEqual({ isError: true, names: true, withApi: 0, writes: 0, due: 0 });
+		});
+
+		test(`td18 (${mode}) R-S3 §4: a date without a time → the hint text; nothing sent`, async () => {
+			s = await start(mode);
+			const calls = s.calls.length;
+			const mark = s.stub.requests.length;
+			const a = await tool(s, 'create_todo', { title: 'td18', notebook_id: folder, due: '2027-01-15' });
+			const b = await tool(s, 'set_todo_due', { note_id: todo, due: '2027-01-15' });
+			expect({ out: [a, b].map(x => ({ isError: x.result?.isError === true, hint: texts(x).join('\n').includes(noTimeHint('2027-01-15')) })), withApi: s.calls.length - calls, sent: sent(s, mark) })
+				.toEqual({ out: [0, 1].map(() => ({ isError: true, hint: true })), withApi: 0, sent: [] });
+		});
+
+		test(`td19 (${mode}) R-S3 §5: set_todo_completed on a plain note is refused with its text and no write; control: a to-do is completed`, async () => {
+			s = await start(mode);
+			const plainAnswer = await tool(s, 'set_todo_completed', { note_id: plain, completed: true });
+			const plainWrites = writes(s).length;
+			const todoAnswer = await tool(s, 'set_todo_completed', { note_id: todo, completed: true });
+			expect({
+				plain: { isError: plainAnswer.result?.isError === true, text: texts(plainAnswer), writes: plainWrites, todo_completed: field(s, plain, 'todo_completed') },
+				todo: { isError: todoAnswer.result?.isError === true, completed: field(s, todo, 'todo_completed') > 0 },
+			}).toEqual({ plain: { isError: true, text: [notATodoText(plain)], writes: 0, todo_completed: 0 }, todo: { isError: false, completed: true } });
+		});
+
+		test(`td20 (${mode}) R-S3 §6: a future due date on a completed to-do warns once; controls: an open to-do, and a past date on a completed one`, async () => {
+			s = await start(mode);
+			const warnings = (a: RpcAnswer): string[] => texts(a).filter(t => /^warning:/.test(t));
+			const completedFuture = await tool(s, 'set_todo_due', { note_id: doneTodo, due: future });
+			const storedDue = field(s, doneTodo, 'todo_due');
+			const completedPast = await tool(s, 'set_todo_due', { note_id: doneTodo, due: past });
+			const openFuture = await tool(s, 'set_todo_due', { note_id: todo, due: future });
+			const reopen = await tool(s, 'set_todo_completed', { note_id: doneTodo, completed: false });
+			expect({
+				completedFuture: { isError: completedFuture.result?.isError === true, warnings: warnings(completedFuture), todo_due: storedDue },
+				completedPast: { isError: completedPast.result?.isError === true, warnings: warnings(completedPast) },
+				openFuture: { isError: openFuture.result?.isError === true, warnings: warnings(openFuture) },
+				reopen: { isError: reopen.result?.isError === true, warnings: warnings(reopen) },
+			}).toEqual({
+				completedFuture: { isError: false, warnings: [completedWarning], todo_due: futureAms },
+				completedPast: { isError: false, warnings: [pastDueWarning] },
+				openFuture: { isError: false, warnings: [] },
+				reopen: { isError: false, warnings: [] },
+			});
 		});
 
 		test(`td15 (${mode}) the configured zone is used: Asia/Kolkata resolves 09:00 to 03:30 UTC`, async () => {
