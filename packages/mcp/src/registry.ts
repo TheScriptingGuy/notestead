@@ -166,7 +166,7 @@ export const createRegistry = (options: RegistryOptions): Registry => {
 			const next = new Map<string, Descriptor>();
 			for (const entry of listed as Record<string, unknown>[]) {
 				const name = entry?.name;
-				if (typeof name !== 'string' || !toolTable.some(row => row.name === name)) continue;
+				if (typeof name !== 'string' || !toolTable.some(row => row.name === name && row.ours !== true)) continue;
 				const { description, inputSchema } = entry;
 				// A tool upstream lists as disabled is served by the fallback.
 				if (typeof description !== 'string' || description === '' || description.includes(disabledMark) || typeof inputSchema !== 'object' || inputSchema === null) continue;

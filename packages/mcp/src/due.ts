@@ -8,9 +8,12 @@
 
 const maxEpoch = 8.64e15;
 
-// The name Intl knows a zone by, or undefined for anything it rejects. A name with whitespace around it is not a zone.
+// The name Intl knows a zone by, or undefined for anything it rejects. A name with whitespace around it is not a zone. R-S3 §1, QA's I10: only an
+// Area/Location name (it holds a `/`) or UTC/GMT is accepted, because Intl silently maps the legacy abbreviations and links without a `/` to
+// another zone (`EST` to America/Panama, `CET` to Europe/Brussels, `PST` to America/Los_Angeles).
 export const canonicalTimezone = (name: string): string | undefined => {
 	if (name === '' || name !== name.trim()) return undefined;
+	if (!name.includes('/') && !/^(?:utc|gmt)$/i.test(name)) return undefined;
 	try {
 		return new Intl.DateTimeFormat('en-US', { timeZone: name }).resolvedOptions().timeZone;
 	} catch {
