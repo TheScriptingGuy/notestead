@@ -22,6 +22,8 @@ export interface McpConfig {
 	timezone?: string;
 	// MCP_ALLOW_PERMANENT_DELETE (R-S4 §1): default false.
 	allowPermanentDelete?: boolean;
+	// MCP_MAX_ATTACHMENT_BYTES (R-M4 §6): decoded bytes of an attach_file. Default and maximum 7 340 032.
+	maxAttachmentBytes?: number;
 	// tools/call requests per sliding minute; writes are a second, smaller allowance.
 	callsPerMinute: number;
 	writesPerMinute: number;

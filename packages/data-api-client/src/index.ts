@@ -3,6 +3,7 @@
 //   - A JSON body goes out through toAsciiJson, as application/json; a multipart upload goes out unchanged.
 //   - The token travels as the one `token` query parameter (the Data API's way), and is never logged: log lines hold the method,
 //     the path and the status only, never a query, and an error names the method and path only.
+import { randomBytes } from 'node:crypto';
 import { toAsciiJson } from './asciiJson.ts';
 
 export { toAsciiJson };
@@ -40,7 +41,7 @@ export interface DataApiClient {
 	mcp: (access: ApiAccess, message: unknown) => Promise<DataApiResponse>;
 }
 
-export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string | FormData; signal?: AbortSignal }) => Promise<Response>;
+export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; signal?: AbortSignal }) => Promise<Response>;
 
 export interface DataApiClientOptions {
 	fetch?: FetchLike;
@@ -124,7 +125,7 @@ export const createDataApiClient = (options: DataApiClientOptions = {}): DataApi
 	const send: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
 	const log = options.log ?? (() => undefined);
 
-	const request = async (access: ApiAccess, method: string, path: string, query: Query | undefined, body?: string | FormData, contentType?: string): Promise<DataApiResponse> => {
+	const request = async (access: ApiAccess, method: string, path: string, query: Query | undefined, body?: string | Uint8Array, contentType?: string): Promise<DataApiResponse> => {
 		const url = buildUrl(access, path, query);
 		const headers: Record<string, string> = {};
 		if (contentType) headers['Content-Type'] = contentType;
@@ -172,11 +173,15 @@ export const createDataApiClient = (options: DataApiClientOptions = {}): DataApi
 		delete: (access, path, query) => request(access, 'DELETE', path, query),
 		postMultipart: async (access, path, parts) => {
 			refuseNoteBody(path, parts.props);
-			const form = new FormData();
-			form.append('props', jsonBody(parts.props));
-			form.append('data', new Blob([parts.file.data as Uint8Array<ArrayBuffer>], { type: parts.file.mime }), parts.file.name);
-			// No Content-Type: fetch sets multipart/form-data with its boundary.
-			return request(access, 'POST', path, undefined, form);
+			// Built by hand so the file part's Content-Type is exactly the one given (a FormData Blob lower-cases it). Same shapes as fetch's FormData.
+			const boundary = `----notestead${randomBytes(16).toString('hex')}`;
+			const quoted = (value: string): string => value.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+			const head = (disposition: string, type?: string): Buffer => Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; ${disposition}\r\n${type === undefined ? '' : `Content-Type: ${type}\r\n`}\r\n`, 'utf8');
+			const body = Buffer.concat([
+				head('name="props"'), Buffer.from(jsonBody(parts.props), 'utf8'), Buffer.from('\r\n'),
+				head(`name="data"; filename="${quoted(parts.file.name)}"`, parts.file.mime.replace(/[\r\n]/g, '')), Buffer.from(parts.file.data), Buffer.from(`\r\n--${boundary}--\r\n`),
+			]);
+			return request(access, 'POST', path, undefined, body, `multipart/form-data; boundary=${boundary}`);
 		},
 		getBytes: requestBytes,
 		mcp: (access, message) => request(access, 'POST', '/mcp', undefined, jsonBody(message), 'application/json'),

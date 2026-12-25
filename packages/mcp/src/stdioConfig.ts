@@ -17,9 +17,13 @@ export interface StdioConfig {
 	timezone: string;
 	// NOTESTEAD_ALLOW_PERMANENT_DELETE (R-S4 §1): true lets delete_tag and a permanent delete_notebook run. Default false.
 	allowPermanentDelete: boolean;
+	// NOTESTEAD_MAX_ATTACHMENT_BYTES (R-M4 §6, L35): decoded bytes of an attach_file; digits only, 1 to 7 340 032, default 7 340 032.
+	maxAttachmentBytes: number;
 }
 
-export const stdioEnvNames = { url: 'NOTESTEAD_DATA_API_URL', token: 'NOTESTEAD_DATA_API_TOKEN', tokenFile: 'NOTESTEAD_DATA_API_TOKEN_FILE', allowRemoteLinks: 'NOTESTEAD_ALLOW_REMOTE_LINKS', timezone: 'NOTESTEAD_TIMEZONE', allowPermanentDelete: 'NOTESTEAD_ALLOW_PERMANENT_DELETE' } as const;
+export const maxAttachmentBytesLimit = 7_340_032;
+
+export const stdioEnvNames = { url: 'NOTESTEAD_DATA_API_URL', token: 'NOTESTEAD_DATA_API_TOKEN', tokenFile: 'NOTESTEAD_DATA_API_TOKEN_FILE', allowRemoteLinks: 'NOTESTEAD_ALLOW_REMOTE_LINKS', timezone: 'NOTESTEAD_TIMEZONE', allowPermanentDelete: 'NOTESTEAD_ALLOW_PERMANENT_DELETE', maxAttachmentBytes: 'NOTESTEAD_MAX_ATTACHMENT_BYTES' } as const;
 
 const stripOneNewline = (text: string): string => {
 	if (text.endsWith('\r\n')) return text.slice(0, -2);
@@ -67,6 +71,15 @@ const parseTimezone = (raw: string | undefined, name: string): string => {
 	return zone;
 };
 
+const parseAttachmentCap = (raw: string | undefined, name: string): number => {
+	if (raw === undefined) return maxAttachmentBytesLimit;
+	const message = `${name} must be a whole number of bytes from 1 to ${maxAttachmentBytesLimit}`;
+	if (!/^[0-9]{1,9}$/.test(raw)) throw new StdioConfigError(message);
+	const value = Number(raw);
+	if (value < 1 || value > maxAttachmentBytesLimit) throw new StdioConfigError(message);
+	return value;
+};
+
 export const loadStdioConfig = (env: NodeJS.ProcessEnv, readFile: (path: string) => string = p => readFileSync(p, 'utf8')): StdioConfig => {
 	const { url, token, tokenFile } = stdioEnvNames;
 	const dataApiUrl = parseDataApiUrl(env[url]);
@@ -89,5 +102,5 @@ export const loadStdioConfig = (env: NodeJS.ProcessEnv, readFile: (path: string)
 		throw new StdioConfigError(`the Data API token is required: set ${token} or ${tokenFile}`);
 	}
 	if (!/^[\x21-\x7e]+$/.test(value)) throw new StdioConfigError(`${source} ${tokenRule}${source === tokenFile ? ' (one trailing newline is allowed)' : ''}`);
-	return { dataApiUrl, token: value, allowRemoteLinks: parseFlag(env[stdioEnvNames.allowRemoteLinks], stdioEnvNames.allowRemoteLinks), timezone: parseTimezone(env[stdioEnvNames.timezone], stdioEnvNames.timezone), allowPermanentDelete: parseFlag(env[stdioEnvNames.allowPermanentDelete], stdioEnvNames.allowPermanentDelete) };
+	return { dataApiUrl, token: value, allowRemoteLinks: parseFlag(env[stdioEnvNames.allowRemoteLinks], stdioEnvNames.allowRemoteLinks), timezone: parseTimezone(env[stdioEnvNames.timezone], stdioEnvNames.timezone), allowPermanentDelete: parseFlag(env[stdioEnvNames.allowPermanentDelete], stdioEnvNames.allowPermanentDelete), maxAttachmentBytes: parseAttachmentCap(env[stdioEnvNames.maxAttachmentBytes], stdioEnvNames.maxAttachmentBytes) };
 };

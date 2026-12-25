@@ -232,7 +232,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	syncRef.seam = syncSeam;
 	const mcp = config.mcpEnabled ? createMcpServer({
 		dataApi: (fn, o) => strategy.withApi(fn, o),
-		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, allowRemoteLinks: config.mcpAllowRemoteLinks, allowPermanentDelete: config.mcpAllowPermanentDelete, timezone: config.mcpTimezone, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
+		config: { token: config.mcpToken, allowedOrigins: config.mcpAllowedOrigins, readOnly: config.mcpReadOnly, allowRemoteLinks: config.mcpAllowRemoteLinks, allowPermanentDelete: config.mcpAllowPermanentDelete, maxAttachmentBytes: config.mcpMaxAttachmentBytes, timezone: config.mcpTimezone, callsPerMinute: config.mcpRateLimitCalls, writesPerMinute: config.mcpRateLimitWrites },
 		log,
 		budget,
 		passthrough: config.mcpPassthrough,

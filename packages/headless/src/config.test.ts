@@ -54,6 +54,7 @@ describe('config', () => {
 			mcpTimezoneFrom: 'process',
 			mcpPassthrough: true,
 			mcpSyncWaitMaxS: 90,
+			mcpMaxAttachmentBytes: 7_340_032,
 			mcpRateLimitCalls: 60,
 			mcpRateLimitWrites: 10,
 		});

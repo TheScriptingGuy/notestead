@@ -29,6 +29,18 @@ and the Firefox characterisation (25) keep their limits. CI-T-02 keeps the E2E s
 - **Added since (continued):** `tests/contract/m4-s7/` (about 2 min on CI, QA's estimate) went to shard `b`, because `a` took more on the last run (about 46 against 42 min).
 - **Added since (continued):** `tests/contract/m4-s3/` (2 to 3 min, QA's estimate) went to shard `b`: on the last run `a` took about 46 min and `b` about 44, so `b` is still the lower one.
 - **Added since (continued):** `tests/contract/m4-s4/` (4 to 6 min, QA's estimate) went to shard `a`: on the last run `a` took about 46 min and `b` about 47 (the job times, which include setup), so `a` is the lower one. Both shards are about 23 min under the 70 min trigger; the next additions should be checked against the measured step times, not these job times.
+- **Shard `c` (M4-S5).** `tests/contract/m4-s5/` has two files, `attach-trash` (5 to 7 min) and `e2ee-device` (15 to 18 min), 20 to 25 min in all (QA's estimate).
+  - **Measured contract steps** (the step "Contract layer", not job times):
+
+    | Run | a x64 | a arm64 | b x64 | b arm64 |
+    |---|---|---|---|---|
+    | main `8d0e9cc`, e2e 51816954017 | 45.5 | 38.2 | 41.9 | 37.2 |
+    | S4 `2226e7f`, e2e 51825529625 | 41.0 | 43.4 | 41.0 | 36.9 |
+
+    The worst measured step is 45.5 min. Run to run the same shard moves by up to 5 min.
+  - **Projection without `c`.** About 46 min worst case, plus `m4-s4` (4 to 6 min) on `a` gives about 52, and `m4-s3` and `m4-s7` (about 5 min together) on `b` gives about 47. Adding both m4-s5 files to `a` gives about 77, over the 70 min trigger. Splitting them (`e2ee-device` to `b`, `attach-trash` to `a`) gives about 65 and 59: under 70, but with 5 min of headroom against a 5 min run-to-run spread, and none for M4-S8 or S9.
+  - **The change:** a third shard `c` with `m4-s5/` and `m3-s2/` (12.9 min on arm64, the largest directory of `a` that fits). Projection: `a` about 39, `b` about 47, `c` about 38 min (25 + 13), each under the 70 min trigger by 23 min or more, and within the 15 min rule (the widest gap is 9 min). The shard job runs in parallel, so the run's wall time is unchanged; it costs two more runners per run and about 1.5 min of setup in `c`.
+  - To add a shard: a name in `.github/contract-shards.json` and in the `shard:` list of `e2e.yml`. The check, the W1 rule and the `results` job read the map, so a mismatch fails.
 - **Per-directory arm64 times** (s): `m3-s2` 772, `m3-s3` 558, `m3-s6` 499, `m3-s8` 444, `m1-s5` 396, `m3-s4` 332, `m4-s1b` 309, `m3-f4` 251.
 
 ## Per-shard measurement plan (M4-CI1-AC2)

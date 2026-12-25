@@ -68,11 +68,12 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 		if (response.status === 404) return null;
 		return ok('GET', path, response).json as Record<string, unknown>;
 	};
-	const noteFields = 'id,title,body,parent_id,is_todo,todo_completed,created_time,updated_time,is_conflict,deleted_time';
-	const loadNote = async (api: ApiAccess, id: string, fields = noteFields): Promise<Record<string, unknown>> => {
+	const noteFields = 'id,title,body,parent_id,is_todo,todo_completed,created_time,updated_time,is_conflict,conflict_original_id,deleted_time';
+	// `allowConflict`: read_note and delete_note serve a (live) conflict copy (R-S5 §3); every other tool treats a copy as not found.
+	const loadNote = async (api: ApiAccess, id: string, fields = noteFields, allowConflict = false): Promise<Record<string, unknown>> => {
 		const note = isItemId(id) ? await getItem(api, `/notes/${id}`, fields) : null;
 		const deleted = typeof note?.deleted_time === 'number' && note.deleted_time > 0;
-		if (!note || note.is_conflict === 1 || deleted) throw new ToolError(`Note not found: ${shown(id)}`);
+		if (!note || (note.is_conflict === 1 && !allowConflict) || deleted) throw new ToolError(`Note not found: ${shown(id)}`);
 		return note;
 	};
 	const requireFolder = async (api: ApiAccess, id: string, text: string): Promise<void> => {
@@ -96,7 +97,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 
 	const readNote: Run = async (args, api) => {
 		const id = requireString(args, 'id');
-		const note = await loadNote(api, id);
+		const note = await loadNote(api, id, noteFields, true);
 		const parent = typeof note.parent_id === 'string' && isItemId(note.parent_id) ? await getItem(api, `/folders/${note.parent_id}`, 'id,title') : null;
 		const full = String(note.body ?? '');
 		const offset = Math.max(0, optionalInt(args, 'offset') ?? 0);
@@ -107,6 +108,8 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 			id: note.id, title: note.title, body, body_length: full.length, body_offset: offset, body_returned_chars: body.length, has_more: end < full.length,
 			notebook_id: note.parent_id, notebook_title: parent ? parent.title : null, tags: await noteTags(api, id),
 			is_todo: !!note.is_todo, todo_completed: !!note.todo_completed, created_time: note.created_time ?? null, updated_time: note.updated_time ?? null,
+			// R-S5 §3: a conflict copy says what it is, so the model can tell the user.
+			...(note.is_conflict === 1 ? { is_conflict: true, conflict_original_id: note.conflict_original_id ?? null } : {}),
 		});
 	};
 
@@ -115,7 +118,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 		if (!isItemId(id)) throw new ToolError(`Invalid ID: ${shown(id)}`);
 		const meta = await getItem(api, `/resources/${id}`, 'id,mime,size,encryption_applied');
 		if (!meta) throw new ToolError(`Resource not found: ${id}`);
-		if (meta.encryption_applied === 1) throw new ToolError(`Resource is encrypted: ${id}`);
+		if (meta.encryption_applied === 1) throw new ToolError(encryptedText('Attachment', id));
 		const mime = String(meta.mime ?? '');
 		if (!imageMimes.has(mime)) throw new ToolError(notAnImageText(id));
 		const size = Number(meta.size);
@@ -315,7 +318,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 
 	const deleteNote: Run = async (args, api) => {
 		const id = requireString(args, 'id');
-		await loadNote(api, id, 'id,deleted_time,is_conflict');
+		await loadNote(api, id, 'id,deleted_time,is_conflict', true);
 		// To the trash: no `permanent` (CLAUDE.md).
 		ok('DELETE', '/notes/:id', await client.delete(api, `/notes/${id}`));
 		return json({ id, trashed: true });

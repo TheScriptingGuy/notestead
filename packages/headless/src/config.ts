@@ -40,6 +40,8 @@ export interface SupervisorConfig {
 	mcpPassthrough: boolean;
 	// Whole seconds; validated whether or not MCP is on.
 	mcpSyncWaitMaxS: number;
+	// MCP_MAX_ATTACHMENT_BYTES (ADR-0004 R-M4 §6, L35): decoded bytes of an attach_file; default and maximum 7 340 032 (7 MiB).
+	mcpMaxAttachmentBytes: number;
 	mcpRateLimitCalls: number;
 	mcpRateLimitWrites: number;
 }
@@ -64,6 +66,17 @@ export const parseSeconds = (env: NodeJS.ProcessEnv, name: keyof typeof settingR
 	if (!/^[0-9]{1,9}$/.test(raw)) throw new ConfigError(`${name} must be a whole number of seconds from ${min} to ${max}`);
 	const value = Number(raw);
 	if (value < min || value > max) throw new ConfigError(`${name} must be a whole number of seconds from ${min} to ${max}`);
+	return value;
+};
+
+// R-M4 §6: the attachment cap of attach_file. Digits only, 1 to 7 340 032 (base64 of that fits MCP's 10 MiB request cap). The message names the setting, never the value.
+export const attachmentCapBytes = { default: 7_340_032, min: 1, max: 7_340_032 } as const;
+export const parseAttachmentCap = (raw: string | undefined, name: string): number => {
+	if (raw === undefined) return attachmentCapBytes.default;
+	const message = `${name} must be a whole number of bytes from ${attachmentCapBytes.min} to ${attachmentCapBytes.max}`;
+	if (!/^[0-9]{1,9}$/.test(raw)) throw new ConfigError(message);
+	const value = Number(raw);
+	if (value < attachmentCapBytes.min || value > attachmentCapBytes.max) throw new ConfigError(message);
 	return value;
 };
 
@@ -230,6 +243,7 @@ export const loadConfig = (
 		...parseTimezone(env),
 		mcpPassthrough: parseSwitchDefaultOn(env, 'MCP_PASSTHROUGH'),
 		mcpSyncWaitMaxS: parseSeconds(env, 'MCP_SYNC_WAIT_MAX'),
+		mcpMaxAttachmentBytes: parseAttachmentCap(env.MCP_MAX_ATTACHMENT_BYTES, 'MCP_MAX_ATTACHMENT_BYTES'),
 		mcpRateLimitCalls: parseRateLimit(env, 'MCP_RATE_LIMIT_CALLS', 60),
 		mcpRateLimitWrites: parseRateLimit(env, 'MCP_RATE_LIMIT_WRITES', 10),
 	};
