@@ -7,7 +7,6 @@
   "type": "module",
   "dependencies": {
     "data-api-client": "0.0.0",
-    "entities": "4.5.0",
     "joplin": "3.7.1",
     "mcp": "0.0.0"
   }

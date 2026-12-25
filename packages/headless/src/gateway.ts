@@ -6,7 +6,7 @@
 // error from the connection is mapped to a fixed body and its own text is dropped. The write-hygiene steps of M3-S6b (body cap,
 // the `file:` guard, the re-escaping) belong between steps 2 and 3 and are not here.
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { decodeHTML } from 'entities';
+import { normaliseText } from 'data-api-client';
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { unescape as unescapeQuery } from 'node:querystring';
@@ -122,27 +122,14 @@ const guardError = (field: string): string => JSON.stringify({ error: `POST /not
 const unreadableError = (field: string): string => JSON.stringify({ error: `POST /notes: the gateway cannot check ${field} for "file:" (too deeply nested); create the note without ${field}, then set it with PUT /notes/:id` });
 const multipartNoteError = '{"error":"POST /notes through the gateway takes a JSON body"}';
 
-const guardRounds = 16;
-
-// ADR-0003 A16 §2: one round removes what some upstream stage may delete (backslashes, whitespace, control and format characters),
-// decodes HTML character references, percent-decodes (never throws: invalid UTF-8 becomes U+FFFD), and removes again.
-const removeDeletable = (text: string): string => text.replace(/[\\\s\p{Cc}\p{Cf}]/gu, '');
-const percentDecode = (text: string): string => text.replace(/(?:%[0-9a-fA-F]{2})+/g, run => Buffer.from(run.replace(/%/g, ''), 'hex').toString('utf8'));
-const guardRound = (text: string): string => removeDeletable(percentDecode(decodeHTML(removeDeletable(text))));
-
 type TextCheck = 'clean' | 'file' | 'unreadable';
 
-// A16 §2: rounds until the text stops changing; `file:` (ASCII case-insensitive) in any round's result refuses. A text that still changes in
-// the 16th round can't be shown clean.
+// A16 §2 (the shared normaliser, data-api-client): rounds until the text stops changing; `file:` (ASCII case-insensitive) in any round's
+// result refuses. A text that still changes in the 16th round can't be shown clean.
 const checkText = (text: string): TextCheck => {
-	let current = text;
-	for (let round = 1; round <= guardRounds; round++) {
-		const next = guardRound(current);
-		if (next.toLowerCase().includes('file:')) return 'file';
-		if (next === current) return 'clean';
-		current = next;
-	}
-	return 'unreadable';
+	const result = normaliseText(text, next => next.toLowerCase().includes('file:'));
+	if (result.stopped) return 'file';
+	return result.settled ? 'clean' : 'unreadable';
 };
 
 // A14 §7, A16 §3: the first guarded field that can form `file:` (or can't be checked), as the answer's body; undefined when none can or the

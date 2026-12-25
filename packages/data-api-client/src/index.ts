@@ -6,6 +6,8 @@
 import { toAsciiJson } from './asciiJson.ts';
 
 export { toAsciiJson };
+export { decodeHtmlReferences, normaliseRound, normaliseText, normaliserRounds } from './urlNormaliser.ts';
+export type { Normalised } from './urlNormaliser.ts';
 
 export interface ApiAccess {
 	baseUrl: string;
@@ -64,6 +66,26 @@ export class DataApiHttpError extends DataApiError {
 		this.error = error;
 	}
 }
+
+// M4-AC8 (ADR-0008): `POST /notes` copies `file:` and `http(s):` images named in these fields into the profile (upstream's route), so the client
+// never sends it any of them, whoever asks. A note's body goes by `PUT /notes/:id`, which never downloads. The message names the field, never its value.
+export class PostNotesBodyError extends DataApiError {
+	public readonly field: string;
+
+	public constructor(field: string) {
+		super(`Data API POST /notes: the client does not send "${field}" with POST /notes (that route downloads the files it names); create the note without it, then set it with PUT /notes/:id`);
+		this.field = field;
+	}
+}
+
+const postNotesForbidden = ['body', 'body_html', 'image_data_url', 'base_url'] as const;
+const isNotesPath = (path: string): boolean => path === '/notes' || path.startsWith('/notes/');
+
+// Throws before anything is sent when `json` (an object) has one of the forbidden keys, whatever its value.
+const refuseNoteBody = (path: string, json: unknown): void => {
+	if (!isNotesPath(path) || typeof json !== 'object' || json === null) return;
+	for (const field of postNotesForbidden) if (Object.hasOwn(json, field)) throw new PostNotesBodyError(field);
+};
 
 // The `error` string of a response that carries one, else undefined.
 export const errorOf = (response: DataApiResponse): string | undefined => {
@@ -142,10 +164,14 @@ export const createDataApiClient = (options: DataApiClientOptions = {}): DataApi
 	const jsonBody = (value: unknown): string => toAsciiJson(value);
 	return {
 		get: (access, path, query) => request(access, 'GET', path, query),
-		post: (access, path, json, query) => request(access, 'POST', path, query, jsonBody(json), 'application/json'),
+		post: async (access, path, json, query) => {
+			refuseNoteBody(path, json);
+			return request(access, 'POST', path, query, jsonBody(json), 'application/json');
+		},
 		put: (access, path, json, query) => request(access, 'PUT', path, query, jsonBody(json), 'application/json'),
 		delete: (access, path, query) => request(access, 'DELETE', path, query),
-		postMultipart: (access, path, parts) => {
+		postMultipart: async (access, path, parts) => {
+			refuseNoteBody(path, parts.props);
 			const form = new FormData();
 			form.append('props', jsonBody(parts.props));
 			form.append('data', new Blob([parts.file.data as Uint8Array<ArrayBuffer>], { type: parts.file.mime }), parts.file.name);

@@ -48,6 +48,7 @@ describe('config', () => {
 			mcpToken: '',
 			mcpAllowedOrigins: [],
 			mcpReadOnly: false,
+			mcpAllowRemoteLinks: false,
 			mcpPassthrough: true,
 			mcpSyncWaitMaxS: 90,
 			mcpRateLimitCalls: 60,

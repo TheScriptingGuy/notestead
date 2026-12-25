@@ -8,7 +8,10 @@
 import { DataApiHttpError } from 'data-api-client';
 import type { ApiAccess, DataApiClient, DataApiResponse } from 'data-api-client';
 import { allItems, encryptedListItem, failure } from './encryptedGuard.ts';
-import { ToolError } from './sdkServer.ts';
+import { partialRefusal } from './bodyGuard.ts';
+import { PartialSuccess, ToolError } from './sdkServer.ts';
+import type { SanitizerOptions } from './sanitizer.ts';
+import { changesBody, computeUpdatedBody, isPartial } from './updateBody.ts';
 import type { ToolResult } from './sdkServer.ts';
 import { isItemId } from './toolTable.ts';
 
@@ -48,7 +51,7 @@ const stringList = (args: Args, name: string): string[] => {
 	return value as string[];
 };
 
-export const createFallback = (client: DataApiClient): Record<string, Run> => {
+export const createFallback = (client: DataApiClient, sanitizer: SanitizerOptions): Record<string, Run> => {
 	const ok = (method: string, path: string, response: DataApiResponse): DataApiResponse => {
 		if (response.status < 200 || response.status >= 300) throw failure(method, path, response.status, response);
 		return response;
@@ -159,7 +162,15 @@ export const createFallback = (client: DataApiClient): Record<string, Run> => {
 		// Metadata only: the body never goes with POST /notes.
 		const created = ok('POST', '/notes', await client.post(api, '/notes', { title, parent_id: parent, is_todo: isTodo ? 1 : 0 })).json as Record<string, unknown>;
 		if (!isItemId(created.id)) throw new DataApiHttpError('POST', '/notes', 200);
-		if (body !== '') ok('PUT', '/notes/:id', await client.put(api, `/notes/${created.id}`, { body }));
+		if (body !== '') {
+			const noteId = created.id;
+			try {
+				ok('PUT', '/notes/:id', await client.put(api, `/notes/${noteId}`, { body }));
+			} catch (error) {
+				// R-S7 §2 (M4-AC24): the note exists. It is kept, and the result says so and how to finish.
+				throw new PartialSuccess(error, reason => `Note ${noteId} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${noteId} to set the body.`);
+			}
+		}
 		return json({ id: created.id, title: created.title ?? title, notebook_id: created.parent_id ?? parent });
 	};
 
@@ -175,36 +186,13 @@ export const createFallback = (client: DataApiClient): Record<string, Run> => {
 		if (title !== undefined) patch.title = title;
 		if (moveTo !== undefined) patch.parent_id = moveTo;
 		if (completed !== undefined) patch.todo_completed = completed ? Date.now() : 0;
-		const bodyArg = optionalString(args, 'body');
-		const prepend = optionalString(args, 'prepend');
-		const append = optionalString(args, 'append');
-		const replace = args.replace_text;
-		let next = String(existing.body ?? '');
-		let bodyChanged = false;
-		if (bodyArg !== undefined) {
-			next = bodyArg;
-			bodyChanged = true;
-		} else {
-			if (prepend) {
-				next = `${prepend}${next}`;
-				bodyChanged = true;
-			}
-			if (append) {
-				next = `${next}${append}`;
-				bodyChanged = true;
-			}
-			if (replace !== undefined) {
-				const op = replace as { find?: unknown; replace?: unknown } | null;
-				if (typeof op !== 'object' || op === null || typeof op.find !== 'string' || (op.replace !== undefined && typeof op.replace !== 'string')) throw new ToolError('"replace_text" must be an object with "find" and "replace" strings');
-				if (!op.find) throw new ToolError('"replace_text.find" must not be empty');
-				const first = next.indexOf(op.find);
-				if (first < 0) throw new ToolError('replace_text: "find" string not found in body');
-				if (next.indexOf(op.find, first + 1) >= 0) throw new ToolError('replace_text: "find" string appears more than once; pass more context to make it unique');
-				next = `${next.slice(0, first)}${op.replace ?? ''}${next.slice(first + op.find.length)}`;
-				bodyChanged = true;
-			}
+		if (changesBody(args)) {
+			const next = computeUpdatedBody(String(existing.body ?? ''), args);
+			// R-S7 §1: a partial operation is judged on the targets it adds to the stored body; a full `body` was judged before the call.
+			const refused = isPartial(args) ? partialRefusal(String(existing.body ?? ''), next, sanitizer) : undefined;
+			if (refused !== undefined) throw new ToolError(refused);
+			patch.body = next;
 		}
-		if (bodyChanged) patch.body = next;
 		if (Object.keys(patch).length === 0) return json({ id, updated_time: existing.updated_time });
 		const saved = ok('PUT', '/notes/:id', await client.put(api, `/notes/${id}`, patch)).json as Record<string, unknown>;
 		return json({ id, updated_time: saved.updated_time });
@@ -229,29 +217,48 @@ export const createFallback = (client: DataApiClient): Record<string, Run> => {
 			known ??= new Map((await allItems(client, api, '/tags', { fields: 'id,title' })).map(t => [String(t.title).toLowerCase(), String(t.id)]));
 			return known;
 		};
+		// The work, in order: adds, then removes. A failure after a change has been made names what was done and what was not (R-S7 §2, M4-AC24).
+		const work = [...add.map(raw => ({ remove: false, title: raw.trim() })), ...remove.map(raw => ({ remove: true, title: raw.trim() }))].filter(w => w.title !== '');
 		const added: string[] = [];
-		for (const raw of add) {
-			const title = raw.trim();
-			if (!title) continue;
-			const tags = await tagIds();
-			let tagId = tags.get(title.toLowerCase());
-			if (!tagId) {
-				const created = ok('POST', '/tags', await client.post(api, '/tags', { title })).json as Record<string, unknown>;
-				if (!isItemId(created.id)) throw new DataApiHttpError('POST', '/tags', 200);
-				tagId = created.id;
-				tags.set(title.toLowerCase(), tagId);
-			}
-			ok('POST', '/tags/:id/notes', await client.post(api, `/tags/${tagId}/notes`, { id: noteId }));
-			added.push(title);
-		}
 		const removed: string[] = [];
-		for (const raw of remove) {
-			const title = raw.trim();
-			if (!title) continue;
-			const tagId = (await tagIds()).get(title.toLowerCase());
-			if (!tagId) continue;
-			ok('DELETE', '/tags/:id/notes/:id', await client.delete(api, `/tags/${tagId}/notes/${noteId}`));
-			removed.push(title);
+		let next = 0;
+		// A tag created by this call that is not attached yet: if the call fails now, it exists (R-S7 §6).
+		let orphan: string | undefined;
+		try {
+			for (; next < work.length; next++) {
+				const { title } = work[next];
+				if (work[next].remove) {
+					const tagId = (await tagIds()).get(title.toLowerCase());
+					if (!tagId) continue;
+					ok('DELETE', '/tags/:id/notes/:id', await client.delete(api, `/tags/${tagId}/notes/${noteId}`));
+					removed.push(title);
+					continue;
+				}
+				const tags = await tagIds();
+				let tagId = tags.get(title.toLowerCase());
+				if (!tagId) {
+					const created = ok('POST', '/tags', await client.post(api, '/tags', { title })).json as Record<string, unknown>;
+					if (!isItemId(created.id)) throw new DataApiHttpError('POST', '/tags', 200);
+					tagId = created.id;
+					tags.set(title.toLowerCase(), tagId);
+					orphan = title;
+				}
+				ok('POST', '/tags/:id/notes', await client.post(api, `/tags/${tagId}/notes`, { id: noteId }));
+				added.push(title);
+				orphan = undefined;
+			}
+		} catch (error) {
+			const done = [...added, ...removed];
+			if (done.length === 0 && orphan === undefined) throw error;
+			const created = orphan;
+			// What was not tried or failed, without the tag that was created but not attached (it has its own clause).
+			const notDone = work.slice(next).map(w => w.title).filter(t => t !== created);
+			throw new PartialSuccess(error, reason => {
+				if (created === undefined) return `Tags ${done.join(', ')} were changed on note ${noteId}; ${notDone.join(', ')} were not: ${reason}. Call manage_tags again for the rest.`;
+				const others = notDone.length > 0 ? `${notDone.join(', ')} were not` : 'no other tags were';
+				if (done.length === 0) return `Tag ${created} was created but not added to note ${noteId}; ${others} changed: ${reason}. Call manage_tags again for the rest.`;
+				return `Tags ${done.join(', ')} were changed on note ${noteId}; tag ${created} was created but not added; ${others}${notDone.length > 0 ? '' : ' changed'}: ${reason}. Call manage_tags again for the rest.`;
+			});
 		}
 		return json({ note_id: noteId, added, removed, tags: await noteTags(api, noteId) });
 	};

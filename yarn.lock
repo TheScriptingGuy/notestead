@@ -4196,6 +4196,8 @@ __metadata:
 "data-api-client@npm:0.0.0, data-api-client@workspace:packages/data-api-client":
   version: 0.0.0-use.local
   resolution: "data-api-client@workspace:packages/data-api-client"
+  dependencies:
+    entities: "npm:4.5.0"
   languageName: unknown
   linkType: soft
 
@@ -5649,7 +5651,6 @@ __metadata:
   resolution: "headless@workspace:packages/headless"
   dependencies:
     data-api-client: "npm:0.0.0"
-    entities: "npm:4.5.0"
     joplin: "npm:3.7.1"
     mcp: "npm:0.0.0"
   languageName: unknown
