@@ -14,6 +14,8 @@ export interface AttemptRecord {
 	finishedAt: string;
 	result: 'ok' | 'failed';
 	error?: string;
+	// ADR-0004 R-S6 §2: the strategy's `cycle` counter when this attempt started. Cycle N is done when `lastSync.cycle >= N`.
+	cycle: number;
 }
 
 export interface SyncStatus {
@@ -30,6 +32,9 @@ export interface SyncStatus {
 	// When the Data API went down, only while it is down after the first success (A6: the /healthz `since`).
 	outageSince?: string;
 	lastAttempt?: AttemptRecord;
+	// ADR-0004 R-M4 §2, R-S6 §1: the number of the last cycle started since the supervisor started, from 0. One per attempt that writes an
+	// `AttemptRecord` after the first success (a scheduled cycle, a retry, a cycle the target check skips); the initial attempts are 0.
+	cycle: number;
 	// ADR-0003 A13 §3: when the next attempt of any kind starts, while the strategy itself knows it (the deadline of the wait before
 	// a retry): an ISO-8601 time; null while an attempt runs (serve-back included) and when stopping; absent while the strategy is
 	// idle, where the scheduler's due time applies.

@@ -44,6 +44,7 @@ export const statusBody = (status: SyncStatus, info: StatusInfo, nowMs: number =
 		syncVersion: info.syncVersion,
 		searchReady: status.searchReady,
 		...(status.outageSince ? { outageSince: status.outageSince } : {}),
+		cycle: status.cycle,
 		lastSync: status.lastAttempt ?? null,
 		lastSuccessAt: status.lastSync ?? null,
 		nextSyncAt: status.nextSyncAt ?? null,

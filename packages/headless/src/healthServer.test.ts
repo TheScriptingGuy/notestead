@@ -5,7 +5,7 @@ import type { SyncStatus } from './syncStrategy.ts';
 
 const info = { cliVersion: '3.7.1', syncVersion: 3 };
 // The three fields every snapshot carries (ADR-0003 A13 §2: nothing measured yet).
-const idle = { queuedRequests: 0, outageMsP50: null, outageMsP95: null };
+const idle = { queuedRequests: 0, outageMsP50: null, outageMsP95: null, cycle: 0 };
 
 describe('health server', () => {
 	let server: Server;
@@ -50,17 +50,17 @@ describe('health server', () => {
 	test('answers GET /status with the full fact: state, nulls until known, our own labels (A13)', async () => {
 		// Nothing known yet: every key without `?` is present (null), `reason` and `outageSince` are absent.
 		expect(JSON.parse((await get('/status')).body)).toEqual({
-			state: 'starting', apiUp: false, cliVersion: '3.7.1', syncVersion: 3, searchReady: false,
+			state: 'starting', apiUp: false, cliVersion: '3.7.1', syncVersion: 3, searchReady: false, cycle: 0,
 			lastSync: null, lastSuccessAt: null, nextSyncAt: null, queuedRequests: 0, outageMsP50: null, outageMsP95: null,
 		});
-		const attempt = { startedAt: '2026-10-05T18:15:00.000Z', finishedAt: '2026-10-05T18:15:02.000Z', result: 'failed' as const, error: 'target:auth:403' };
+		const attempt = { startedAt: '2026-10-05T18:15:00.000Z', finishedAt: '2026-10-05T18:15:02.000Z', result: 'failed' as const, error: 'target:auth:403', cycle: 1 };
 		const outageSince = new Date(Date.now() - 1_000).toISOString();
 		status = {
 			state: 'cycling', lastSync: '2026-10-05T18:00:00.000Z', apiUp: false, searchReady: false, outageSince, lastAttempt: attempt,
-			nextSyncAt: '2026-10-05T18:15:03.000Z', queuedRequests: 2, outageMsP50: 15_000, outageMsP95: 20_001,
+			nextSyncAt: '2026-10-05T18:15:03.000Z', queuedRequests: 2, cycle: 1, outageMsP50: 15_000, outageMsP95: 20_001,
 		};
 		expect(JSON.parse((await get('/status')).body)).toEqual({
-			state: 'syncing', apiUp: false, cliVersion: '3.7.1', syncVersion: 3, searchReady: false, outageSince,
+			state: 'syncing', apiUp: false, cliVersion: '3.7.1', syncVersion: 3, searchReady: false, outageSince, cycle: 1,
 			lastSync: attempt, lastSuccessAt: '2026-10-05T18:00:00.000Z', nextSyncAt: '2026-10-05T18:15:03.000Z', queuedRequests: 2, outageMsP50: 15_000, outageMsP95: 20_001,
 		});
 		// `reason` exactly while degraded, the same as /healthz's.
