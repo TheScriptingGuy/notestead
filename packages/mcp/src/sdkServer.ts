@@ -43,6 +43,8 @@ export interface McpTool {
 	// A tool that changes data: hidden by `readOnly`, counted by the writes limit, run with `withApi(fn, { write: true })`.
 	write: boolean;
 	run: (args: Record<string, unknown>, api: ApiAccess) => Promise<ToolResult>;
+	// A tool that never touches the Data API (the sync tools): it runs without a `dataApi` call, so it never holds a token or waits for a cycle.
+	local?: (args: Record<string, unknown>) => Promise<ToolResult>;
 }
 
 export interface CallOptions {
@@ -66,6 +68,9 @@ export interface SdkServerOptions {
 	log: (line: string) => void;
 	// ADR-0004 R-S2 §5: the first part of a refusal's text, or undefined when the error is not one the caller recognises.
 	describeRefusal?: (error: unknown) => string | undefined;
+	// ADR-0004 R-S6 §5: the text of the write-result item (`{"synced":false,"next_sync_eta":...}`), read after a write tool's call has settled.
+	// Absent (stdio): write results carry no item.
+	writeResultItem?: () => string;
 }
 
 export const refusalSuffix = '. Nothing was changed.';
@@ -83,7 +88,11 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 		if (options.readOnly && tool.write) return { content: [{ type: 'text', text: 'This Notestead MCP server is read-only (MCP_READ_ONLY); nothing was changed.' }], isError: true };
 		const args = request.params.arguments ?? {};
 		try {
-			return { ...await options.dataApi(api => tool.run(args, api), { write: tool.write, ...tool.callOptions?.(args) }) };
+			if (tool.local) return { ...await tool.local(args) };
+			const result = { ...await options.dataApi(api => tool.run(args, api), { write: tool.write, ...tool.callOptions?.(args) }) };
+			// After the call has settled: the debounce is armed in `withApi`'s `finally` (R-M4 §4), and the item names the cycle it will start.
+			if (tool.write && result.isError !== true && options.writeResultItem) return { ...result, content: [...result.content, { type: 'text', text: options.writeResultItem() }] };
+			return result;
 		} catch (error) {
 			if (error instanceof ToolError) return { content: [{ type: 'text', text: error.message }], isError: true };
 			options.log(`MCP tool ${tool.name} failed: ${error instanceof Error ? error.name : 'error'}`);

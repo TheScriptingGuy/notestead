@@ -15,6 +15,7 @@ import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { createDataApiClient } from 'data-api-client';
 import { createLimiter } from './rateLimit.ts';
 import { createRegistry } from './registry.ts';
+import { syncTools } from './syncTools.ts';
 import { createSdkServer } from './sdkServer.ts';
 import type { InFlightBudget, McpConfig, McpTool, WithApi } from './sdkServer.ts';
 
@@ -34,7 +35,19 @@ export interface McpServerOptions {
 	passthrough?: boolean;
 	// ADR-0004 R-S2 §5: what the supervisor knows about its gate's refusals. The text of a refusal it recognises, else undefined.
 	describeRefusal?: (error: unknown) => string | undefined;
+	// ADR-0004 R-S6 §1: the supervisor's sync seam. With it the server lists `sync_now` and `sync_status` and ends every successful write
+	// result with `{synced, next_sync_eta}`; without it (stdio) there is neither.
+	sync?: McpSync;
 	now?: () => number;
+}
+
+export interface McpSync {
+	// GET /status's body now.
+	status: () => Record<string, unknown>;
+	// sync_now's result object.
+	syncNow: (wait: boolean) => Promise<Record<string, unknown>>;
+	// When the cycle that will carry a write just made is due (ISO-8601).
+	nextSyncEta: () => string | null;
 }
 
 export interface McpServerHandle {
@@ -104,11 +117,12 @@ export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 	const { config, budget } = options;
 	const now = options.now ?? Date.now;
 	const s2 = createRegistry({ client: createDataApiClient(), passthrough: options.passthrough ?? true, dataApi: options.dataApi, log: options.log });
-	const currentTools = (): McpTool[] => options.tools ?? s2.tools();
+	const sync = options.sync;
+	const currentTools = (): McpTool[] => options.tools ?? (sync ? [...s2.tools(), ...syncTools(sync)] : s2.tools());
 	const calls = createLimiter(config.callsPerMinute);
 	const writes = createLimiter(config.writesPerMinute);
 
-	const sdkServer = (): Server => createSdkServer({ tools: currentTools(), readOnly: config.readOnly, dataApi: options.dataApi, log: options.log, describeRefusal: options.describeRefusal });
+	const sdkServer = (): Server => createSdkServer({ tools: currentTools(), readOnly: config.readOnly, dataApi: options.dataApi, log: options.log, describeRefusal: options.describeRefusal, ...(sync ? { writeResultItem: () => JSON.stringify({ synced: false, next_sync_eta: sync.nextSyncEta() }) } : {}) });
 
 	// The rate limits (R-S1a §3): every tools/call counts, a known write tool counts a second time; a batch is judged as a whole.
 	const rateLimited = (parsed: unknown): number | null => {
