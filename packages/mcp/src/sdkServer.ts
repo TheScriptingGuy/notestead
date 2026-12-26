@@ -115,7 +115,7 @@ const idArguments = (args: Record<string, unknown>): string[] => {
 	while (stack.length > 0) {
 		const value = stack.pop();
 		if (Array.isArray(value)) {
-			for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
+			for (let i = value.length - 1; i >= 0; i--) if (typeof value[i] === 'object' && value[i] !== null) stack.push(value[i]);
 		} else if (typeof value === 'object' && value !== null) {
 			const entries = Object.entries(value);
 			for (const [key, v] of entries) if ((key === 'id' || key.endsWith('_id')) && isItemId(v) && !ids.includes(v)) ids.push(v);

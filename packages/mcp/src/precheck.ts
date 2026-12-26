@@ -62,15 +62,24 @@ const words = (types: string[]): string => {
 };
 
 // Does `value` fit `schema`? The first failing value, in argument order, depth first. Recursion follows the schema, which is finite, never the data.
-const conforms = (value: unknown, schema: Schema, path: string): string | undefined => {
+// A name is built only when something fails, so a long list costs no allocation per item (R-S9 review C1).
+const conforms = (value: unknown, schema: Schema, path: string, index = -1): string | undefined => {
 	const types = typesOf(schema);
 	if (types === undefined) return undefined;
-	if (!types.some(t => matches(t, value))) return `Argument ${path} must be ${words(types)}.${done}`;
+	let fits = false;
+	for (const t of types) {
+		if (matches(t, value)) {
+			fits = true;
+			break;
+		}
+	}
+	if (!fits) return `Argument ${index >= 0 ? `${path}[${index}]` : path} must be ${words(types)}.${done}`;
 	if (Array.isArray(value)) {
 		const items = asSchema(schema.items);
 		if (items) {
+			const here = index >= 0 ? `${path}[${index}]` : path;
 			for (let i = 0; i < value.length; i++) {
-				const bad = conforms(value[i], items, `${path}[${i}]`);
+				const bad = conforms(value[i], items, here, i);
 				if (bad !== undefined) return bad;
 			}
 		}
@@ -80,7 +89,7 @@ const conforms = (value: unknown, schema: Schema, path: string): string | undefi
 			for (const [key, sub] of Object.entries(properties)) {
 				const child = asSchema(sub);
 				if (!Object.hasOwn(value, key) || !child) continue;
-				const bad = conforms(value[key], child, `${path}.${key}`);
+				const bad = conforms(value[key], child, `${index >= 0 ? `${path}[${index}]` : path}.${key}`);
 				if (bad !== undefined) return bad;
 			}
 		}
@@ -129,6 +138,23 @@ const contentCheck = (schema: Schema, args: Args): string | undefined => {
 			if (refused !== undefined) return refused;
 		} else if (Array.isArray(value)) {
 			const items = asSchema(node?.items);
+			// A list of strings is scanned in place, in order: no entry and no name per item (R-S9 review C1).
+			let onlyStrings = true;
+			for (let i = 0; i < value.length; i++) {
+				if (typeof value[i] !== 'string') {
+					onlyStrings = false;
+					break;
+				}
+			}
+			if (onlyStrings) {
+				for (let i = 0; i < value.length; i++) {
+					const text = value[i] as string;
+					if (text.length === 0) continue;
+					const refused = bad(text, node ? `${name}[${i}]` : name);
+					if (refused !== undefined) return refused;
+				}
+				continue;
+			}
 			for (let i = value.length - 1; i >= 0; i--) stack.push({ value: value[i], name: node ? `${name}[${i}]` : name, schema: items });
 		} else if (isPlainObject(value)) {
 			const properties = asSchema(node?.properties);
