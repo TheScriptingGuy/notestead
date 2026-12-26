@@ -171,7 +171,8 @@ describe('M4-AC12 attach_file in packages/mcp (unit, stub Data API, both modes)'
 			const mark = u.stub.requests.length;
 			const answers = [];
 			for (const insert of ['replace', 'APPEND', '', 1]) answers.push(refusedWith(await attach(u, { note_id: nA, filename: 'i.png', content_base64: b64(Buffer.from('af09')), insert })));
-			expect({ answers, nothing: nothing(u, calls, mark) }).toEqual({ answers: [0, 1, 2, 3].map(() => ({ isError: true, text: [insertText] })), nothing: { withApi: 0, sent: [] } });
+			// QA's ruling on M4-S9 D2 (ADR-0004 R-S9 §0, §5): the type check comes first, so the number 1 gets §5's text.
+			expect({ answers, nothing: nothing(u, calls, mark) }).toEqual({ answers: [...[0, 1, 2].map(() => ({ isError: true, text: [insertText] })), { isError: true, text: ['Argument insert must be a string. Nothing was changed.'] }], nothing: { withApi: 0, sent: [] } });
 		});
 
 		test(`af10 (${mode}) a missing, trashed or conflict note is "Note not found"; M4-AC22 an encrypted note is refused; no POST /resources`, async () => {

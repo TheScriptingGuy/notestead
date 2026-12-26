@@ -14,6 +14,7 @@
 //        past; no alarm will fire` (Note.needAlarm). Control: a future due date carries no warning item.
 //   td05 no due: a to-do without a due date (todo_due absent or 0), no warning.
 //   td06 a due date parseDue refuses → isError naming the value; no withApi call, no Data API request (refused before withApi, R-M4 §4).
+//        A wrong JSON type (`true`) is refused by R-S9 §5 first, naming the property, never the value (M4-S9 D1).
 //   td07 an unknown notebook_id → isError `Notebook not found: <id>`; no POST /notes (REST would make a note in a notebook that doesn't exist).
 //   td08 M4-AC22: create_todo into a still-encrypted notebook → A10 §3's Notebook text; set_todo_due and set_todo_completed on a
 //        still-encrypted note → its Note text; no write request. NEG: a decrypted note with an empty title and body is changed.
@@ -185,7 +186,8 @@ describe('M4-AC5, M4-AC6 the to-do tools in packages/mcp (unit, stub Data API, b
 				const a = await tool(s, 'create_todo', { title: 'td06', notebook_id: folder, due });
 				out.push({ due, isError: a.result?.isError === true, names: texts(a).join('\n').includes(String(due)), withApi: s.calls.length - calls, sent: sent(s, mark) });
 			}
-			expect(out).toEqual(['tomorrow at nine', '2027-02-30T09:00', -1, true].map(due => ({ due, isError: true, names: true, withApi: 0, sent: [] })));
+			// QA's ruling on M4-S9 D1 (ADR-0004 R-S9 §5): a wrong JSON type is refused first, naming the property, never the value.
+			expect(out).toEqual(['tomorrow at nine', '2027-02-30T09:00', -1, true].map(due => ({ due, isError: true, names: due !== true, withApi: 0, sent: [] })));
 		});
 
 		test(`td07 (${mode}) an unknown notebook_id → "Notebook not found: <id>"; no POST /notes`, async () => {

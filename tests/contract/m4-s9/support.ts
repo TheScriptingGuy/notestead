@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { registerDataApiToken } from '../../support/dataApiTokens.ts';
-import { answerLeaks, auditProblems, blobLeaks, isHexId, recipes, rowBoundMs, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
+import { answerLeaks, auditLines, auditProblems, blobLeaks, createdIdOf, isHexId, recipes, rowBoundMs, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
 import type { Fixture, Need, SecretValue } from '../../support/m4s9Hostile.ts';
 import type { Secret, User } from '../support/headless.ts';
 import { apiBytes, items } from '../m3-s3/support.ts';
@@ -260,6 +260,9 @@ export interface RowSpec {
 	cliWrites?: boolean;
 	// Read the CLI's request log around the call (behind the settledClipper barrier): a `permanent=1` delete is a problem.
 	permanentCheck?: boolean;
+	// A JSON-RPC batch of `tool` calls with these arguments (QA's ruling on D5): the audit judge expects no line at all (the batch refused
+	// whole, no tool reached) or one line per call, each with its call's ids.
+	batch?: Record<string, unknown>[];
 }
 
 export interface RowResult {
@@ -323,10 +326,24 @@ export const runRow = async (ctx: Ctx, spec: RowSpec): Promise<RowResult> => {
 		if (permanentDeletes(r) !== permanentBefore) problems.push(`${spec.label}: the CLI received a permanent delete`);
 	}
 	// What the row made is tracked.
-	const created = json(answer).id;
-	if (ok && isHexId(created) && spec.tool.startsWith('create_')) ctx.tracked.add(spec.tool === 'create_notebook' ? `/folders/${created}` : `/notes/${created}`);
-	ctx.auditProblems.push(...auditProblems(spec.label, { tool: spec.tool, write: spec.write, ok, args: spec.args, ...(isHexId(created) && spec.tool.startsWith('create_') ? { createdId: created } : {}), content: spec.content }, r.lines.slice(lineMark)));
+	const created = createdIdOf(spec.tool, json(answer));
+	if (ok && created && spec.tool.startsWith('create_')) ctx.tracked.add(spec.tool === 'create_notebook' ? `/folders/${created}` : `/notes/${created}`);
+	if (spec.batch) ctx.auditProblems.push(...batchAuditProblems(spec.label, spec.tool, spec.batch, r.lines.slice(lineMark)));
+	else ctx.auditProblems.push(...auditProblems(spec.label, { tool: spec.tool, write: spec.write, ok, args: spec.args, ...(created ? { createdId: created } : {}), content: spec.content }, r.lines.slice(lineMark)));
 	return { answer, ok, problems, writes, ms: answer.ms, stallMs };
+};
+
+// D5: a batch's audit lines: none (the batch never reached a tool) or exactly one per call, the tool's name, the ids of the calls as a set.
+const batchAuditProblems = (label: string, tool: string, calls: Record<string, unknown>[], since: string[]): string[] => {
+	const { lines, malformed } = auditLines(since);
+	const problems: string[] = malformed > 0 ? [`${label}: ${malformed} malformed audit line(s)`] : [];
+	if (lines.length === 0) return problems;
+	if (lines.length !== calls.length) return [...problems, `${label}: ${lines.length} audit lines for a batch of ${calls.length} ${tool} calls (want 0 or ${calls.length})`];
+	const want = calls.map(c => Object.entries(c).filter(([k, v]) => (k === 'id' || k.endsWith('_id')) && isHexId(v)).map(([, v]) => String(v)).join(',')).sort();
+	const got = lines.map(l => l.ids.join(',')).sort();
+	if (lines.some(l => l.tool !== tool)) problems.push(`${label}: an audit line names another tool`);
+	if (got.join(' ') !== want.join(' ')) problems.push(`${label}: the batch's audit ids are not its calls' ids`);
+	return problems;
 };
 
 export const pathsOf = (fx: Fixture, needs: Need[]): string[] => needs.map(n => `/${pathOf[n]}/${fx[n]}`);

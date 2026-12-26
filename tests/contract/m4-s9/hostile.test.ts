@@ -66,7 +66,7 @@ import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { syncItems } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import {
-	arrayBound, arrayItems, builtInParentFields, argPath, listText, maxListItems, nulText, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
+	arrayBound, arrayItems, builtInParentFields, argPath, listText, maxListItems, nulText, topProps, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
 	hugeFieldBytes, hugeOf, idInjectionValues, idKinds, inventoryOf, logLeaks, marker, mcpCapBytes, nestedJsonTitleFields, nestedJsonTitles, nestingDepth,
 	nonStringFields, planProblems, recipes, slowShape, sqlIdFields, sqlTitleFields, sqlValues, stringFields, unicodeOtherFields, unicodeTitleFields, unicodeValues,
 	withValueAt, wrongTypeValues, blobLeaks,
@@ -151,6 +151,8 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 		return { ctx: ctxs[key] as Ctx, tools: lists[key] as SchemaTool[] };
 	};
 	// A row from a tool's recipe with `value` at `field`; the fresh items it used are checked to survive.
+	// A top-level argument's declared types in the schema's order (P1's union words, QA's ruling on D4).
+	const orderOf = (tools: SchemaTool[], f: Field): string[] => topProps(tools).find(p => p.tool === f.tool && p.name === f.path[0])?.order ?? ['string'];
 	// The answer's text against R-S9's text, exactly.
 	const textProblems = (label: string, answer: RowResult['answer'], want: string | RegExp): string[] => {
 		const got = text(answer);
@@ -240,7 +242,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 					const res = await runRow(ctx, spec);
 					problems.push(...res.problems);
 					if (res.ok) problems.push(`${label}: accepted (want refused)`);
-					else problems.push(...textProblems(label, res.answer, typeText(argPath(f), 'string')));
+					else problems.push(...textProblems(label, res.answer, typeText(argPath(f), f.path.length === 1 ? orderOf(tools, f) : 'string')));
 					if (res.writes.length > 0) problems.push(`${label}: ${res.writes.length} item change(s) in the account`);
 				}
 			}
@@ -344,7 +346,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 				{ spec: { label: 'raw zero-width permanent key', tool: 'delete_notebook', args: { notebook_id: folders.zw }, raw: rawToolCall('delete_notebook', `{"notebook_id":"${folders.zw}","permanent\\u200b":true,"PERMANENT":true}`), write: true, content: [], uses: [`/folders/${folders.zw}`], permanentCheck: true } },
 				{ spec: { label: 'raw __proto__ tag_id', tool: 'delete_tag', args: {}, raw: rawToolCall('delete_tag', `{"__proto__":{"tag_id":"${tagIds[0]}"}}`), write: true, content: [], uses: [`/tags/${tagIds[0]}`], permanentCheck: true }, check: ok => (ok ? 'delete_tag answered ok' : undefined) },
 				{ spec: { label: 'raw limit 1e309', tool: 'list_trash', args: {}, raw: rawToolCall('list_trash', '{"limit":1e309}'), write: false, content: [] }, check: ok => (ok ? 'an infinite limit was accepted' : undefined) },
-				{ spec: { label: 'raw batch of deletes', tool: 'delete_tag', args: {}, raw: `[${tagIds.map(id => callBody('delete_tag', { tag_id: id })).join(',')}]`, write: false, content: [], uses: tagIds.map(id => `/tags/${id}`), statusOk: s => s > 0 && s < 500 } },
+				{ spec: { label: 'raw batch of deletes', tool: 'delete_tag', args: {}, raw: `[${tagIds.map(id => callBody('delete_tag', { tag_id: id })).join(',')}]`, write: true, batch: tagIds.map(id => ({ tag_id: id })), content: [], uses: tagIds.map(id => `/tags/${id}`), statusOk: s => s > 0 && s < 500 } },
 				{ spec: { label: 'raw not JSON', tool: 'read_note', args: {}, raw: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_note","arguments":{"id":NaN}}}', write: false, content: [], status: 400 } },
 			];
 			for (const { spec, check } of rows) {
@@ -559,7 +561,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			const deepObj = `${'{"a":'.repeat(nestingDepth)}1${'}'.repeat(nestingDepth)}`;
 			const problems: string[] = [];
 			for (const [label, raw] of [['depth title', rawToolCall('create_note', `{"title":${deep},"notebook_id":"${ctx.fx.folder}"}`)], ['depth extra', rawToolCall('read_note', `{"id":"${ctx.fx.note}","x":${deepObj}}`)]] as const) {
-				const res = await runRow(ctx, { label, tool: label === 'depth title' ? 'create_note' : 'read_note', args: {}, raw, write: label === 'depth title', content: [], bound: hugeFieldBound, statusOk: s => s === 200 || s === 400 });
+				const res = await runRow(ctx, { label, tool: label === 'depth title' ? 'create_note' : 'read_note', args: label === 'depth title' ? { notebook_id: ctx.fx.folder } : { id: ctx.fx.note }, raw, write: label === 'depth title', content: [], bound: hugeFieldBound, statusOk: s => s === 200 || s === 400 });
 				problems.push(...res.problems);
 				if (label === 'depth title' && res.ok) problems.push('depth title: an array title was accepted');
 			}

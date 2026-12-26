@@ -17,6 +17,9 @@
 //                        text exactly; nothing called. NEG 50 items pass the stage (withApi runs, the call answers ok).
 //   pc-builtin-<mode>    the Conflicts and Trash ids as a parent (R-S9 §2): R-S4 §7's text; nothing called. NEG a listing scoped to them is
 //                        not refused (reads are not refused).
+//   pc-extra-<mode>      (VERIFY, the R-S9 addendum: "an undeclared member is never echoed") a NUL or an unpaired surrogate under an argument
+//                        the schema doesn't declare, and in an undeclared key's own name: refused before withApi; the key never in the text.
+//                        The exact wording for such a value is not ruled yet (plan §Disputes D7), so only these two facts are asserted.
 //   pc-order-<mode>      one call with faults of two stages answers the earlier stage's text (§0: types, string content, lengths, built-in ids,
 //                        then the sanitizer); within a stage the first failing value is named, in argument order, then depth first; the list
 //                        cap before an item's length (the addendum's Q-S9-8).
@@ -168,6 +171,23 @@ describe('M4-S9 the precheck stage (unit, stub Data API, both modes; ADR-0004 R-
 			for (const b of builtIns) {
 				const j = await judged(s, `builtin NEG search_notes notebook ${b.name}`, 'search_notes', { query: `notebook:${b.id}` });
 				if (j.text === builtInText(b.id, b.name)) problems.push(`${j.label}: a read was refused with the built-in text`);
+			}
+			expect(problems).toEqual([]);
+		});
+
+		test(`pc-extra-${mode} a NUL or a lone surrogate under an undeclared argument, or in its key: refused, nothing called, the key never echoed`, async () => {
+			s = await start(mode, { sync });
+			const problems: string[] = [];
+			for (const [label, args] of [
+				['nul value', { title: 'nst extra', notebook_id: f1, nstextrakey: 'a\u0000b' }],
+				['surrogate value', { title: 'nst extra', notebook_id: f1, nstextrakey: { deeper: 'a\uD800b' } }],
+				['nul in the key', { title: 'nst extra', notebook_id: f1, 'nstextrakey\u0000': 'x' }],
+			] as const) {
+				const j = await judged(s, `extra ${label}`, 'create_note', args);
+				if (!j.isError) problems.push(`${j.label}: not refused`);
+				if (j.text.includes('nstextrakey') || j.text.includes('deeper')) problems.push(`${j.label}: the undeclared key is in the text`);
+				if (j.withApi > 0 || j.requests > 0) problems.push(`${j.label}: reached withApi`);
+				if (!/ Nothing was changed\.$/.test(j.text)) problems.push(`${j.label}: the text does not end in " Nothing was changed."`);
 			}
 			expect(problems).toEqual([]);
 		});

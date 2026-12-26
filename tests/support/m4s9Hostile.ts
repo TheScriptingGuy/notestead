@@ -376,6 +376,12 @@ export const auditLines = (lines: string[]): { lines: AuditLine[]; malformed: nu
 };
 
 export const isHexId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+// R-S9 §4: the id of the item a call created, as its result names it: the note or notebook of a create_* tool (`id`), the resource of
+// attach_file (`resource_id`); undefined for other tools or when the result names none (QA's ruling on D3).
+export const createdIdOf = (tool: string, result: Record<string, unknown>): string | undefined => {
+	const v = tool === 'attach_file' ? result.resource_id : tool.startsWith('create_') ? result.id : undefined;
+	return isHexId(v) ? v : undefined;
+};
 // The 32-hex ids among a call's id arguments (top level, `id` or `*_id`).
 export const argumentIds = (args: Record<string, unknown>): string[] => Object.entries(args).filter(([k, v]) => (k === 'id' || k.endsWith('_id')) && isHexId(v)).map(([, v]) => v as string);
 

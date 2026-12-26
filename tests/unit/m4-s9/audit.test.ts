@@ -18,7 +18,7 @@ import { afterEach, describe, expect, test } from '@jest/globals';
 import { startS2, texts, tool } from '../m4-s2/support.ts';
 import type { S2UnderTest } from '../m4-s2/support.ts';
 import { f1, firstJson, isError, modes, nA, nB, nTr1, resPng, start } from '../m4-s5/support.ts';
-import { auditLines, auditProblems, builtIns, marker, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
+import { auditLines, auditProblems, builtIns, createdIdOf, marker, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
 
 const sync = { status: () => ({ state: 'serving' }), syncNow: async () => ({ state: 'done' }), nextSyncEta: () => null };
 const timed = (lines: string[]): string[] => lines.map(l => `2026-12-26T00:00:00.000Z ${l}`);
@@ -37,8 +37,8 @@ const run = async (s: S2UnderTest, planned: Planned[], label: string): Promise<{
 		const mark = s.lines.length;
 		const a = await tool(s, p.name, p.args);
 		const ok = a.result !== undefined && !isError(a);
-		const created = firstJson(a).id;
-		problems.push(...auditProblems(`${label} ${p.name}`, { tool: p.name, write: p.write, ok, args: p.args, ...(p.want ? { want: p.want } : {}), ...(typeof created === 'string' && p.name.startsWith('create_') ? { createdId: created } : {}), content: [String(p.args.title ?? p.args.marker ?? '')].filter(x => x.startsWith('nstinj')) }, timed(s.lines.slice(mark))));
+		const created = createdIdOf(p.name, firstJson(a));
+		problems.push(...auditProblems(`${label} ${p.name}`, { tool: p.name, write: p.write, ok, args: p.args, ...(p.want ? { want: p.want } : {}), ...(created ? { createdId: created } : {}), content: [String(p.args.title ?? p.args.marker ?? '')].filter(x => x.startsWith('nstinj')) }, timed(s.lines.slice(mark))));
 		errors.push(`${p.name}:${ok ? 'ok' : 'not-ok'}`);
 	}
 	return { problems, errors };
