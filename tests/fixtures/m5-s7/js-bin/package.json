@@ -1,0 +1,11 @@
+{
+  "name": "nst-m5s7-js-bin",
+  "version": "1.0.0",
+  "description": "M5-S7 control fixture (nc03): a JavaScript bin with JavaScript modules only",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "nst-m5s7-fixture": "./bin/cli.js"
+  },
+  "files": ["bin"]
+}

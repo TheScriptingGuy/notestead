@@ -26,10 +26,10 @@ const existing = (dir: string, what: string): string[] => {
 	return files;
 };
 
-const manifest = (pkg: string): { name?: string; dependencies?: Record<string, string> } => {
+const manifest = (pkg: string): { name?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> } => {
 	const path = join(repo, 'packages', pkg, 'package.json');
 	if (!existsSync(path)) throw new Error(`Missing seam (M4-S1a §Seams): packages/${pkg}/package.json does not exist`);
-	return JSON.parse(readFileSync(path, 'utf8')) as { name?: string; dependencies?: Record<string, string> };
+	return JSON.parse(readFileSync(path, 'utf8')) as { name?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
 };
 
 describe('M4-AC19 one path for Data API requests (static)', () => {
@@ -53,7 +53,9 @@ describe('M4-AC19 one path for Data API requests (static)', () => {
 		const mcp = manifest('mcp');
 		const client = manifest('data-api-client');
 		const headless = manifest('headless');
-		const deps = (m: { dependencies?: Record<string, string> }): string[] => Object.keys(m.dependencies ?? {});
+		// M5-S7 (docs/test-plans/M5-S7.md Q4): a published notestead-mcp may bundle data-api-client into its build and list it under
+		// devDependencies, so the direction counts both lists. "Never → headless" is checked over both too.
+		const deps = (m: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }): string[] => [...Object.keys(m.dependencies ?? {}), ...Object.keys(m.devDependencies ?? {})];
 		expect({
 			mcpUsesClient: deps(mcp).includes(String(client.name)),
 			mcpUsesHeadless: deps(mcp).includes(String(headless.name)),

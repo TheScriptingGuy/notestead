@@ -7,10 +7,11 @@
 // The stdio bin session (raw newline-delimited JSON-RPC) is the one of tests/unit/m4-s2/stdio-fallback.test.ts.
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { mcpSourceBin } from '../../support/m5s7.ts';
 import type { Stub } from '../m4-s2/support.ts';
 
 export const repo = findRepoRoot();
@@ -31,7 +32,8 @@ export const loadSanitizer = async (): Promise<RefusedTarget> => {
 // ---- the stdio bin ----
 
 const mcpDir = join(repo, 'packages', 'mcp');
-const bin = (): string => join(mcpDir, (JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin: Record<string, string> }).bin['notestead-mcp']);
+// The TypeScript source entry (docs/test-plans/M5-S7.md P4): package.json's bin is the built JavaScript since M5-S7.
+const bin = (): string => mcpSourceBin();
 
 export interface StdioAnswer {
 	id: number;

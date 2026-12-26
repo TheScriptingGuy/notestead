@@ -1,0 +1,11 @@
+{
+  "name": "nst-m5s7-ts-dep",
+  "version": "1.0.0",
+  "description": "M5-S7 NEG fixture (nc02): a JavaScript bin that imports TypeScript source",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "nst-m5s7-fixture": "./bin/cli.js"
+  },
+  "files": ["bin"]
+}

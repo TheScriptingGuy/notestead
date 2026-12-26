@@ -5,7 +5,7 @@
 // NOTESTEAD_DATA_API_TOKEN_FILE (one trailing \n or \r\n stripped); bad configuration exits 64.
 //   st00 harness control: the stand-in is real: GET /ping → JoplinClipperServer; GET /folders with the token → 200, with a wrong
 //        token → 403 (so a later row can't pass against a server that accepts anything).
-//   st01 packages/mcp/package.json has `bin: { "notestead-mcp": <file> }` and the file exists.
+//   st01 packages/mcp/package.json has `bin: { "notestead-mcp": <file> }` and the bin's source entry exists (M5-S7 P4).
 //   st02 the token from the environment: initialize, tools/list, ping succeed; the server is `notestead-mcp` with the `tools`
 //        capability; tools/list holds neither `sync_now` nor `sync_status`; ping → {}. The bin's stderr does not hold the token.
 //   st03 the token from a file (one trailing \n), the URL with a trailing `/`: the same.
@@ -36,13 +36,15 @@ const mcpDir = join(root, 'packages', 'mcp');
 const stdioClient = join(root, 'tests', 'fixtures', 'm4-s1b', 'stdio-client.mjs');
 const binName = 'notestead-mcp';
 
-// The bin's file per packages/mcp/package.json, or the reason it can't be run (S1b not built).
+// The bin's TypeScript source entry, or the reason it can't be run. Since M5-S7 package.json's bin names the built JavaScript (not
+// present before a build), so this suite runs the source entry (docs/test-plans/M5-S7.md P4) and st01 checks that the manifest still
+// names a bin "notestead-mcp"; the packed JavaScript bin is proven by tests/integration/m5-s7.
 const binPath = (): { path?: string; missing?: string } => {
 	const pkg = JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin?: string | Record<string, string> };
 	const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.[binName];
 	if (!entry) return { missing: `Missing feature (M4-AC1 stdio, ADR-0004 R-M4 §1): packages/mcp/package.json has no bin "${binName}"` };
-	const path = join(mcpDir, entry);
-	return existsSync(path) ? { path } : { missing: `Missing feature (M4-AC1 stdio): bin "${binName}" names ${entry}, which does not exist` };
+	const path = join(mcpDir, 'bin', `${binName}.ts`);
+	return existsSync(path) ? { path } : { missing: `Missing feature (M4-AC1 stdio, M5-S7 P4): the bin's source entry packages/mcp/bin/${binName}.ts does not exist` };
 };
 const requireBin = (): string => {
 	const b = binPath();
@@ -117,7 +119,7 @@ describe('M4-S1b stdio bin against a CLI server start (integration)', () => {
 		expect([ok.status, wrong.status]).toEqual([200, 403]);
 	});
 
-	test('st01 packages/mcp/package.json has bin "notestead-mcp" and the file exists', () => {
+	test('st01 packages/mcp/package.json has bin "notestead-mcp" and its source entry exists', () => {
 		expect(binPath()).toEqual({ path: expect.any(String) });
 	});
 

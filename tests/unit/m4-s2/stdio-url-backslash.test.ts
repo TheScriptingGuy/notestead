@@ -7,9 +7,9 @@
 //   bs03 control: `http://h:8080/api` and `http://h:8080` are accepted unchanged.
 import { describe, expect, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { mcpSourceBin } from '../../support/m5s7.ts';
 
 const mcpDir = join(findRepoRoot(), 'packages', 'mcp');
 const urlVar = 'NOTESTEAD_DATA_API_URL';
@@ -34,8 +34,8 @@ describe('M4-S2 carry-forward: a backslash in NOTESTEAD_DATA_API_URL is refused'
 	});
 
 	test('bs02 the bin exits 64 for http://h:8080\\api: one stderr line names the variable, nothing on stdout', () => {
-		const pkg = JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin: Record<string, string> };
-		const r = spawnSync(process.execPath, [join(mcpDir, pkg.bin['notestead-mcp'])], {
+		// The TypeScript source entry (docs/test-plans/M5-S7.md P4): package.json's bin is the built JavaScript since M5-S7.
+		const r = spawnSync(process.execPath, [mcpSourceBin()], {
 			cwd: mcpDir, input: '', encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL',
 			env: { PATH: process.env.PATH ?? '/usr/bin:/bin', [urlVar]: 'http://h:8080\\api', NOTESTEAD_DATA_API_TOKEN: 'a1b2c3d4e5f60718293a4b5c6d7e8f90' },
 		});

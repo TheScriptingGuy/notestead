@@ -11,10 +11,10 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { mcpSourceBin } from '../../support/m5s7.ts';
 import { allowList, refusalText, toolTable } from '../../support/m4s2Tools.ts';
 import { gapTools } from '../../support/m4s3TodoTools.ts';
 import { startStub } from './support.ts';
@@ -23,7 +23,8 @@ import type { Stub } from './support.ts';
 jest.setTimeout(120_000);
 
 const mcpDir = join(findRepoRoot(), 'packages', 'mcp');
-const bin = (): string => join(mcpDir, (JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin: Record<string, string> }).bin['notestead-mcp']);
+// The TypeScript source entry (docs/test-plans/M5-S7.md P4): package.json's bin is the built JavaScript since M5-S7.
+const bin = (): string => mcpSourceBin();
 
 interface Answer {
 	id: number;

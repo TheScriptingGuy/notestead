@@ -20,11 +20,12 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { holdsFor, waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { mcpSourceBin } from '../../support/m5s7.ts';
 import { fixturePort } from '../../support/fixturePort.ts';
 import { stdioToolNames } from '../../support/m4s3TodoTools.ts';
 
@@ -38,10 +39,8 @@ const urlVar = 'NOTESTEAD_DATA_API_URL';
 const tokenVar = 'NOTESTEAD_DATA_API_TOKEN';
 const sha256 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
 
-const bin = (): string => {
-	const pkg = JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin: Record<string, string> };
-	return join(mcpDir, pkg.bin['notestead-mcp']);
-};
+// The TypeScript source entry (docs/test-plans/M5-S7.md P4): package.json's bin is the built JavaScript since M5-S7.
+const bin = (): string => mcpSourceBin();
 const baseEnv = (): Record<string, string> => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? tmpdir() });
 
 interface CallOut {
