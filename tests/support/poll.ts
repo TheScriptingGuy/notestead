@@ -59,3 +59,22 @@ export const withTimeout = async <T>(what: string, promise: Promise<T>, ms: numb
 		stop.abort();
 	}
 };
+
+// A bounded retry with growing waits, for a request to a service outside the test's control that can be briefly
+// unavailable (C-Q10: a 503 from an upstream host). Each attempt answers `{ value }` (done) or `{ retry: reason }`
+// (wait `delaysMs[i]`, then try again); an attempt that throws ends the retry at once. After `delaysMs.length + 1`
+// attempts the result is `{ exhausted: <the last reason>, attempts }`. The waits live here, next to `waitFor`'s
+// interval, because this is the harness's one timing primitive; `sleep` is injectable so that rows can record them.
+export type AttemptResult<T> = { value: T } | { retry: string };
+export const retryWithBackoff = async <T>(attempt: () => Promise<AttemptResult<T>>, opts: { delaysMs: readonly number[]; sleep?: (ms: number) => Promise<void> }): Promise<{ value: T } | { exhausted: string; attempts: number }> => {
+	const sleep = opts.sleep ?? ((ms: number) => pause(ms));
+	const attempts = opts.delaysMs.length + 1;
+	let last = '';
+	for (let n = 1; n <= attempts; n++) {
+		const r = await attempt();
+		if ('value' in r) return r;
+		last = r.retry;
+		if (n < attempts) await sleep(opts.delaysMs[n - 1]);
+	}
+	return { exhausted: last, attempts };
+};

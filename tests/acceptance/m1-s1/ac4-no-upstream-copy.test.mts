@@ -6,12 +6,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import {
 	assertExitNonZero, assertExitZero, describeRun, ensureInstalled, git, makeTempDir, readPin, removeDir,
 	upstreamCloneDir, yarnScript,
 } from '../support/repo.mts';
 import type { RunResult } from '../support/repo.mts';
+import { fetchBytesWithRetry } from '../support/fetchRetry.mts';
 
 const story = 'm1-s1';
 const minute = 60_000;
@@ -39,9 +40,9 @@ const fetchUpstreamFile = async (): Promise<Buffer> => {
 	const m = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(\.git)?$/.exec(pin.web.repo);
 	assert.ok(m, `cannot derive a raw URL from web.repo ${pin.web.repo}; set JOPLIN_UPSTREAM_DIR to a clone containing ${pin.web.commit}`);
 	const url = `https://raw.githubusercontent.com/${m[1]}/${pin.web.commit}/${upstreamPath}`;
-	const res = await fetch(url);
-	assert.equal(res.status, 200, `fetching ${url}`);
-	return Buffer.from(await res.arrayBuffer());
+	// C-Q10: a bounded retry (1, 2, 4, 8 s) on 5xx, 429 and network errors; a 404 is not retried; an exhausted retry
+	// fails with "upstream outage", so a host outage is never read as a finding of the check.
+	return fetchBytesWithRetry(url);
 };
 
 // Our own text, > 1 KiB, never present upstream.
@@ -67,35 +68,33 @@ const makeTree = (prefix: string, tracked: Record<string, string | Buffer>, untr
 };
 
 describe('M1-AC4 check:no-upstream-copy', () => {
-	let upstreamBytes: Buffer | undefined;
 	const temps: string[] = [];
-
-	before(async () => {
-		upstreamBytes = await fetchUpstreamFile();
-		assert.ok(upstreamBytes.length >= 1024, `upstream ${upstreamPath} is only ${upstreamBytes.length} bytes; the check covers files >= 1 KiB`);
-	});
+	// The upstream fixture is fetched by the tests that use it (T31, T32), once, and never in a suite hook, so that
+	// T30 (the repository itself, no network) always runs (C-Q10). A failed fetch fails only the tests that need it.
+	let upstreamFetch: Promise<Buffer> | undefined;
+	const upstreamFixture = async (): Promise<Buffer> => {
+		upstreamFetch ??= fetchUpstreamFile();
+		const b = await upstreamFetch;
+		assert.ok(b.length >= 1024, `upstream ${upstreamPath} is only ${b.length} bytes; the check covers files >= 1 KiB`);
+		return b;
+	};
 
 	after(() => {
 		for (const t of temps) removeDir(t);
 	});
 
-	const bytes = (): Buffer => {
-		assert.ok(upstreamBytes, 'upstream fixture not available (see before hook failure)');
-		return upstreamBytes;
-	};
-
 	it('M1-S1-T30 the repository itself passes (`corepack yarn check:no-upstream-copy`)', { timeout: 21 * minute }, () => {
 		assertExitZero(check('T30-repo', []));
 	});
 
-	it('M1-S1-T31 positive control: a tree with only original files (and an untracked, git-ignored upstream copy) passes', { timeout: 21 * minute }, () => {
-		const root = makeTree('m1s1-clean', { [ownFile]: ownContent(), '.gitignore': 'node_modules/\n' }, { 'node_modules/upstream-pkg/serviceWorker.ts': bytes() });
+	it('M1-S1-T31 positive control: a tree with only original files (and an untracked, git-ignored upstream copy) passes', { timeout: 21 * minute }, async () => {
+		const root = makeTree('m1s1-clean', { [ownFile]: ownContent(), '.gitignore': 'node_modules/\n' }, { 'node_modules/upstream-pkg/serviceWorker.ts': await upstreamFixture() });
 		temps.push(root);
 		assertExitZero(check('T31-clean-tree', ['--root', root]));
 	});
 
-	it('M1-S1-T32 NEG: a tracked verbatim copy (renamed) of upstream serviceWorker.ts fails, naming the file', { timeout: 21 * minute }, () => {
-		const root = makeTree('m1s1-copy', { [ownFile]: ownContent(), [copiedAs]: bytes() });
+	it('M1-S1-T32 NEG: a tracked verbatim copy (renamed) of upstream serviceWorker.ts fails, naming the file', { timeout: 21 * minute }, async () => {
+		const root = makeTree('m1s1-copy', { [ownFile]: ownContent(), [copiedAs]: await upstreamFixture() });
 		temps.push(root);
 		const r = check('T32-copied-tree', ['--root', root]);
 		assertExitNonZero(r);
