@@ -16,9 +16,9 @@ This file replaces the running audit that was started at M4-S1a. Its rows are in
   - **Gap G1 (closed here):** the story plans of S1b, S2's final head, S3, S4, S5, S6, S7, S8 and S9 do not hold their own x64 CI rows. Those rows were only in STATUS. Each plan now gets a short pointer to its runs (§2.1).
 - **HARD STOP conditions met: none.** The rules are applied as the M3 milestone review accepted them, with the user's widening of L25 on 2026-12-24 (§3.0).
   - **L20:** 13 occurrences (x64 4, arm64 9) in 91 runner jobs, about 14 %. At most 2 in one runner's share of a run (arm64, branch run 51906960834). The HARD STOP is at 3.
-  - **L25:** 14 test failures since `m3-done` (M2-AC15-01: x64 5, arm64 3; M2-AC15-02: x64 4, arm64 2). Only one failed on both attempts: `df13159`'s M2-AC15-02, which predates the decision and is not counted. No Pi run.
+  - **L25:** 14 test failures since `m3-done` (M2-AC15-01: x64 5, arm64 3; M2-AC15-02: x64 4, arm64 2), plus 1 more on arm64 in `240baa1`'s run (§3.5). Only one failed on both attempts: `df13159`'s M2-AC15-02, which predates the decision and is not counted. No Pi run.
     - **The review line is crossed:** M2-AC15-01 failed at its first attempt in 5 of 46 x64 runs (10.9 %). The tie asks the architect to reopen the mitigation question above about 1 in 10. That is not a HARD STOP; it is for the milestone review (§3.2).
-    - **M2-AC15-02 is no longer x64-only:** arm64 had 2 occurrences, the first ever.
+    - **M2-AC15-02 is no longer x64-only:** arm64 had 3 occurrences, the first ever, one of them on `main`.
   - **L26:** 1, on arm64 (branch run 51806188088, attempt 1 `overlap`, the retry `no-overlap`). No HARD STOP.
   - **FLAKE-1 trigger:** 3 (x64 2, arm64 1). One of them is the swPhase hang (1509 s).
   - **H-COI-HANG:** 2, both x64, one of them on `main` (51875811900).
@@ -27,7 +27,7 @@ This file replaces the running audit that was started at M4-S1a. Its rows are in
   - 5 are the SIDEBAR-1 test defect on arm64: 3 are SIDEBAR-1 (a), one of which failed on both attempts (51858739984), and 2 are SIDEBAR-1 (b).
   - 3 are H-SWU-01 in the nightly characterisation step, in 2 nightlies.
   - 1 is H-COI-HANG.
-  - **`main`'s own head:** ci 51942858766 on `240baa1` is red on x64. M1-AC4 got a 503 from raw.githubusercontent.com, which is external. The arm64 job is green. e2e 51942858800 was still running when this was written (§3.5).
+  - **`main`'s own head:** ci 51942858766 on `240baa1` is red on x64. M1-AC4 got a 503 from raw.githubusercontent.com, which is external. The arm64 job is green. e2e 51942858800 is green; its one flaky test was an arm64 L25 M2-AC15-02 at attempt 1 (§3.5).
 - **Not recorded before this audit:**
   - 12 of the 14 L25 failures;
   - all 13 L20 CI occurrences;
@@ -57,7 +57,7 @@ This file replaces the running audit that was started at M4-S1a. Its rows are in
   - **Not counted:**
     - The cancelled e2e 51802579165 (`f5e5968`), a superseded S3 push.
     - Runs created before the tag: ci 51387220307 on `81dfccc` (cancelled), and e2e 51387195563 and ci 51387196586 on `c501828` (the M3 close-out branch).
-    - The 2 runs on `240baa1`, still running (§3.5).
+    - The 2 runs on `240baa1`, which finished after the sweep. They are added in §3.5.
     - ci 51942639503 on `c06603f`, which finished green after the sweep.
   - **One branch run without arm64 E2E:** e2e 51553240353. Its arm64 contract step hit the old 75-minute limit, which `CC-contract-budget` then fixed. That gives 46 gated first attempts on x64 and 45 on arm64.
 - **Counting rules:** as in `M3-closeout.md` §3.0.
@@ -205,12 +205,19 @@ Swept:
    - It is recorded in `M3-S7.md`. The diagnostic is carry-over C-Q1 (§4).
 - **None of the four is a HARD STOP.**
 
-### 3.5 `main`'s head, `240baa1`
-- **ci 51942858766:** x64 red on M1-AC4, external (§3.4); arm64 green.
-- **e2e 51942858800:** still running when this was written. Contract shards c and d were green on both runners.
-- **Before the tag:** QA tops up this record with that run, as M3's §3.6 did.
-  - The tag needs a head whose `main` CI is green, or whose failures are fully classified.
-  - The ci failure is classified as external. A ci re-run would be a re-run to green of an external outage, so it is the orchestrator's call, and the log of this attempt stays recorded here.
+### 3.5 `main`'s head, `240baa1` (top-up, 2026-12-26)
+- **ci 51942858766:** x64 red on M1-AC4, which is external (§3.4). Jest passed 241 suites and 2407 tests on both runners. arm64 is green.
+- **e2e 51942858800: success.**
+  - Contract a 138, b 134, c 25 and d 44 passed on both runners.
+  - Gated Chromium passed 94 of 94 on x64. On arm64 it was 93 passed and 1 flaky.
+  - The flaky test is **M2-AC15-02** at attempt 1, with `first-visit-claim` at the cache-fill poll. The retry passed. That makes it **L25 M2-AC15-02 #7**, on arm64 and on `main`.
+  - The run had no L20, L26, FLAKE-1 or H-COI-HANG occurrence. Firefox failed, which is non-gating and not tallied.
+- **Totals with the top-up:**
+  - The window is 47 e2e runs: 47 x64 and 46 arm64 first attempts, 14 of each on `main`.
+  - L25 M2-AC15-02 on arm64 is now 3 (6.5 %), and 1 of them is on `main`. Every other count in §3.1 is unchanged.
+  - The x64 M2-AC15-01 rate is 5 of 47 (10.6 %), still above the review line.
+- **HARD STOP:** none.
+- **For the tag:** `main`'s head has e2e green and ci green except one external outage on x64, which is classified. Whether to re-run that ci job is the orchestrator's call. The log of this attempt stays recorded here.
 
 ### 3.6 Branch runs: failures outside the story's own RED
 Only these are read. A story's intended RED rows are not failures.

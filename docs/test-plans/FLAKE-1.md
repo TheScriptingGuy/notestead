@@ -1043,7 +1043,8 @@ These come from the sweep of 46 e2e runs (`M4-closeout.md` §3), and are listed 
   - #3 51761694802 arm64;
   - #4 51782755261 x64;
   - #5 51875811900 x64, on `main`;
-  - #6 51890230871 x64.
+  - #6 51890230871 x64;
+  - #7 51942858800 arm64, on `main` (`240baa1`).
   - #2 and #3 are the first M2-AC15-02 failures ever on arm64.
 - **HARD STOP:** not met. No both-attempt failure after 2026-12-24, and no Pi run.
 - **Review line:** M2-AC15-01 on x64 is at 5 in 46 first attempts (10.9 %), above about 1 in 10. That is for the M4 milestone review (`M4-closeout.md` D-1).
