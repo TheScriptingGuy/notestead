@@ -14,16 +14,30 @@ export const maxTitleLength = 4096;
 
 const done = ' Nothing was changed.';
 
-const article: Record<string, string> = { string: 'a string', integer: 'an integer', number: 'a number', boolean: 'true or false', array: 'an array', object: 'an object', null: 'null' };
+const article: Record<string, string> = { string: 'a string', integer: 'an integer', number: 'a number', boolean: 'a boolean', array: 'an array', object: 'an object', null: 'null' };
 
+// The declared types of a schema node, in its order: `type`, or the types of a typed `anyOf`/`oneOf`. undefined when it declares none we can read.
 const typesOf = (schema: Schema | undefined): string[] | undefined => {
-	const type = schema?.type;
+	if (!schema) return undefined;
+	const type = schema.type;
 	if (typeof type === 'string') return [type];
 	if (Array.isArray(type) && type.every(t => typeof t === 'string')) return type as string[];
+	for (const key of ['anyOf', 'oneOf']) {
+		const options = schema[key];
+		if (!Array.isArray(options)) continue;
+		const all = options.map(o => typesOf(asSchema(o)));
+		if (all.length > 0 && all.every(t => t !== undefined)) return [...new Set(all.flat() as string[])];
+	}
 	return undefined;
 };
 
-const isPlainObject = (value: unknown): value is Args => typeof value === 'object' && value !== null && !Array.isArray(value);
+function isPlainObject(value: unknown): value is Args {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asSchema(value: unknown): Schema | undefined {
+	return isPlainObject(value) ? value : undefined;
+}
 
 const matches = (type: string, value: unknown): boolean => {
 	switch (type) {
@@ -41,29 +55,22 @@ const matches = (type: string, value: unknown): boolean => {
 // String.prototype.isWellFormed (Node 20+) is not in the compiler's lib.
 const wellFormed = (text: string): boolean => (text as string & { isWellFormed: () => boolean }).isWellFormed();
 
-const asSchema = (value: unknown): Schema | undefined => (isPlainObject(value) ? value : undefined);
-
-// A description of what a schema accepts ("a string", "an array of strings", "a string or null").
-const describeType = (schema: Schema): string => {
-	const types = typesOf(schema) ?? [];
-	const parts = types.map(t => {
-		if (t !== 'array') return article[t] ?? t;
-		const item = typesOf(asSchema(schema.items));
-		return item && item.length === 1 ? `an array of ${article[item[0]]?.replace(/^an? /, '') ?? item[0]}s` : 'an array';
-	});
-	return parts.length <= 1 ? (parts[0] ?? 'valid') : `${parts.slice(0, -1).join(', ')} or ${parts[parts.length - 1]}`;
+// "a string", "a string or null", "a string, an integer or null" (R-S9 P1).
+const words = (types: string[]): string => {
+	const w = types.map(t => article[t] ?? t);
+	return w.length <= 1 ? (w[0] ?? 'valid') : `${w.slice(0, -1).join(', ')} or ${w[w.length - 1]}`;
 };
 
-// Does `value` fit `schema`? Recursion follows the schema, which is finite, never the data.
-const conforms = (value: unknown, schema: Schema, name: string): string | undefined => {
+// Does `value` fit `schema`? The first failing value, in argument order, depth first. Recursion follows the schema, which is finite, never the data.
+const conforms = (value: unknown, schema: Schema, path: string): string | undefined => {
 	const types = typesOf(schema);
 	if (types === undefined) return undefined;
-	if (!types.some(t => matches(t, value))) return `Argument ${name} must be ${describeType(schema)}.${done}`;
+	if (!types.some(t => matches(t, value))) return `Argument ${path} must be ${words(types)}.${done}`;
 	if (Array.isArray(value)) {
 		const items = asSchema(schema.items);
 		if (items) {
-			for (const item of value) {
-				const bad = conforms(item, items, name);
+			for (let i = 0; i < value.length; i++) {
+				const bad = conforms(value[i], items, `${path}[${i}]`);
 				if (bad !== undefined) return bad;
 			}
 		}
@@ -73,7 +80,7 @@ const conforms = (value: unknown, schema: Schema, name: string): string | undefi
 			for (const [key, sub] of Object.entries(properties)) {
 				const child = asSchema(sub);
 				if (!Object.hasOwn(value, key) || !child) continue;
-				const bad = conforms(value[key], child, `${name}.${key}`);
+				const bad = conforms(value[key], child, `${path}.${key}`);
 				if (bad !== undefined) return bad;
 			}
 		}
@@ -84,44 +91,61 @@ const conforms = (value: unknown, schema: Schema, name: string): string | undefi
 const typeCheck = (schema: Schema, args: Args): string | undefined => {
 	const properties = asSchema(schema.properties);
 	if (!properties) return undefined;
-	for (const [key, sub] of Object.entries(properties)) {
-		const child = asSchema(sub);
-		if (!Object.hasOwn(args, key) || !child) continue;
-		const bad = conforms(args[key], child, key);
+	// Argument order: the order the caller sent them in.
+	for (const [key, value] of Object.entries(args)) {
+		const child = asSchema(properties[key]);
+		if (!Object.hasOwn(properties, key) || !child) continue;
+		const bad = conforms(value, child, key);
 		if (bad !== undefined) return bad;
 	}
 	return undefined;
 };
 
-// The name an argument has in a text: the schema's property name; nothing the caller chose.
-const nameIn = (schema: Schema, key: string): string => (Object.hasOwn(asSchema(schema.properties) ?? {}, key) ? key : 'an extra argument');
-
-// Every string in the arguments, at any depth, with the name of the top-level argument it is under. Iterative.
+// Every string in the arguments, at any depth. The name is the declared path (never an undeclared member's name). Iterative, depth first, in order.
 const contentCheck = (schema: Schema, args: Args): string | undefined => {
-	for (const [key, top] of Object.entries(args)) {
-		const name = nameIn(schema, key);
-		const stack: unknown[] = [top];
-		while (stack.length > 0) {
-			const value = stack.pop();
-			if (typeof value === 'string') {
-				if (value.includes('\u0000')) return `Argument ${name} contains a NUL character, which Joplin can't store.${done}`;
-				if (!wellFormed(value)) return `Argument ${name} is not valid Unicode (it has an unpaired surrogate).${done}`;
-			} else if (Array.isArray(value)) {
-				for (const item of value) stack.push(item);
-			} else if (isPlainObject(value)) {
-				for (const [k, v] of Object.entries(value)) {
-					// A key is text too.
-					if (k.includes('\u0000')) return `Argument ${name} contains a NUL character, which Joplin can't store.${done}`;
-					if (!wellFormed(k)) return `Argument ${name} is not valid Unicode (it has an unpaired surrogate).${done}`;
-					stack.push(v);
-				}
+	const bad = (text: string, name: string): string | undefined => {
+		if (text.includes('\u0000')) return `Argument ${name} contains a NUL character, which Joplin can't store.${done}`;
+		if (!wellFormed(text)) return `Argument ${name} is not valid Unicode (it has an unpaired surrogate).${done}`;
+		return undefined;
+	};
+	interface Entry { value: unknown; name: string; schema?: Schema }
+	const stack: Entry[] = [];
+	const top = asSchema(schema.properties);
+	const entries = Object.entries(args);
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const [key, value] = entries[i];
+		const declared = top !== undefined && Object.hasOwn(top, key);
+		stack.push({ value, name: declared ? key : 'an extra argument', schema: declared ? asSchema(top[key]) : undefined });
+	}
+	// A top-level key is text too.
+	for (const [key] of entries) {
+		const refused = bad(key, top !== undefined && Object.hasOwn(top, key) ? key : 'an extra argument');
+		if (refused !== undefined) return refused;
+	}
+	while (stack.length > 0) {
+		const { value, name, schema: node } = stack.pop() as Entry;
+		if (typeof value === 'string') {
+			const refused = bad(value, name);
+			if (refused !== undefined) return refused;
+		} else if (Array.isArray(value)) {
+			const items = asSchema(node?.items);
+			for (let i = value.length - 1; i >= 0; i--) stack.push({ value: value[i], name: node ? `${name}[${i}]` : name, schema: items });
+		} else if (isPlainObject(value)) {
+			const properties = asSchema(node?.properties);
+			const own = Object.entries(value);
+			for (let i = own.length - 1; i >= 0; i--) {
+				const [k, v] = own[i];
+				const declared = properties !== undefined && Object.hasOwn(properties, k);
+				const refusedKey = bad(k, name);
+				if (refusedKey !== undefined) return refusedKey;
+				stack.push({ value: v, name: declared ? `${name}.${k}` : name, schema: declared ? asSchema(properties[k]) : undefined });
 			}
 		}
 	}
 	return undefined;
 };
 
-// The tag lists: each item is a tag title (§7), and the list is capped (§3).
+// The tag lists: the list is capped (§3), and each item is a tag title (§7, Q-S9-8).
 const listArguments: Record<string, string[]> = { manage_tags: ['add', 'remove'], create_todo: ['tags'] };
 
 const lengthCheck = (tool: string, args: Args): string | undefined => {
@@ -129,12 +153,15 @@ const lengthCheck = (tool: string, args: Args): string | undefined => {
 	if (typeof args.title === 'string' && args.title.length > maxTitleLength) return tooLong('title', args.title.length);
 	for (const name of listArguments[tool] ?? []) {
 		const list = args[name];
-		if (!Array.isArray(list)) continue;
-		for (const item of list) if (typeof item === 'string' && item.length > maxTitleLength) return tooLong(name, item.length);
+		if (Array.isArray(list) && list.length > maxListItems) return `${name} has ${list.length} items; at most ${maxListItems} are accepted per call. Split the list into several calls.${done}`;
 	}
 	for (const name of listArguments[tool] ?? []) {
 		const list = args[name];
-		if (Array.isArray(list) && list.length > maxListItems) return `${name} has ${list.length} items; at most ${maxListItems} are accepted per call. Split the list into several calls.${done}`;
+		if (!Array.isArray(list)) continue;
+		for (let i = 0; i < list.length; i++) {
+			const item = list[i];
+			if (typeof item === 'string' && item.length > maxTitleLength) return tooLong(`${name}[${i}]`, item.length);
+		}
 	}
 	return undefined;
 };
