@@ -1024,3 +1024,35 @@ This follows §"M2-AC15-02 gets the `first-visit` diagnostic" (merged to `main` 
   - **A qualifying failure** is recorded as an L25 occurrence, with the run, the runner, the test, the attempt and the annotation's parts. It stays visible as red or flaky and is never re-run to green. R1's bans hold for both tests: no extra online reload, no longer or repeated poll, no dropped path.
 - **Numbering:** one L25 list for both tests, with the test named in each row. The all-time count stays 11 (arm64 6, x64 5) for M2-AC15-01. M2-AC15-02's classified occurrences start at 1 (`df13159`, both attempts, before the decision). Its 10 earlier unclassified x64 cache-fill failures since `m2-done` stay as recorded and are not renumbered.
 - **For the architect (not blocking):** the L25 tie text in `docs/architecture/ARCHITECTURE.md` (L25, "Test-run policy") still names M2-AC15-01 only, and it is the architect's file. QA asks for it to be amended to the decision. One clause needs a ruling: does the "second Pi occurrence" HARD STOP count M2-AC15-02's Pi occurrences too? Until it is ruled, QA counts Pi occurrences of both tests and reports each one at once, as the tie already asks.
+
+## M4 close-out (QA, 2026-12-26): L25 occurrences and FLAKE-1 triggers since `m3-done`
+These come from the sweep of 46 e2e runs (`M4-closeout.md` §3), and are listed in date order. Each one is `first-visit-claim` at the cache-fill poll with nothing else failing in the test, at attempt 1 with the retry passing, unless the row says otherwise.
+- **M2-AC15-01** (continuing the count):
+  - #11 51442099978 x64 (recorded);
+  - #12 51718829725 x64, on `main`;
+  - #13 51761694802 x64;
+  - #14 51775581298 x64;
+  - #15 51782755261 arm64;
+  - #16 51797454511 arm64;
+  - #17 51906960834 arm64;
+  - #18 51911969856 x64.
+  - **All-time:** 18, arm64 9 and x64 9.
+- **M2-AC15-02** (classified):
+  - #1 51442099978 x64, both attempts, before the decision (recorded);
+  - #2 51741178879 arm64;
+  - #3 51761694802 arm64;
+  - #4 51782755261 x64;
+  - #5 51875811900 x64, on `main`;
+  - #6 51890230871 x64;
+  - #7 51942858800 arm64, on `main` (`240baa1`).
+  - #2 and #3 are the first M2-AC15-02 failures ever on arm64.
+- **HARD STOP:** not met. No both-attempt failure after 2026-12-24, and no Pi run.
+- **Review line:** M2-AC15-01 on x64 is at 5 in 46 first attempts (10.9 %), above about 1 in 10. That is for the M4 milestone review (`M4-closeout.md` D-1).
+- **FLAKE-1 triggers (M2-AC16-03 attempt 1):**
+  - 51562565200 arm64: `unknown` at 145 s, the retry passed. M3 had no arm64 trigger.
+  - 51851522763 x64: attempt 1 hung 1509 s until the test timeout, with verdict `unknown`, and the step's 3300 s budget cut the retry off. This is the swPhase hang, in the same family as H-COI-HANG.
+  - 51897331182 x64: `unknown` at 137 s, the retry passed.
+- **Artifacts kept** (`MANIFEST-*.sha256` beside each):
+  - the M3 x64 trigger runs (§"M3 close-out audit") are now in `~/joplin-web-app-work/ci-evidence/<run>/x64-flake1/`;
+  - the three M4 trigger runs are in `…/<run>/<runner>-e2e/`.
+  - FU-F1-4 to FU-F1-6 stay open.

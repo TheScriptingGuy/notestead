@@ -260,3 +260,7 @@ Ruled by the architect in ADR-0004 R-S1b (2026-12-24), merged at `9060c46`. Each
   - **QA change:** none in S1b (no row probes for a start request).
 
 ## Disputes
+
+## CI record (M4 close-out, 2026-12-26)
+- Final head `f937e4e`: ci 51594088859 and e2e 51594088727, green on x64 and arm64 (Jest 1626, contract 216 of 216, gated Chromium 92 of 92 on each runner).
+- Every M4-S1b file passes on both runners again on `9d13049` (ci 51935741108, e2e 51935741091). The matrix is in `M4-closeout.md` §2.
