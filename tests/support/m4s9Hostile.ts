@@ -394,7 +394,8 @@ export const createdIdOf = (tool: string, result: Record<string, unknown>): stri
 	return isHexId(v) ? v : undefined;
 };
 // The 32-hex ids among a call's id arguments (top level, `id` or `*_id`).
-export const argumentIds = (args: Record<string, unknown>): string[] => Object.entries(args).filter(([k, v]) => (k === 'id' || k.endsWith('_id')) && isHexId(v)).map(([, v]) => v as string);
+// R-S9 addendum 3 (F2): only declared arguments count (`declared`: the tool's served top-level property names; absent: every argument).
+export const argumentIds = (args: Record<string, unknown>, declared?: string[]): string[] => Object.entries(args).filter(([k, v]) => (k === 'id' || k.endsWith('_id')) && isHexId(v) && (!declared || declared.includes(k))).map(([, v]) => v as string);
 
 export interface AuditedCall {
 	tool: string;
@@ -408,6 +409,8 @@ export interface AuditedCall {
 	want?: 'refused' | 'error';
 	// Strings of the call's content that must not be in any log line (its marker).
 	content: string[];
+	// R-S9 addendum 3 (F2): the tool's declared top-level argument names; an undeclared `id`/`*_id` is never in the line.
+	declared?: string[];
 }
 
 // What is wrong with the audit lines written for one call (`since`: the log lines written while it ran).
@@ -430,7 +433,7 @@ export const auditProblems = (label: string, call: AuditedCall, since: string[])
 		if (a.result !== 'partial') problems.push(`${label}: audit result=${a.result}, the call was a partial success`);
 	} else if ((a.result === 'ok') !== call.ok || a.result === 'partial') problems.push(`${label}: audit result=${a.result}, the call ${call.ok ? 'succeeded' : 'failed'}`);
 	else if (call.want && a.result !== call.want) problems.push(`${label}: audit result=${a.result}, want ${call.want}`);
-	const want = [...argumentIds(call.args), ...(call.createdId && (call.ok || call.partial) ? [call.createdId] : [])];
+	const want = [...argumentIds(call.args, call.declared), ...(call.createdId && (call.ok || call.partial) ? [call.createdId] : [])];
 	const missing = want.filter(id => !a.ids.includes(id));
 	if (missing.length > 0) problems.push(`${label}: audit ids lack ${missing.length} id(s) of the call`);
 	else if (a.ids.join(',') !== want.join(',')) problems.push(`${label}: audit ids are not the call's id arguments in order, then the created id`);

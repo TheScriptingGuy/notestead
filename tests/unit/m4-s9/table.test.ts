@@ -121,7 +121,7 @@ describe('M4-S9 the hostile-input table (unit)', () => {
 		});
 	});
 
-	test('u-audit-parse the audit judge: shape, one line per write, result, ids, no content; NEG each fault is named', () => {
+	test('u-audit-parse the audit judge: shape, one line per write, result, ids (declared arguments only), no content; NEG each fault is named', () => {
 		const id = '0123456789abcdef0123456789abcdef';
 		const made = 'fedcba9876543210fedcba9876543210';
 		const ok = `2026-12-26T00:00:00.000Z MCP audit tool=create_note result=ok ids=${id},${made}`;
@@ -141,6 +141,9 @@ describe('M4-S9 the hostile-input table (unit)', () => {
 			wantRefused: auditProblems('r', { ...write, ok: false, want: 'refused' }, [`2026-12-26T00:00:00.000Z MCP audit tool=create_note result=error ids=${id}`]),
 			order: auditProblems('r', write, [`2026-12-26T00:00:00.000Z MCP audit tool=create_note result=ok ids=${made},${id}`]),
 			extra: auditProblems('r', write, [`${ok},${'1'.repeat(32)}`]),
+			// R-S9 addendum 3 (F2): with the declared names, an undeclared *_id is not wanted, and its presence is a fault.
+			undeclared: auditProblems('r', { ...write, args: { ...write.args, nst_other_id: '2'.repeat(32) }, declared: ['title', 'notebook_id'] }, [ok]),
+			undeclaredLogged: auditProblems('r', { ...write, args: { ...write.args, nst_other_id: '2'.repeat(32) }, declared: ['title', 'notebook_id'] }, [ok.replace(`,${made}`, `,${'2'.repeat(32)},${made}`)]),
 		}).toEqual({
 			parsed: 1,
 			good: [],
@@ -156,6 +159,8 @@ describe('M4-S9 the hostile-input table (unit)', () => {
 			wantRefused: ['r: audit result=error, want refused'],
 			order: ['r: audit ids are not the call\'s id arguments in order, then the created id'],
 			extra: ['r: audit ids are not the call\'s id arguments in order, then the created id'],
+			undeclared: [],
+			undeclaredLogged: ['r: audit ids are not the call\'s id arguments in order, then the created id'],
 		});
 	});
 });

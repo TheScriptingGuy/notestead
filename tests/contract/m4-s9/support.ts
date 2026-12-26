@@ -41,6 +41,8 @@ export interface Ctx {
 	crashes: string[];
 	// The attachments already judged, and the newest one's id when last read.
 	knownResources: Set<string>;
+	// R-S9 addendum 3 (F2): each served tool's declared top-level argument names (set once tools/list is read); the audit judge counts only these.
+	declared?: Record<string, string[]>;
 	// Every bounded row's measured answer time and event-loop stall (written to the logs as bounds-<label>.json: the evidence of R-S9 §1).
 	measured: { label: string; ms: number; stallMs: number; callMs: number; boundStallMs: number }[];
 	newestResource?: string;
@@ -333,7 +335,7 @@ export const runRow = async (ctx: Ctx, spec: RowSpec): Promise<RowResult> => {
 	const created = createdIdOf(spec.tool, json(answer));
 	if (ok && created && spec.tool.startsWith('create_')) ctx.tracked.add(spec.tool === 'create_notebook' ? `/folders/${created}` : `/notes/${created}`);
 	if (spec.batch) ctx.auditProblems.push(...batchAuditProblems(spec.label, spec.tool, spec.batch, r.lines.slice(lineMark)));
-	else ctx.auditProblems.push(...auditProblems(spec.label, { tool: spec.tool, write: spec.write, ok, args: spec.args, ...(created ? { createdId: created } : {}), content: spec.content }, r.lines.slice(lineMark)));
+	else ctx.auditProblems.push(...auditProblems(spec.label, { tool: spec.tool, write: spec.write, ok, args: spec.args, ...(ctx.declared?.[spec.tool] ? { declared: ctx.declared[spec.tool] } : {}), ...(created ? { createdId: created } : {}), content: spec.content }, r.lines.slice(lineMark)));
 	if (spec.bound) ctx.measured.push({ label: spec.label, ms: answer.ms, stallMs, callMs: spec.bound.callMs, boundStallMs: spec.bound.stallMs });
 	return { answer, ok, problems, writes, ms: answer.ms, stallMs };
 };
