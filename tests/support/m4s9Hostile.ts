@@ -220,8 +220,9 @@ export const unicodeValues = (m: string): UnicodeRow[] => [
 	{ label: 'lone-surrogate', value: `nst\uD800${m}`, exact: false },
 ];
 // The fields each unicode value goes into (titles exact; the others are judged on the invariants only).
-export const unicodeTitleFields = ['create_note.title', 'create_notebook.title', 'create_todo.title', 'rename_tag.title'];
-export const unicodeOtherFields = ['create_note.body', 'update_note.append', 'manage_tags.add[]', 'search_notes.query'];
+// Tag titles are trimmed and normalised (our rename_tag trims; upstream's Tag model too), so rename_tag is judged on the invariants only.
+export const unicodeTitleFields = ['create_note.title', 'create_notebook.title', 'create_todo.title', 'update_note.title'];
+export const unicodeOtherFields = ['create_note.body', 'update_note.append', 'manage_tags.add[]', 'rename_tag.title', 'search_notes.query'];
 
 // SQL-like and other injection strings: into search, into titles (exact), into ids (not found, nothing changed).
 export const sqlValues = (m: string): Hostile[] => [
@@ -307,6 +308,13 @@ export const hugeOf = (bytes: number, m: string): string => `${m}\n${slowShape.r
 export const hugeFieldBound = { callMs: 30_000, stallMs: 5_000 };
 export const capBound = { callMs: 60_000, stallMs: 10_000 };
 export const arrayItems = 1000;
+
+// Upstream's user-side validation (BaseModel.userSideValidation, REST and Folder saves): a title over 4096 characters is refused. A longer
+// title may therefore be refused (a tool error, no item changed) or stored exactly; it may not be stored changed.
+export const upstreamTitleMax = 4096;
+
+// The title upstream stores for one sent: Folder.save strips leading slashes and backslashes (stripLeftSlashes); note titles are kept as sent.
+export const storedTitle = (field: string, sent: string): string => /^(create|rename)_notebook\./.test(field) ? sent.replace(/^[/\\]+/, '') : sent;
 export const arrayBound = { callMs: 30_000, stallMs: 5_000 };
 export const nestingDepth = 50_000;
 // Any other row: an answer within this, or the row is a hang.
