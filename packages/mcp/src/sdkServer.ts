@@ -156,9 +156,11 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 		options.log(`MCP audit tool=${tool.name} result=${outcome} ids=${ids.length > 0 ? ids.join(',') : '-'}`);
 	};
 	const refusedResult = (text: string): Answer => ({ result: { content: [{ type: 'text', text }], isError: true }, outcome: 'refused' });
-	const answer = async (tool: McpTool, rawArgs: Record<string, unknown>): Promise<Answer> => {
+	const answer = async (tool: McpTool, rawArgs: Record<string, unknown>, seen: { declared?: Record<string, unknown> }): Promise<Answer> => {
 		// R-S9 §0: the one precheck stage, then what existed before it (read-only, the tool's own refusals).
 		const staged = argumentStage(tool.name, tool.inputSchema, rawArgs);
+		// The arguments that survived step 0 (R-S9 addendum 3): the audit line's ids come only from these, whatever the result.
+		seen.declared = staged.args;
 		if ('refused' in staged) return refusedResult(staged.refused);
 		const args = staged.args;
 		if (options.readOnly && tool.write) return refusedResult('This Notestead MCP server is read-only (MCP_READ_ONLY); nothing was changed.');
@@ -195,8 +197,9 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 		const tool = registry.find(t => t.name === request.params.name);
 		if (!tool) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool');
 		const args = request.params.arguments ?? {};
-		const { result, outcome, createdId } = await answer(tool, args);
-		audit(tool, args, outcome, createdId);
+		const seen: { declared?: Record<string, unknown> } = {};
+		const { result, outcome, createdId } = await answer(tool, args, seen);
+		audit(tool, seen.declared ?? {}, outcome, createdId);
 		return result;
 	});
 	return server;

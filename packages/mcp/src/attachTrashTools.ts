@@ -9,7 +9,7 @@ import { json, requireString, shown } from './fallback.ts';
 import { PartialSuccess, ToolError } from './sdkServer.ts';
 import type { ToolResult } from './sdkServer.ts';
 import type { SanitizerOptions } from './sanitizer.ts';
-import { isItemId } from './toolTable.ts';
+import { attachPathText, isItemId } from './toolTable.ts';
 
 type Args = Record<string, unknown>;
 type Run = (args: Args, api: ApiAccess) => Promise<ToolResult>;
@@ -21,7 +21,7 @@ const defaultLimit = 50;
 const maxLimit = 100;
 
 const nothing = ' Nothing was changed.';
-const pathText = `Unknown argument "path": attach_file takes the file's content in content_base64, never a path.${nothing}`;
+const pathText = attachPathText;
 const filenameText = `filename must be a file name of 1 to 255 characters, without / \\ [ ] < > or control characters.${nothing}`;
 const mimeText = `mime must be a media type of the form type/subtype (for example image/png), at most 255 characters.${nothing}`;
 const insertText = `insert must be "append" or "prepend".${nothing}`;

@@ -3,7 +3,7 @@
 //   1. types (§5), 2. NUL and unpaired surrogates (§6), 3. title length (§7) and list length (§3), 4. the built-in folder ids as a parent (§2).
 // Names in the texts are the schema's property names, never a value. The cost is linear in the size of the arguments, and no walk recurses on
 // the data's depth (a request may nest 50 000 levels deep).
-import { builtInFolders, builtInText } from './toolTable.ts';
+import { attachPathText, builtInFolders, builtInText } from './toolTable.ts';
 
 type Args = Record<string, unknown>;
 type Schema = Record<string, unknown>;
@@ -214,8 +214,8 @@ const hasUndeclared = (value: unknown, schema: Schema): boolean => {
 	return false;
 };
 
-// Otherwise undeclared arguments are dropped: not forwarded, not passed to a tool, not checked. `keep` names a top-level argument a tool refuses by itself.
-const prune = (value: unknown, schema: Schema, keep: string[] = []): unknown => {
+// Otherwise undeclared arguments are dropped: not forwarded, not passed to a tool, not checked.
+const prune = (value: unknown, schema: Schema): unknown => {
 	if (Array.isArray(value)) {
 		const items = asSchema(schema.items);
 		return items && (asSchema(items.properties) || asSchema(items.items)) ? value.map(v => prune(v, items)) : value;
@@ -227,28 +227,27 @@ const prune = (value: unknown, schema: Schema, keep: string[] = []): unknown => 
 		if (Object.hasOwn(properties, key)) {
 			const child = asSchema(properties[key]);
 			out[key] = child ? prune(v, child) : v;
-		} else if (keep.includes(key)) out[key] = v;
+		}
 	}
 	return out;
 };
 
-// The names a tool refuses itself with its own text (attach_file's `path`, M4-S5 I6): they pass step 0 and reach the tool's precheck.
-const ownRefusals: Record<string, string[]> = { attach_file: ['path'] };
+export type StageResult = { refused: string; args: Args } | { args: Args };
 
-export type StageResult = { refused: string } | { args: Args };
-
+// `args` is always what survives step 0: the declared arguments (the audit line reads its ids from them, R-S9 addendum 3).
 export const argumentStage = (tool: string, inputSchema: Schema, args: Args): StageResult => {
-	const own = ownRefusals[tool] ?? [];
-	const strict = inputSchema.additionalProperties === false;
-	if (strict) {
+	const cleaned = prune(args, inputSchema) as Args;
+	// Step 0: attach_file's `path` is refused with its own text whatever it holds (never inspected or echoed); then the strict schemas.
+	if (tool === 'attach_file' && Object.hasOwn(args, 'path')) return { refused: attachPathText, args: cleaned };
+	if (inputSchema.additionalProperties === false) {
 		const properties = asSchema(inputSchema.properties) ?? {};
-		for (const key of Object.keys(args)) if (!Object.hasOwn(properties, key) && !own.includes(key)) return { refused: `${tool} doesn't take one of the arguments it was given; see its schema in tools/list.${done}` };
+		const refused = `${tool} doesn't take one of the arguments it was given; see its schema in tools/list.${done}`;
+		for (const key of Object.keys(args)) if (!Object.hasOwn(properties, key)) return { refused, args: cleaned };
 		for (const [key, value] of Object.entries(args)) {
 			const child = asSchema(properties[key]);
-			if (child && hasUndeclared(value, child)) return { refused: `${tool} doesn't take one of the arguments it was given; see its schema in tools/list.${done}` };
+			if (child && hasUndeclared(value, child)) return { refused, args: cleaned };
 		}
 	}
-	const cleaned = prune(args, inputSchema, own) as Args;
 	const checked = typeCheck(inputSchema, cleaned) ?? contentCheck(inputSchema, cleaned) ?? lengthCheck(tool, cleaned) ?? capCheck(tool, cleaned) ?? builtInCheck(tool, cleaned);
-	return checked !== undefined ? { refused: checked } : { args: cleaned };
+	return checked !== undefined ? { refused: checked, args: cleaned } : { args: cleaned };
 };
