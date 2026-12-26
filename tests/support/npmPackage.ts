@@ -69,13 +69,10 @@ export interface Packed {
 	manifest: Record<string, unknown>;
 }
 
-// `npm pack` in `packageDir` (lifecycle scripts such as `prepack` run, as at publish), the tarball written to a fresh directory.
-export const npmPack = (packageDir: string, scratch: NpmScratch, name: string): Packed => {
-	const dest = scratch.dir(`${name}-pack`);
-	const r = spawnSync('npm', ['pack', '--pack-destination', dest], { cwd: packageDir, env: scratch.env, encoding: 'utf8', timeout: 15 * 60_000, killSignal: 'SIGKILL' });
-	if (r.status !== 0) throw new Error(describeRun(`npm pack in ${relative(findRepoRoot(), packageDir) || packageDir}`, r));
+// The tarball in `dest` (exactly one), listed and extracted.
+const openTarball = (dest: string, scratch: NpmScratch, name: string, packer: string): Packed => {
 	const tarballs = readdirSync(dest).filter(f => f.endsWith('.tgz'));
-	if (tarballs.length !== 1) throw new Error(`npm pack wrote ${tarballs.length} tarballs to ${dest}: ${tarballs.join(', ')}`);
+	if (tarballs.length !== 1) throw new Error(`${packer} wrote ${tarballs.length} tarballs to ${dest}: ${tarballs.join(', ')}`);
 	const tarball = join(dest, tarballs[0]);
 	const list = spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8', timeout: 60_000 });
 	if (list.status !== 0) throw new Error(describeRun('tar -tzf', list));
@@ -85,6 +82,24 @@ export const npmPack = (packageDir: string, scratch: NpmScratch, name: string): 
 	if (x.status !== 0) throw new Error(describeRun('tar -xzf', x));
 	const extracted = join(into, 'package');
 	return { tarball, files, extracted, manifest: JSON.parse(readFileSync(join(extracted, 'package.json'), 'utf8')) as Record<string, unknown> };
+};
+
+// `corepack yarn pack` in a workspace of this repository: the release's packer (ADR-0006 R-M5-S7 §6). It runs the workspace's own
+// `prepack`/`postpack`, rewrites `workspace:` ranges and applies `publishConfig`. Yarn and corepack use the caller's environment
+// (corepack's cache lives under HOME); yarn reads no ~/.npmrc.
+export const yarnPack = (workspaceDir: string, scratch: NpmScratch, name: string): Packed => {
+	const dest = scratch.dir(`${name}-pack`);
+	const r = spawnSync('corepack', ['yarn', 'pack', '--out', join(dest, 'package.tgz')], { cwd: workspaceDir, env: { ...process.env, PATH: scratch.env.PATH }, encoding: 'utf8', timeout: 15 * 60_000, killSignal: 'SIGKILL' });
+	if (r.status !== 0) throw new Error(describeRun(`corepack yarn pack in ${relative(findRepoRoot(), workspaceDir) || workspaceDir}`, r));
+	return openTarball(dest, scratch, name, 'corepack yarn pack');
+};
+
+// `npm pack` of a stand-alone package directory (the NEG fixtures, outside any yarn project), the tarball in a fresh directory.
+export const npmPack = (packageDir: string, scratch: NpmScratch, name: string): Packed => {
+	const dest = scratch.dir(`${name}-pack`);
+	const r = spawnSync('npm', ['pack', '--pack-destination', dest], { cwd: packageDir, env: scratch.env, encoding: 'utf8', timeout: 15 * 60_000, killSignal: 'SIGKILL' });
+	if (r.status !== 0) throw new Error(describeRun(`npm pack in ${packageDir}`, r));
+	return openTarball(dest, scratch, name, 'npm pack');
 };
 
 // A registry failure that is not the package's fault (strategy §6, the C-Q10 precedent): retried with growing waits.
@@ -170,11 +185,22 @@ export const checkInstalledBin = (installDir: string, packageDir: string, binNam
 	return { failures, bin, loaded, helpStdout: help.stdout };
 };
 
-// The names of this repository's workspace packages that are private (never on the registry).
-export const privateWorkspaceNames = (root: string = findRepoRoot()): string[] => {
+// Every workspace manifest of this repository (packages/*/package.json), with its directory name.
+export const workspaceManifests = (root: string = findRepoRoot()): { dir: string; manifest: Record<string, unknown> }[] => {
 	const dir = join(root, 'packages');
-	return readdirSync(dir).filter(d => existsSync(join(dir, d, 'package.json'))).map(d => JSON.parse(readFileSync(join(dir, d, 'package.json'), 'utf8')) as { name?: string; private?: boolean })
-		.filter(m => m.private === true && typeof m.name === 'string').map(m => String(m.name)).sort();
+	return readdirSync(dir).filter(d => existsSync(join(dir, d, 'package.json'))).sort().map(d => ({ dir: d, manifest: JSON.parse(readFileSync(join(dir, d, 'package.json'), 'utf8')) as Record<string, unknown> }));
+};
+
+// The names of this repository's workspace packages (ADR-0006 R-M5-S7 §4: none may be a registry dependency of a published tarball).
+export const workspaceNames = (root: string = findRepoRoot()): string[] =>
+	workspaceManifests(root).map(w => w.manifest.name).filter((n): n is string => typeof n === 'string').sort();
+
+// Every string in a manifest (any field, any depth) that is a path to TypeScript source, with where it was found.
+export const typeScriptPathsIn = (value: unknown, at = ''): string[] => {
+	if (typeof value === 'string') return /^\S+$/.test(value) && isTypeScriptSource(value) ? [`${at}: ${value}`] : [];
+	if (Array.isArray(value)) return value.flatMap((v, i) => typeScriptPathsIn(v, `${at}[${i}]`));
+	if (value && typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => typeScriptPathsIn(v, at ? `${at}.${k}` : k));
+	return [];
 };
 
 // A dependency range a registry install can resolve: no workspace:, file:, link:, portal:, git or URL spec, no absolute path.

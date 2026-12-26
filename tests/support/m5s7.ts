@@ -14,15 +14,26 @@ import { findRepoRoot } from './repoRoot.ts';
 export const mcpDir = (): string => join(findRepoRoot(), 'packages', 'mcp');
 export const packageName = 'notestead-mcp';
 export const binName = 'notestead-mcp';
-// ADR-0004 (Decision "Public distribution", package names), ADR-0006 artifact table, channels.md §5: lower case. Q1 in the plan.
-export const expectedMcpName = 'io.github.thescriptingguy/notestead';
-// The canonical repository URL (R-M5 §1; M5-AC2's rule; channels.md: provenance compares it). Q2 in the plan.
-export const expectedRepoUrl = 'https://github.com/TheScriptingGuy/notestead';
+// ADR-0006 R-M5-S7 §1: in the GitHub login's case (the MCP Registry matches the publish permission case-sensitively).
+export const expectedMcpName = 'io.github.TheScriptingGuy/notestead';
+// ADR-0006 R-M5-S7 §2: the form `npm publish` normalises to (nothing auto-corrected), with the package's folder.
+export const expectedRepository = { type: 'git', url: 'git+https://github.com/TheScriptingGuy/notestead.git', directory: 'packages/mcp' };
+// R-M5-S7 §5: esbuild's single output file, the bin.
+export const expectedBinPath = 'dist/notestead-mcp.js';
+// R-M5-S7 §10: the published manifest's only export.
+export const expectedPackedExports = { './package.json': './package.json' };
 export const expectedLicense = 'AGPL-3.0-or-later';
 // The unofficial notice (ADR-0010; M5-AC1 (c)): every pattern must match the description.
 export const unofficialNotice: RegExp[] = [/unofficial/i, /not affiliated/i, /JOPLIN SAS/];
-// Provisional P2 (plan, Q3): the stdio bin's per-request timeout variable, whole milliseconds.
-export const timeoutEnv = 'NOTESTEAD_DATA_API_TIMEOUT_MS';
+// ADR-0006 R-M5-S7 §3: the stdio bin's per-request timeout, whole seconds, 1-600, default 120.
+export const timeoutEnv = 'NOTESTEAD_DATA_API_TIMEOUT';
+export const timeoutDefaultSeconds = 120;
+export const timeoutMaxSeconds = 600;
+// R-M5-S7 §9: the variables `--help` names.
+export const helpVariables = ['NOTESTEAD_DATA_API_URL', 'NOTESTEAD_DATA_API_TOKEN', 'NOTESTEAD_DATA_API_TOKEN_FILE', 'NOTESTEAD_DATA_API_TIMEOUT', 'NOTESTEAD_TIMEZONE', 'NOTESTEAD_ALLOW_REMOTE_LINKS', 'NOTESTEAD_ALLOW_PERMANENT_DELETE'];
+// R-M5-S7 §11: the whole text of the isError answer when the Data API at `origin` (scheme://host:port) gives no answer within `seconds`.
+// No "Nothing was changed.": a write may have reached the server.
+export const timeoutText = (origin: string, seconds: number): string => `the Joplin Data API at ${origin} did not answer within ${seconds} s; the call may or may not have been applied. Check that Joplin is running (or raise NOTESTEAD_DATA_API_TIMEOUT), and read before you retry a write.`;
 export const testToken = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
 // Provisional P4 (plan, Q5): the TypeScript source entry of the stdio bin stays at packages/mcp/bin/notestead-mcp.ts. The dev-layer

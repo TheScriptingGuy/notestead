@@ -1,20 +1,26 @@
 // M5-S7 integration suite (docs/test-plans/M5-S7.md; M5.md M5-AC17; ADR-0006 R-M5 §1/§2 C-P2, C-P3, C-P7 m3; ADR-0004; ADR-0010):
-// `npm pack` of packages/mcp, then `npm install` of the tarball into an EMPTY directory (production dependencies from the npm
+// `corepack yarn pack` of packages/mcp (the release's packer, R-M5-S7 §6), then `npm install` of the tarball into an EMPTY directory (production dependencies from the npm
 // registry, install scripts off, an npm cache and user config of the suite's own), then the installed bin with no TypeScript loader.
-// The NEG fixtures under tests/fixtures/m5-s7/ go through the same pack, install and check (tests/support/npmPackage.ts), offline.
+// The NEG fixtures under tests/fixtures/m5-s7/ are stand-alone packages outside any yarn project, so they are packed with `npm pack`;
+// they go through the same empty-directory install (offline) and THE SAME CHECK (tests/support/npmPackage.ts).
 // No Joplin, no container: the Data API is the stand-in of tests/support/m5s7.ts on 127.0.0.1.
 //   pk01 the tarball holds package.json, README.md, LICENSE (the repository's AGPL text, byte for byte) and the bin's file.
-//   pk02 the packed manifest: name notestead-mcp, no private, mcpName, license, the exact repository.url, engines.node >= 22, the
-//        unofficial notice in the description, files with LICENSE and the README, a JavaScript bin.
-//   pk03 the packed manifest's dependencies install from the registry: no workspace:/file:/link: spec, and no dependency on a
-//        private workspace package of this repository (data-api-client) unless the tarball bundles it.
+//   pk02 the packed manifest: name notestead-mcp, no private, mcpName io.github.TheScriptingGuy/notestead, license, the exact
+//        repository object (R-M5-S7 §2), engines.node >= 22, the unofficial notice, files with LICENSE and the README, bin
+//        dist/notestead-mcp.js.
+//   pk03 the packed manifest's dependencies, optionalDependencies and peerDependencies install from the registry: no
+//        workspace:/file:/link: spec, no workspace of ours (F1; M5-AC1 (g)); @modelcontextprotocol/sdk and entities are there,
+//        exactly pinned (R-M5-S7 §4).
 //   pk04 THE CHECK passes on the installed package: a JavaScript bin with a node shebang; `node --no-experimental-strip-types
 //        <bin> --help` exits 0 naming the bin; so does the npm shim node_modules/.bin/notestead-mcp; no TypeScript module loaded.
 //   pk05 the installed bin serves over stdio with no TypeScript loader: initialize, tools/list, tools/call list_notebooks (against
 //        the answering stub) succeed, and no module loaded in that session is TypeScript source.
 //   sv02 C-P3 not a constant: initialize's serverInfo.version equals the installed package.json's version, and still does after
 //        that file's version is changed to a fresh value.
-//   to04 C-P7 m3 on the published bin: an unresponsive Data API, NOTESTEAD_DATA_API_TIMEOUT_MS=1500 → isError naming the host,
+//   pk06 the installed bin's `--version` with no TypeScript loader prints exactly the installed version (R-M5-S7 §9).
+//   pk07 the packed manifest is bin-only (R-M5-S7 §10): no `main`, `exports` exactly { "./package.json": "./package.json" }, no
+//        TypeScript path in any field. Control: the workspace manifest still names ./src/index.ts, and the walker finds it.
+//   to04 C-P7 m3 on the published bin: an unresponsive Data API, NOTESTEAD_DATA_API_TIMEOUT=1 → isError with §11's exact text,
 //        no sooner than the timeout and within it plus slack.
 //   nc01 NEG: a fixture package whose bin is a .ts file fails the check (ts-bin, help-run).
 //   nc02 NEG: a fixture whose JavaScript bin imports a .ts module fails the check (ts-loaded names it, help-run).
@@ -24,9 +30,9 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
-import { answerText, binName, expectedLicense, expectedMcpName, expectedRepoUrl, mcpDir, packageName, rawSession, startDataApiStub, testToken, timeoutEnv, unofficialNotice } from '../../support/m5s7.ts';
+import { answerText, binName, expectedBinPath, expectedLicense, expectedMcpName, expectedPackedExports, expectedRepository, mcpDir, packageName, rawSession, startDataApiStub, testToken, timeoutEnv, timeoutText, unofficialNotice } from '../../support/m5s7.ts';
 import type { DataApiStub } from '../../support/m5s7.ts';
-import { checkInstalledBin, isRegistrySpec, isTypeScriptSource, npmInstallTarball, npmPack, npmScratch, privateWorkspaceNames, readLoadLog, recordedNodeArgs } from '../../support/npmPackage.ts';
+import { checkInstalledBin, isRegistrySpec, isTypeScriptSource, noTypeStripping, npmInstallTarball, npmPack, npmScratch, readLoadLog, recordedNodeArgs, typeScriptPathsIn, workspaceNames, yarnPack } from '../../support/npmPackage.ts';
 import type { NpmScratch, Packed } from '../../support/npmPackage.ts';
 
 jest.setTimeout(20 * 60_000);
@@ -34,7 +40,8 @@ jest.setTimeout(20 * 60_000);
 const root = findRepoRoot();
 const sessionClient = join(root, 'tests', 'fixtures', 'm5-s7', 'stdio-session.mjs');
 const fixtureDir = (name: string): string => join(root, 'tests', 'fixtures', 'm5-s7', name);
-const timeoutMs = 1_500;
+const timeoutSeconds = 1;
+const timeoutMs = timeoutSeconds * 1000;
 const slackMs = 6_000;
 
 interface SdkResult {
@@ -85,7 +92,7 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		scratch = npmScratch('m5s7');
 		const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)));
 		try {
-			packed = npmPack(mcpDir(), scratch, 'mcp');
+			packed = yarnPack(mcpDir(), scratch, 'mcp');
 		} catch (error) {
 			packError = asError(error);
 			return;
@@ -112,40 +119,41 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		expect(readFileSync(join(p.extracted, 'LICENSE')).equals(readFileSync(join(root, 'LICENSE')))).toBe(true);
 	});
 
-	test('pk02 the packed manifest has the publishing fields of M5-AC17', () => {
+	test('pk02 the packed manifest has the publishing fields of M5-AC17 (R-M5-S7 §1, §2, §5)', () => {
 		const m = packedOnly().manifest;
-		const repo = m.repository as { type?: unknown; url?: unknown } | undefined;
 		const files = Array.isArray(m.files) ? (m.files as unknown[]).map(String) : [];
 		const bin = String((m.bin as Record<string, unknown> | undefined)?.[binName] ?? '');
 		const description = String(m.description ?? '');
 		expect({
 			name: m.name, private: Object.hasOwn(m, 'private'), mcpName: m.mcpName, license: m.license,
-			repository: { type: repo?.type, url: repo?.url },
+			repository: m.repository,
 			enginesNode: /^>=\s*22(?:\.\d+){0,2}$/.test(String((m.engines as { node?: unknown } | undefined)?.node ?? '').trim()),
 			notice: unofficialNotice.every(p => p.test(description)),
 			files: { license: files.includes('LICENSE'), readme: files.some(f => /^README(?:\.md)?$/.test(f)) },
-			binIsJavaScript: /\.(?:js|mjs|cjs)$/.test(bin) && !isTypeScriptSource(bin),
+			bin: bin.replace(/^\.\//, ''),
 		}).toEqual({
 			name: packageName, private: false, mcpName: expectedMcpName, license: expectedLicense,
-			repository: { type: 'git', url: expectedRepoUrl },
-			enginesNode: true, notice: true, files: { license: true, readme: true }, binIsJavaScript: true,
+			repository: expectedRepository,
+			enginesNode: true, notice: true, files: { license: true, readme: true }, bin: expectedBinPath,
 		});
 	});
 
-	test('pk03 every dependency installs from the registry; none is a private workspace package unless bundled', () => {
+	test('pk03 every dependency installs from the registry and names no workspace of ours; the SDK and entities are exactly pinned', () => {
 		const m = packedOnly().manifest;
-		const deps = { ...(m.dependencies as Record<string, string> | undefined ?? {}), ...(m.optionalDependencies as Record<string, string> | undefined ?? {}) };
-		const bundled = new Set(((m.bundleDependencies ?? m.bundledDependencies) as string[] | undefined) ?? []);
-		const privateNames = privateWorkspaceNames(root);
-		// the control: the rule knows the private workspace packages it guards against
-		expect(privateNames).toEqual(expect.arrayContaining(['data-api-client']));
-		const bad = Object.entries(deps).flatMap(([name, spec]) => {
-			if (bundled.has(name)) return packedOnly().files.some(f => f.startsWith(`node_modules/${name}/`)) ? [] : [`${name}: listed in bundleDependencies but not in the tarball`];
-			if (!isRegistrySpec(spec)) return [`${name}@${spec}: not a registry version`];
-			if (privateNames.includes(name)) return [`${name}@${spec}: a private workspace package of this repository; npm would fetch an unrelated package of that name, or fail`];
+		const fields = ['dependencies', 'optionalDependencies', 'peerDependencies'];
+		const deps = fields.flatMap(field => Object.entries((m[field] as Record<string, string> | undefined) ?? {}).map(([name, spec]) => ({ field, name, spec })));
+		const ours = workspaceNames(root);
+		// the control: the rule knows the workspace names it guards against
+		expect(ours).toEqual(expect.arrayContaining(['data-api-client']));
+		const bad = deps.flatMap(({ field, name, spec }) => {
+			if (!isRegistrySpec(spec)) return [`${field} ${name}@${spec}: not a registry version`];
+			if (ours.includes(name)) return [`${field} ${name}@${spec}: a workspace of this repository; npm would fetch an unrelated package of that name, or fail (F1)`];
 			return [];
 		});
 		expect(bad).toEqual([]);
+		const runtime = (m.dependencies as Record<string, string> | undefined) ?? {};
+		const exact = (v: string | undefined): boolean => v !== undefined && /^\d+\.\d+\.\d+$/.test(v);
+		expect({ sdk: exact(runtime['@modelcontextprotocol/sdk']), entities: exact(runtime.entities) }).toEqual({ sdk: true, entities: true });
 	});
 
 	test('pk04 THE CHECK passes on the installed notestead-mcp: JavaScript bin, --help with no TypeScript loader, the npm shim, no .ts loaded', () => {
@@ -171,6 +179,18 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		}
 	});
 
+	test('pk06 the installed bin\'s --version, with no TypeScript loader, prints exactly the installed version', () => {
+		const r = spawnSync(process.execPath, [noTypeStripping, installedBin(), '--version'], { cwd: installDir, env: { PATH: scratch.env.PATH, HOME: scratch.root }, input: '', encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+		expect({ code: r.status, stdout: r.stdout }).toEqual({ code: 0, stdout: `${String(installedManifest().version)}\n` });
+	});
+
+	test('pk07 the packed manifest is bin-only: no main, exports only ./package.json, no TypeScript path; control: the workspace manifest', () => {
+		const m = packedOnly().manifest;
+		expect({ main: Object.hasOwn(m, 'main'), exports: m.exports, typescript: typeScriptPathsIn(m) }).toEqual({ main: false, exports: expectedPackedExports, typescript: [] });
+		const workspace = JSON.parse(readFileSync(join(mcpDir(), 'package.json'), 'utf8')) as Record<string, unknown>;
+		expect(typeScriptPathsIn(workspace)).toEqual(expect.arrayContaining([expect.stringContaining('./src/index.ts')]));
+	});
+
 	test('sv02 serverInfo.version follows the installed package.json\'s version, not a constant', async () => {
 		stub = await startDataApiStub('answer');
 		const manifestPath = join(ready().installed, 'package.json');
@@ -189,14 +209,13 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		}
 	});
 
-	test('to04 NEG on the published bin: an unresponsive Data API → isError naming the host within the timeout, not a hang', async () => {
+	test('to04 NEG on the published bin: an unresponsive Data API → isError with the exact timeout text within the timeout, not a hang', async () => {
 		stub = await startDataApiStub('hang');
-		const s = await rawSession(process.execPath, recordedNodeArgs(installedBin()), { PATH: scratch.env.PATH, HOME: scratch.root, NOTESTEAD_DATA_API_URL: stub.url, NOTESTEAD_DATA_API_TOKEN: testToken, [timeoutEnv]: String(timeoutMs), NST_LOAD_LOG: join(scratch.dir('load-logs'), 'to04.log') }, installDir);
+		const s = await rawSession(process.execPath, recordedNodeArgs(installedBin()), { PATH: scratch.env.PATH, HOME: scratch.root, NOTESTEAD_DATA_API_URL: stub.url, NOTESTEAD_DATA_API_TOKEN: testToken, [timeoutEnv]: String(timeoutSeconds), NST_LOAD_LOG: join(scratch.dir('load-logs'), 'to04.log') }, installDir);
 		try {
 			const a = await s.request('tools/call', { name: 'list_notebooks', arguments: {} }, { waitMs: timeoutMs + slackMs });
-			const text = answerText(a);
-			expect({ isError: a.result?.isError, namesHost: text.includes(stub.host), notEarly: a.elapsedMs >= timeoutMs * 0.75, withinBound: a.elapsedMs <= timeoutMs + slackMs, token: text.includes(testToken) })
-				.toEqual({ isError: true, namesHost: true, notEarly: true, withinBound: true, token: false });
+			expect({ isError: a.result?.isError, text: answerText(a), notEarly: a.elapsedMs >= timeoutMs * 0.75, withinBound: a.elapsedMs <= timeoutMs + slackMs })
+				.toEqual({ isError: true, text: timeoutText(stub.url, timeoutSeconds), notEarly: true, withinBound: true });
 		} finally {
 			await s.end();
 			await stub.close();

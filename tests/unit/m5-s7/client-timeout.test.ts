@@ -1,16 +1,20 @@
 // M5-S7 per-request timeout of data-api-client (docs/test-plans/M5-S7.md; M5.md M5-AC17 fourth bullet; ADR-0006 R-M5 §2 C-P7 m3),
 // unit, with an injected fetch (the client's `fetch` option). Real timers with a short timeout: nothing here sleeps, every wait is
 // bounded by `withTimeout` (tests/support/poll.ts), so a client without the timeout fails the row in seconds instead of hanging.
-// Seam P1 (plan): createDataApiClient({ fetch, log, timeoutMs }); a request that has not finished (headers and body) within
-// `timeoutMs` rejects with a DataApiUnreachableError (or a subclass), whose message names the method, the path and the timeout, never
-// the URL or the token; the signal handed to fetch is aborted.
-//   dc01 a fetch that never settles and ignores its signal: `get` rejects within the bound, no sooner than the timeout, as a
-//        DataApiUnreachableError naming "GET /folders" and the timeout in ms; neither the message nor a log line holds the token.
+// Seam (ADR-0006 R-M5-S7 §3): createDataApiClient({ fetch, log, timeoutMs }); a request whose headers and body have not both arrived
+// within `timeoutMs` rejects with DataApiTimeoutError extends DataApiUnreachableError, whose message names the method, the path without
+// the query and the timeout, never the URL or the token; the signal handed to fetch is aborted. No timeoutMs → no timeout.
+//   dc01 a fetch that never settles and ignores its signal: `get` (with a query) rejects within the bound, no sooner than the timeout,
+//        as a DataApiTimeoutError (and so a DataApiUnreachableError) naming "GET /folders" and the timeout, not the query; neither
+//        the message nor a log line holds the token.
 //   dc02 the signal handed to fetch is aborted when the timeout fires.
 //   dc03 the headers come but the body never ends: `get` and `getBytes` reject within the bound (the timeout covers the body).
 //   dc04 every method times out: post, put, delete, postMultipart, getBytes, mcp.
 //   dc05 control: the same client, a prompt answer: every method resolves with its status (the timeout does not fire early).
-import { describe, expect, test } from '@jest/globals';
+//   dc06 no timeoutMs, no timeout (§3: no client-wide default): with Jest's fake timers advanced past 600 s, a request to a fetch that
+//        never settles is still pending and its signal (if any) is not aborted. (A timer the fake clock cannot drive, such as
+//        AbortSignal.timeout, is not seen by this row; dc01-dc04 cover the option's presence.)
+import { describe, expect, jest, test } from '@jest/globals';
 import { withTimeout } from '../../support/poll.ts';
 import { clientModulePath } from '../m4-s1a/support.ts';
 
@@ -29,6 +33,7 @@ interface Client {
 interface ClientModule {
 	createDataApiClient: (options: { fetch?: FetchLike; log?: (line: string) => void; timeoutMs?: number }) => Client;
 	DataApiUnreachableError: new (...args: never[]) => Error;
+	DataApiTimeoutError?: new (...args: never[]) => Error;
 }
 
 const load = async (): Promise<ClientModule> => (await import(clientModulePath)) as ClientModule;
@@ -65,20 +70,22 @@ const methods = (c: Client): [string, () => Promise<unknown>][] => [
 ];
 
 describe('M5-AC17 C-P7 m3: data-api-client has a per-request timeout (unit)', () => {
-	test('dc01 a fetch that never settles: get rejects after the timeout as DataApiUnreachableError naming the method, path and timeout, never the token', async () => {
+	test('dc01 a fetch that never settles: get rejects after the timeout as DataApiTimeoutError naming the method, path and timeout, never the query or token', async () => {
 		const mod = await load();
 		const logs: string[] = [];
 		const client = mod.createDataApiClient({ fetch: never, log: l => logs.push(l), timeoutMs });
-		const r = await settle(() => client.get(access, '/folders'));
+		const r = await settle(() => client.get(access, '/folders', { fields: 'id,title' }));
 		const message = r.error instanceof Error ? r.error.message : String(r.error);
 		expect({
 			rejected: r.rejected,
+			timeoutClass: typeof mod.DataApiTimeoutError === 'function' && r.error instanceof mod.DataApiTimeoutError,
 			unreachable: r.error instanceof mod.DataApiUnreachableError,
 			notEarly: r.elapsedMs >= timeoutMs * 0.75,
 			namesRequest: message.includes('GET /folders'),
-			namesTimeout: message.includes(`${timeoutMs} ms`),
+			namesTimeout: /\b200 ?ms\b|\b0\.2 ?s\b/.test(message),
+			query: /fields|\?/.test(message),
 			token: `${message}\n${logs.join('\n')}`.includes(token),
-		}).toEqual({ rejected: true, unreachable: true, notEarly: true, namesRequest: true, namesTimeout: true, token: false });
+		}).toEqual({ rejected: true, timeoutClass: true, unreachable: true, notEarly: true, namesRequest: true, namesTimeout: true, query: false, token: false });
 	});
 
 	test('dc02 the signal handed to fetch is aborted when the timeout fires', async () => {
@@ -103,7 +110,7 @@ describe('M5-AC17 C-P7 m3: data-api-client has a per-request timeout (unit)', ()
 		const out: [string, boolean, boolean][] = [];
 		for (const [name, call] of methods(client)) {
 			const r = await settle(call);
-			out.push([name, r.rejected, r.error instanceof mod.DataApiUnreachableError]);
+			out.push([name, r.rejected, typeof mod.DataApiTimeoutError === 'function' && r.error instanceof mod.DataApiTimeoutError]);
 		}
 		expect(out).toEqual(methods(client).map(([name]) => [name, true, true]));
 	});
@@ -120,5 +127,20 @@ describe('M5-AC17 C-P7 m3: data-api-client has a per-request timeout (unit)', ()
 			if (r.rejected) out.push([name, false, undefined]);
 		}
 		expect(out).toEqual(methods(client).map(([name]) => [name, true, 200]));
+	});
+
+	test('dc06 no timeoutMs, no timeout: past 600 s on the fake clock the request is still pending and its signal not aborted', async () => {
+		const mod = await load();
+		jest.useFakeTimers();
+		try {
+			const signals: (AbortSignal | undefined)[] = [];
+			const client = mod.createDataApiClient({ fetch: (_url, init) => { signals.push(init?.signal); return never(); } });
+			let settled = false;
+			client.get(access, '/folders').then(() => { settled = true; }, () => { settled = true; });
+			await jest.advanceTimersByTimeAsync(601_000);
+			expect({ settled, fetched: signals.length, aborted: signals[0]?.aborted === true }).toEqual({ settled: false, fetched: 1, aborted: false });
+		} finally {
+			jest.useRealTimers();
+		}
 	});
 });

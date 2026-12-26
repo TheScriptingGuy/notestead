@@ -1,19 +1,25 @@
-// M5-S7 manifest rows (docs/test-plans/M5-S7.md; M5.md M5-AC17 first bullet; ADR-0006 R-M5 §1, ADR-0004, ADR-0010), static, on
-// packages/mcp/package.json as committed. The packed manifest is checked again by the integration suite (pk02), since `npm pack` is
-// what ships. Expected values come from tests/support/m5s7.ts, never from the file under test.
-//   pj01 name is notestead-mcp.          pj02 no `private` key.            pj03 mcpName is the registry name.
-//   pj04 license AGPL-3.0-or-later.      pj05 repository.url is exactly the canonical URL (type git).
+// M5-S7 manifest rows (docs/test-plans/M5-S7.md; M5.md M5-AC17; ADR-0006 R-M5 §1 and R-M5-S7, ADR-0004, ADR-0010), static, on
+// packages/mcp/package.json (the workspace manifest) as committed. The packed manifest is checked again by the integration suite (pk02,
+// pk03, pk07), since the `corepack yarn pack` tarball is what ships. Expected values come from tests/support/m5s7.ts, never from the
+// file under test.
+//   pj01 name is notestead-mcp.          pj02 no `private` key.            pj03 mcpName io.github.TheScriptingGuy/notestead (§1).
+//   pj04 license AGPL-3.0-or-later.      pj05 repository is exactly { type, url: git+https://….git, directory: packages/mcp } (§2).
 //   pj06 engines.node is ">= 22" (a lower bound of major 22, nothing else).
 //   pj07 the description carries the unofficial notice (unofficial, not affiliated, JOPLIN SAS).
 //   pj08 `files` lists LICENSE and the README; packages/mcp/LICENSE exists and is the repository's AGPL text, byte for byte.
-//   pj09 bin "notestead-mcp" is JavaScript (.js/.mjs/.cjs), never TypeScript source (C-P2).
+//   pj09 bin "notestead-mcp" is dist/notestead-mcp.js, esbuild's output (C-P2, §5), never TypeScript source.
 //   pj10 the version is a plain semver (what serverVersion must equal, C-P3).
+//   pj11 every dependency on one of our workspaces, in any workspace manifest, is `workspace:*` (§4 hardening; F1 can't recur in our
+//        own installs). Control: the rule sees at least the mcp → data-api-client and headless → notestead-mcp edges.
+//   pj12 data-api-client is a devDependency of notestead-mcp (bundled, §4); @modelcontextprotocol/sdk and entities are exactly pinned
+//        `dependencies` (the bundle's externals).
+//   pj13 esbuild is an exactly pinned root devDependency (§5).
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
-import { binName, expectedLicense, expectedMcpName, expectedRepoUrl, mcpDir, packageName, unofficialNotice } from '../../support/m5s7.ts';
-import { isTypeScriptSource } from '../../support/npmPackage.ts';
+import { binName, expectedBinPath, expectedLicense, expectedMcpName, expectedRepository, mcpDir, packageName, unofficialNotice } from '../../support/m5s7.ts';
+import { isTypeScriptSource, workspaceManifests, workspaceNames } from '../../support/npmPackage.ts';
 
 const manifest = (): Record<string, unknown> => JSON.parse(readFileSync(join(mcpDir(), 'package.json'), 'utf8')) as Record<string, unknown>;
 
@@ -37,9 +43,8 @@ describe('M5-AC17 packages/mcp/package.json is publishable as notestead-mcp (sta
 		expect(manifest().license).toBe(expectedLicense);
 	});
 
-	test('pj05 repository is { type: "git", url: the canonical https URL, exactly }', () => {
-		const repo = manifest().repository as { type?: unknown; url?: unknown } | undefined;
-		expect({ type: repo?.type, url: repo?.url }).toEqual({ type: 'git', url: expectedRepoUrl });
+	test('pj05 repository is exactly { type: "git", url: "git+https://github.com/TheScriptingGuy/notestead.git", directory: "packages/mcp" }', () => {
+		expect(manifest().repository).toEqual(expectedRepository);
 	});
 
 	test('pj06 engines.node is a lower bound of Node 22; control: the rule refuses other ranges', () => {
@@ -65,15 +70,40 @@ describe('M5-AC17 packages/mcp/package.json is publishable as notestead-mcp (sta
 		expect(existsSync(join(mcpDir(), 'README.md'))).toBe(true);
 	});
 
-	test('pj09 bin "notestead-mcp" is JavaScript, not TypeScript source; control: the rule flags .ts, .mts and .cts', () => {
+	test('pj09 bin "notestead-mcp" is dist/notestead-mcp.js, not TypeScript source; control: the rule flags .ts, .mts and .cts', () => {
 		const bin = manifest().bin as Record<string, unknown> | undefined;
 		const entry = bin?.[binName];
 		expect(typeof entry).toBe('string');
-		expect({ entry, javascript: /\.(?:js|mjs|cjs)$/.test(String(entry)), typescript: isTypeScriptSource(String(entry)) }).toEqual({ entry, javascript: true, typescript: false });
+		expect({ entry: String(entry).replace(/^\.\//, ''), typescript: isTypeScriptSource(String(entry)) }).toEqual({ entry: expectedBinPath, typescript: false });
 		expect(['a.ts', 'a.mts', 'a.cts', 'a.d.ts', 'a.js'].map(isTypeScriptSource)).toEqual([true, true, true, false, false]);
 	});
 
 	test('pj10 version is a plain semver (the value initialize must report)', () => {
 		expect(String(manifest().version)).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+	});
+
+	test('pj11 every dependency on one of our workspaces is workspace:* (control: the known edges are seen)', () => {
+		const ours = new Set(workspaceNames());
+		const edges = workspaceManifests().flatMap(({ dir, manifest: m }) => ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+			.flatMap(field => Object.entries((m[field] as Record<string, string> | undefined) ?? {}).filter(([name]) => ours.has(name)).map(([name, spec]) => ({ edge: `${dir} -> ${name}`, field, spec }))));
+		const seen = edges.map(e => e.edge);
+		expect(seen).toEqual(expect.arrayContaining(['mcp -> data-api-client', `headless -> ${packageName}`]));
+		expect(edges.filter(e => e.spec !== 'workspace:*')).toEqual([]);
+	});
+
+	test('pj12 data-api-client is bundled (a devDependency); @modelcontextprotocol/sdk and entities are exactly pinned dependencies', () => {
+		const m = manifest() as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+		const exact = (v: string | undefined): boolean => v !== undefined && /^\d+\.\d+\.\d+$/.test(v);
+		expect({
+			clientInDependencies: Object.hasOwn(m.dependencies ?? {}, 'data-api-client'),
+			clientInDevDependencies: Object.hasOwn(m.devDependencies ?? {}, 'data-api-client'),
+			sdkExact: exact(m.dependencies?.['@modelcontextprotocol/sdk']),
+			entitiesExact: exact(m.dependencies?.entities),
+		}).toEqual({ clientInDependencies: false, clientInDevDependencies: true, sdkExact: true, entitiesExact: true });
+	});
+
+	test('pj13 esbuild is an exactly pinned root devDependency', () => {
+		const root = JSON.parse(readFileSync(join(findRepoRoot(), 'package.json'), 'utf8')) as { devDependencies?: Record<string, string> };
+		expect(String(root.devDependencies?.esbuild ?? '')).toMatch(/^\d+\.\d+\.\d+$/);
 	});
 });
