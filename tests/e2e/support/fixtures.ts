@@ -7,6 +7,10 @@
 //           plainAccount  a fresh server user with no E2EE and no data (M2-S1)
 //           headlessService  a fresh headless service (own compose project, own profile volume) for that account,
 //                         healthy (ADR-0007's `headless`; Playwright reserves the name `headless` for its own option)
+//           headlessMcp   (option) { timezone } starts headlessService with its MCP endpoint on (tests/stack/compose.headless-mcp.yaml:
+//                         a fresh mcp_token, MCP_TIMEZONE = timezone, WRITE_DEBOUNCE 3600); default undefined, MCP off (M4-S8 D2)
+//           mcpClient     JSON-RPC to that service's /mcp from inside its container (tests/e2e/support/mcp.ts; the token never leaves
+//                         it); refuses unless headlessMcp is set. On failure attaches mcp-calls.json (value-free) (M4-S8 D2)
 //           dataApi       GET, any method, fileDigest and createResource on that headless service's Data API, from inside its network
 //                         namespace (never published; no token and no file body leaves the container)
 //           webApp        a fresh BrowserContext (fresh OPFS and service worker) on the web container, 127.0.0.1 origin,
@@ -68,6 +72,8 @@ import type { AccessEntry } from './accessLog.ts';
 import { excusedStartupFailures } from './webSqlite.ts';
 import type { TestBundles } from './testBundles.ts';
 import { dataApiPortExecArgs } from '../../support/dataApiPort.ts';
+import { mcpClientFor } from './mcp.ts';
+import type { McpClient } from './mcp.ts';
 
 export interface JoplinServerHandle {
 	// http://127.0.0.1:<published port>; needs the Host of APP_BASE_URL (use `request`)
@@ -192,6 +198,8 @@ interface TestFixtures {
 	e2eeSeed: { notes: number; extras?: boolean };
 	plainAccount: Account;
 	headlessService: HeadlessService;
+	headlessMcp: { timezone: string } | undefined;
+	mcpClient: McpClient;
 	dataApi: DataApi;
 	webApp: WebApp;
 	testFiles: TestFiles;
@@ -491,11 +499,13 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 		await use(await createAccount(stack));
 	},
 
-	headlessService: async ({ stack, e2eeAccount }, use, testInfo) => {
+	headlessMcp: [undefined, { option: true }],
+
+	headlessService: async ({ stack, e2eeAccount, headlessMcp }, use, testInfo) => {
 		let service: HeadlessService | undefined;
 		try {
 			try {
-				service = await upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs);
+				service = await upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs, headlessMcp ? { mcp: headlessMcp } : {});
 			} catch (error) {
 				const project = `${stack.project}-hl-${shortId(testInfo)}`;
 				// The half-started container's Data API token is registered for redaction before its logs are read (CI-M2-S2 r3 C2),
@@ -513,6 +523,16 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 			if (service?.container) registerToken(service);
 			if (service?.container && failed(testInfo)) await attachText(testInfo, 'supervisor.log', containerLog(stack, service.container, undefined, workerSecrets(stack)));
 			downHeadless(stack, service);
+		}
+	},
+
+	mcpClient: async ({ stack, headlessService }, use, testInfo) => {
+		if (!headlessService.mcp) throw new Error('mcpClient needs the headless service\'s MCP endpoint: test.use({ headlessMcp: { timezone: \'<IANA zone>\' } }) (docs/test-plans/M4-S8.md D2)');
+		const client = mcpClientFor(headlessService.container);
+		try {
+			await use(client);
+		} finally {
+			if (failed(testInfo)) await attachText(testInfo, 'mcp-calls.json', redactText(JSON.stringify(client.calls(), null, 2), workerSecrets(stack)));
 		}
 	},
 

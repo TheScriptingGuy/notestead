@@ -1,0 +1,19 @@
+# Notestead compose TEST stack: the `headless` service with its MCP endpoint on (docs/test-plans/M4-S8.md D2; ADR-0004 R-S1a §2,
+# R-S3 §1). An override of compose.headless.yaml, applied only by tests/stack/stack.ts upHeadless({ mcp }) for a spec that sets the
+# `headlessMcp` option (tests/e2e/support/fixtures.ts). Compose merges the `secrets` lists and the `environment` maps.
+#   mcp_token        the bearer token (a random 64-hex value the harness writes per service and registers for redaction); its
+#                    presence turns the endpoint on at headless:8090/mcp. The harness reads it only inside the container.
+#   MCP_TIMEZONE     the zone a due date without an offset is read in; the spec pins the browser's timezoneId to the same zone.
+#   WRITE_DEBOUNCE   3600 s: an MCP write starts no cycle of its own inside a test, so the only sync is the one the test asks for
+#                    (`sync_now`). The debounce path itself is contract row m4-s6 ac14-write.
+services:
+  headless:
+    environment:
+      MCP_TIMEZONE: "${NST_MCP_TIMEZONE}"
+      WRITE_DEBOUNCE: "3600"
+    secrets:
+      - mcp_token
+
+secrets:
+  mcp_token:
+    file: ${NST_SECRETS_DIR}/mcp_token

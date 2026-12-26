@@ -933,6 +933,12 @@ export class AlarmDialog {
 		await Promise.all([handled, this.page.getByRole('button', { name: 'Save alarm', exact: true }).click()]);
 		return handled;
 	}
+
+	// "Cancel" (SelectDateTimeDialog onReject): closes the dialog and saves nothing (M4-S8: the due date is only read).
+	public async cancel(): Promise<void> {
+		await this.page.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await this.input().waitFor({ state: 'detached' });
+	}
 }
 
 // The note's "Tags" dialog (NoteTagsDialog.tsx, TagEditor.tsx, ComboBox.tsx).
@@ -982,6 +988,12 @@ export class TagsScreen {
 
 	public tagItem(title: string): Locator {
 		return this.page.getByRole('button', { name: title, exact: true });
+	}
+
+	// A press on a tag opens the note list of that tag (tags.tsx onTagItemPress: NAV_GO Notes with tagId); its header names the tag.
+	public async openTagNotes(title: string): Promise<void> {
+		await this.tagItem(title).click();
+		await this.page.getByRole('heading', { name: title, exact: true }).waitFor();
 	}
 
 	public async rename(oldTitle: string, newTitle: string): Promise<void> {
