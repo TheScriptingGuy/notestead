@@ -460,7 +460,24 @@ export interface WatchReport {
 	tokens?: string[];
 	// With `ports` (M3-F4): every socket seen whose local port is one of them.
 	sockets?: WatchedSocket[];
+	// M5-H2: cmdline/environ/fd reads skipped because the process was in state D, Z or X; the processes whose cmdline no sample read
+	// for that reason; and every read that took at least the watcher's `stuckMs`.
+	skippedReads?: number;
+	unreadByState?: { pid: number; states: string[] }[];
+	stalls?: { pid: number; file: string; ms: number }[];
 }
+
+// The watcher's stdout after stdin closed (M5-H2): the last `REPORT` line, parsed. A report marked `incomplete` (the sampler stuck in a
+// /proc read, so the main thread reported without it) fails, naming the stuck read and every `STUCK` line, as does a missing report.
+export const parseWatchReport = (out: string, name: string, exit: string, stderrTail: string): WatchReport => {
+	const all = out.split('\n');
+	const stuck = all.filter(l => l.startsWith('STUCK '));
+	const line = all.filter(l => l.startsWith('REPORT ')).pop();
+	if (!line) throw new Error(`the process watcher in ${name} printed no report (${exit})${stuck.length > 0 ? `; ${stuck.join('; ')}` : ''}: ${stderrTail}`);
+	const report = JSON.parse(line.slice('REPORT '.length)) as WatchReport & { incomplete?: string };
+	if (report.incomplete !== undefined) throw new Error(`the process watcher in ${name} is incomplete: ${report.incomplete}${stuck.length > 0 ? `; ${stuck.join('; ')}` : ''}`);
+	return report;
+};
 
 // A socket in the container's network namespace (proc-watch.mjs, `ports`). `states` are /proc/net/tcp's hex states
 // (0A LISTEN, 01 ESTABLISHED, 06 TIME_WAIT, …); `pids` own the inode (none for TIME_WAIT, inode 0).
@@ -497,10 +514,18 @@ export const startWatcher = async (h: Headless, needles: { label: string; value:
 		errorOutput += chunk.toString('utf8');
 	});
 	const closed = new Promise<number | null>(resolve => child.on('close', resolve));
+	// M5-H2: the report is the end of the watch. A watcher whose sampler is stuck in a /proc read prints an `incomplete` report and kills
+	// itself, but its process may not go away while the read is stuck, so the exec is not waited for once the report is in.
+	const reported = new Promise<void>(resolve => {
+		const check = (): void => {
+			if (/^REPORT .*\n/m.test(out)) resolve();
+		};
+		child.stdout.on('data', check);
+	});
 	child.stdin.write(`${JSON.stringify({ needles, readyFile: gateFile, intervalMs: 10, ...extra })}\n`);
 	await waitFor(`the process watcher in ${h.name}`, async () => (out.includes('WATCHING') ? true : undefined), {
 		timeoutMs: 60_000,
-		failFast: () => (child.exitCode !== null ? `watcher exited ${child.exitCode}: ${errorOutput.slice(-1000)}` : exitedWith(h.name)),
+		failFast: () => (child.exitCode !== null ? `watcher exited ${child.exitCode}: ${errorOutput.slice(-1000)}` : (out.split('\n').find(l => l.startsWith('STUCK ')) ?? exitedWith(h.name))),
 	});
 	return {
 		child,
@@ -510,13 +535,13 @@ export const startWatcher = async (h: Headless, needles: { label: string; value:
 			child.stdin.end();
 			// Bounded (M4-S6 VERIFY: an m3-s2 ac20-serve-back run stalled to the 40 min Jest timeout with no named step, and left an
 			// open handle; this await was the only unbounded one on that path). A watcher that does not end is killed and named.
-			const code = await withTimeout(`step "the process watcher in ${h.name} ends after stdin closes"`, closed, 120_000).catch((e: unknown) => {
+			const end = await withTimeout(`step "the process watcher in ${h.name} ends after stdin closes"`, Promise.race([closed.then(code => `exit ${code}`), reported.then(() => 'report printed')]), 120_000).catch((e: unknown) => {
 				child.kill('SIGKILL');
-				throw new Error(`${e instanceof Error ? e.message : String(e)}; stderr tail: ${errorOutput.slice(-1000)}`);
+				throw new Error(`${e instanceof Error ? e.message : String(e)}${out.includes('STUCK ') ? `; ${out.split('\n').filter(l => l.startsWith('STUCK ')).join('; ')}` : ''}; stderr tail: ${errorOutput.slice(-1000)}`);
 			});
-			const line = out.split('\n').filter(l => l.startsWith('REPORT ')).pop();
-			if (!line) throw new Error(`the process watcher printed no report (exit ${code}): ${errorOutput.slice(-1000)}`);
-			const report = JSON.parse(line.slice('REPORT '.length)) as WatchReport;
+			// a normal watcher exits right after its report; one stuck in the kernel may never, and the exec is then given up on
+			if (child.exitCode === null && child.signalCode === null) await withTimeout(`the process watcher exec for ${h.name} to end after its report`, closed, 10_000).catch(() => child.kill('SIGKILL'));
+			const report = parseWatchReport(out, h.name, end, errorOutput.slice(-1000));
 			// M4-H1: the tokens the watcher saw reach the test here; register each before the test can write it anywhere.
 			for (const t of report.tokens ?? []) registerDataApiToken(t, h.name);
 			return report;

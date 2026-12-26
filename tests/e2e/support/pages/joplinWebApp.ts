@@ -82,13 +82,26 @@ export class JoplinWebApp {
 		return this.page.getByRole('button', { name: 'Sidebar', exact: true });
 	}
 
+	// The overlay over the main screen while the side menu is open (upstream SideMenu: accessibilityLabel _('Close side menu')). While the
+	// menu is open the main screen's buttons have no accessible name, so the `Sidebar` button is not found; while it is closed the overlay
+	// is not in the accessibility tree (every page snapshot of the CI evidence, M5-H2).
+	public sideMenuOverlay(): Locator {
+		return this.page.getByRole('button', { name: 'Close side menu', exact: true });
+	}
+
+	// Idempotent (M5-H2, SIDEBAR-1 (a), docs/test-plans/M5-H2.md): upstream leaves the side menu open after some actions (Empty trash,
+	// a deleted notebook), and the `Sidebar` button cannot be clicked then (M2-AC20-E03, 6 CI runs). It waits for one of the two steady
+	// states, clicks `Sidebar` only when the menu is closed, and in both cases ends when the menu's sync button is shown.
 	public async openSidebar(): Promise<void> {
-		await this.sidebarButton().click();
+		await this.sidebarButton().or(this.sideMenuOverlay()).first().waitFor();
+		if (!(await this.sideMenuOverlay().isVisible())) await this.sidebarButton().click();
 		await this.page.getByRole('button', { name: /^(Synchronise|Cancel)$/ }).waitFor();
 	}
 
+	// Ends when the menu is closed (the overlay is gone), so an `openSidebar` right after it cannot take a closing menu for an open one.
 	public async closeSidebar(): Promise<void> {
-		await this.page.getByRole('button', { name: 'Close side menu', exact: true }).click();
+		await this.sideMenuOverlay().click();
+		await this.sideMenuOverlay().waitFor({ state: 'hidden' });
 	}
 
 	// Closes the side menu when it is open and does nothing when it is not (upstream leaves it open after a notebook was deleted or the trash
