@@ -7,11 +7,18 @@
 //   au02-<mode>  refused and failed writes (delete_tag without MCP_ALLOW_PERMANENT_DELETE; a file: image body (create and update); delete_notebook permanent
 //                without the flag; a notebook id that does not exist; a non-id note id): one line each, result refused or error, no content.
 //   au03-<mode>  NEG read tools and the sync tools write no audit line; the access line of each call is written (the log is captured).
+//   au04-<mode>  (RED2, R-S9 §4) a precheck refusal (a wrong type, a NUL, a 4097-character title, 51 tags, a built-in parent) writes one line
+//                with result=refused, the id arguments in order, no content.
+//   au05-fallback (RED2, R-S9 §4) an M4-AC24 partial success: create_note's PUT answers 500 after POST /notes made the note → result=partial,
+//                ids = notebook_id then the created note; manage_tags with one tag attached, then a 500 → result=partial, ids = note_id.
+//   au06-fallback (RED2, R-S9 §4) `Internal error` (a 500 on POST /notes, nothing made) → result=error.
+//   au07-<mode>  (RED2, R-S9 §4) NEG not audited: a write refused 401 (a wrong bearer token), 429 (MCP_RATE_LIMIT_WRITES=1, the second
+//                write), a malformed JSON-RPC request, an unknown tool name; only the one admitted write has a line.
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { tool } from '../m4-s2/support.ts';
+import { startS2, texts, tool } from '../m4-s2/support.ts';
 import type { S2UnderTest } from '../m4-s2/support.ts';
 import { f1, firstJson, isError, modes, nA, nB, nTr1, resPng, start } from '../m4-s5/support.ts';
-import { auditProblems, marker, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
+import { auditLines, auditProblems, builtIns, marker, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
 
 const sync = { status: () => ({ state: 'serving' }), syncNow: async () => ({ state: 'done' }), nextSyncEta: () => null };
 const timed = (lines: string[]): string[] => lines.map(l => `2026-12-26T00:00:00.000Z ${l}`);
@@ -20,6 +27,7 @@ interface Planned {
 	name: string;
 	args: Record<string, unknown>;
 	write: boolean;
+	want?: 'refused' | 'error';
 }
 
 const run = async (s: S2UnderTest, planned: Planned[], label: string): Promise<{ problems: string[]; errors: string[] }> => {
@@ -30,7 +38,7 @@ const run = async (s: S2UnderTest, planned: Planned[], label: string): Promise<{
 		const a = await tool(s, p.name, p.args);
 		const ok = a.result !== undefined && !isError(a);
 		const created = firstJson(a).id;
-		problems.push(...auditProblems(`${label} ${p.name}`, { tool: p.name, write: p.write, ok, args: p.args, ...(typeof created === 'string' && p.name.startsWith('create_') ? { createdId: created } : {}), content: [String(p.args.title ?? p.args.marker ?? '')].filter(x => x.startsWith('nstinj')) }, timed(s.lines.slice(mark))));
+		problems.push(...auditProblems(`${label} ${p.name}`, { tool: p.name, write: p.write, ok, args: p.args, ...(p.want ? { want: p.want } : {}), ...(typeof created === 'string' && p.name.startsWith('create_') ? { createdId: created } : {}), content: [String(p.args.title ?? p.args.marker ?? '')].filter(x => x.startsWith('nstinj')) }, timed(s.lines.slice(mark))));
 		errors.push(`${p.name}:${ok ? 'ok' : 'not-ok'}`);
 	}
 	return { problems, errors };
@@ -92,5 +100,78 @@ describe('M4-S9 the audit log (unit, stub Data API, both modes)', () => {
 			const access = s.lines.slice(mark).filter(l => l === 'MCP POST tools/call -> 200').length;
 			expect({ problems, access }).toEqual({ problems: [], access: planned.length });
 		});
+
+		test(`au04-${mode} precheck refusals each write one audit line with result=refused, the ids in order, no content`, async () => {
+			s = await start(mode, { sync });
+			const m = marker('au04');
+			const planned: Planned[] = [
+				{ name: 'create_note', args: { title: { m }, notebook_id: f1 }, write: true, want: 'refused' },
+				{ name: 'update_note', args: { id: nA, body: `${m}\u0000` }, write: true, want: 'refused' },
+				{ name: 'rename_notebook', args: { notebook_id: f1, title: `${m}${'x'.repeat(4097)}` }, write: true, want: 'refused' },
+				{ name: 'manage_tags', args: { note_id: nA, add: Array.from({ length: 51 }, (_, i) => `${m}${i}`) }, write: true, want: 'refused' },
+				{ name: 'create_todo', args: { title: m, notebook_id: builtIns[1].id }, write: true, want: 'refused' },
+				{ name: 'move_notebook', args: { notebook_id: f1, parent_id: builtIns[0].id, marker: m }, write: true, want: 'refused' },
+			];
+			const { problems, errors } = await run(s, planned, mode);
+			expect({ errors, problems }).toEqual({ errors: planned.map(p => `${p.name}:not-ok`), problems: [] });
+		});
+
+		test(`au07-${mode} NEG not audited: 401, 429, a malformed JSON-RPC request, an unknown tool; the one admitted write has its line`, async () => {
+			s = await start(mode, { sync, writesPerMinute: 1 });
+			const m = marker('au07');
+			const post = async (body: string, token = s?.token ?? ''): Promise<number> => (await fetch(s?.url ?? '', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18', Authorization: `Bearer ${token}` },
+				body,
+			})).status;
+			const rpc = (name: string, args: Record<string, unknown>): string => JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+			const statuses = {
+				unauthorised: await post(rpc('create_note', { title: m, notebook_id: f1 }), 'a'.repeat(64)),
+				admitted: await post(rpc('create_note', { title: m, notebook_id: f1 })),
+				limited: await post(rpc('create_note', { title: m, notebook_id: f1 })),
+				malformed: await post('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":'),
+				unknown: await post(rpc('create_notes', { title: m, notebook_id: f1 })),
+			};
+			const lines = auditLines(timed(s.lines));
+			expect({ statuses: { unauthorised: statuses.unauthorised, admitted: statuses.admitted, limited: statuses.limited }, audit: lines.lines.map(l => `${l.tool} ${l.result}`), malformed: lines.malformed, content: s.lines.some(l => l.includes(m)) })
+				.toEqual({ statuses: { unauthorised: 401, admitted: 200, limited: 429 }, audit: ['create_note ok'], malformed: 0, content: false });
+		});
 	}
+
+	const startFallback500 = async (when: (r: { method: string; path: string }) => boolean): Promise<S2UnderTest> => {
+		const u = await startS2({ passthrough: false, sync, stub: { restAnswerFor: r => (when(r) ? { status: 500, body: '{"error":"SQLITE_BUSY nstcli500marker"}' } : undefined) } });
+		u.stub.folders.set(f1, { id: f1, title: 'au notebook', parent_id: '', encryption_applied: 0 });
+		u.stub.notes.set(nA, { id: nA, title: 'au note', body: 'au body', parent_id: f1, encryption_applied: 0 });
+		return u;
+	};
+
+	test('au05-fallback an M4-AC24 partial success writes result=partial with the ids in order, the created note last', async () => {
+		const m = marker('au05');
+		const problems: string[] = [];
+		s = await startFallback500(r => r.method === 'PUT' && r.path.startsWith('/notes/'));
+		let mark = s.lines.length;
+		const a = await tool(s, 'create_note', { title: m, body: `${m} body`, notebook_id: f1 });
+		const made = [...s.stub.notes.values()].find(n => n.title === m);
+		// Precondition: the note was made and the answer is R-S7 §2's partial text.
+		expect({ made: typeof made?.id, partial: texts(a).join('').includes('was created with its title, but its body was not saved') }).toEqual({ made: 'string', partial: true });
+		problems.push(...auditProblems('au05 create_note', { tool: 'create_note', write: true, ok: false, partial: true, args: { notebook_id: f1 }, createdId: String(made?.id), content: [m] }, timed(s.lines.slice(mark))));
+		await s.close();
+		const tagA = 'b0000000000000000000000000000095';
+		s = await startFallback500(r => r.method === 'POST' && r.path === '/tags');
+		s.stub.tags.set(tagA, { id: tagA, title: `${m}a` });
+		mark = s.lines.length;
+		const b = await tool(s, 'manage_tags', { note_id: nA, add: [`${m}a`, `${m}b`] });
+		expect({ attached: s.stub.tagNotes.get(tagA)?.has(nA), partial: /were changed on note/.test(texts(b).join('')) }).toEqual({ attached: true, partial: true });
+		problems.push(...auditProblems('au05 manage_tags', { tool: 'manage_tags', write: true, ok: false, partial: true, args: { note_id: nA }, content: [m] }, timed(s.lines.slice(mark))));
+		expect(problems).toEqual([]);
+	});
+
+	test('au06-fallback Internal error (a 500 on POST /notes, nothing made) writes result=error', async () => {
+		const m = marker('au06');
+		s = await startFallback500(r => r.method === 'POST' && r.path === '/notes');
+		const mark = s.lines.length;
+		const a = await tool(s, 'create_note', { title: m, body: `${m} body`, notebook_id: f1 });
+		expect(texts(a)).toEqual(['Internal error']);
+		expect(auditProblems('au06 create_note', { tool: 'create_note', write: true, ok: false, want: 'error', args: { notebook_id: f1 }, content: [m] }, timed(s.lines.slice(mark)))).toEqual([]);
+	});
 });

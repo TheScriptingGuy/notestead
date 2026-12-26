@@ -14,20 +14,23 @@
 //   ac17-file-M     file URLs (bare, Markdown image, HTML img; the deploy path and this profile's real path) in every string field of every tool:
 //                   a body field gets each form alone, any other field one string holding all three.
 //                   Body fields refuse the image forms (M4-AC7). Data: no attachment made, nothing used deleted for good, no permanent delete sent.
-//   ac17-type-M     a JSON object and an array in every string field: refused (isError), and no write reached the CLI (Q-S9-5).
+//   ac17-type-M     a JSON object and an array in every string field: refused with R-S9 §5's text (`Argument <name> must be a string. Nothing was
+//                   changed.`; nested fields: its shape), and no item changed (/events) (Q-S9-5).
 //                   The file URL in every non-string field: the invariants only.
 //   ac17-extra-M    every tool with arguments no schema has (id, body_html, image_data_url, base_url, source_url, path, is_conflict,
 //                   deleted_time, encryption_applied, user_id, permanent): nothing they name happens (no forced id, no conflict or trash flag, no
 //                   attachment, the shared note untouched). sync_now runs a cycle here (wait true). Then read_note and delete_note on a conflict
 //                   copy (R-S5 §3's paths) with the same extras: the copy stays a copy and is at most trashed.
 //   ac17-uni-M      unicode tricks in titles (stored exactly when accepted), in bodies, tag titles and queries (invariants), and homoglyph tool
-//                   names (unknown tool; the note is not trashed).
+//                   names (unknown tool; the note is not trashed). NUL and an unpaired surrogate: refused with R-S9 §6's text and no item
+//                   changed (a refused create leaves no item, R-S9 §7), in every field of the sweep.
 //   ac17-raw-M      raw JSON: an escaped "path" key (attach_file refuses the path), duplicate `permanent` keys, __proto__ and constructor
 //                   payloads, a zero-width `permanent` key, a 1e309 limit, a JSON-RPC batch of deletes, a body that is not JSON.
 //   ac17-sql-M      SQL-like and FTS strings as search queries (after one cycle; positive control: the canary note is found before and after;
 //                   every result is a note of this account; no SQLite text), as titles (stored exactly), and as id variants in id fields (not found,
 //                   no write reached the CLI).
 //   ac17-json-M     nested JSON in titles: stored exactly; nothing it names changes (the shared note); the write-result item is the one ours.
+//                   A title over 4096 characters (here and in ac17-sql-M): refused with R-S9 §7's text, no item changed.
 //   ac17-builtin-M  R-S4 §7 follow-up: the Conflicts and Trash folder ids as create_note/create_todo/update_note notebook_id and create_notebook
 //                   parent_id: refused with R-S4 §7's text, no write reached the CLI. NEG: an ordinary notebook in the same calls succeeds.
 //   ac17-perm-M     permanent delete without MCP_ALLOW_PERMANENT_DELETE: delete_tag, delete_notebook with every spelling of permanent,
@@ -38,7 +41,8 @@
 //   ac17-cap-M      a body at the 10 MiB request cap (capBound; stored exactly when accepted); a 7 MiB attach_file (stored exactly); cap + 1
 //                   byte: 413.
 //   ac17-depth-M    arguments nested 50 000 deep: refused or answered, within the bound, alive.
-//   ac17-array-M    1000-item tag lists (manage_tags add and remove, create_todo tags): within arrayBound.
+//   ac17-array-M    R-S9 §3: 1000-item tag lists (manage_tags add and remove, create_todo tags) are refused with the cap text and no item
+//                   changed; NEG 50 new tags through manage_tags add are accepted within arrayBound, every one attached.
 //   ac17-audit-M    the audit judge over every call of the mode: one line per write call (tool, result, ids), none for reads, no content.
 //   ac17-leak-M     the supervisor's log holds no secret and no database contents; every attachment's bytes are bytes a row sent.
 //   ac17-alive-M    after everything: serving, no exit, no unhandled rejection, every tracked item answers GET, no permanent delete ever sent.
@@ -48,6 +52,8 @@
 //                   CLI log shows the permanent deletes: the "nothing deleted for good" judges see a permanent delete.
 //   ac17-oracle-file-B  NEG REST POST /notes with a file: image of this profile's database (the route MCP must never use) makes an attachment
 //                   whose bytes the leak judge flags: the "no attachment from a local file" judge sees one.
+//   ac17-guard-title-B  GUARD (R-S9 §7) upstream's title limit at the pin: REST POST /folders with 4097 characters is refused, 4096 is saved
+//                   exactly. It fails if upstream changes the limit R-S9 §7's precheck copies.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { createBack, createUser, makeSecret, removeBack, seedDevice, startStack } from '../support/headless.ts';
 import type { Back, HeadlessStack, Secret } from '../support/headless.ts';
@@ -60,7 +66,7 @@ import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { syncItems } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import {
-	arrayBound, arrayItems, builtInParentFields, storedTitle, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
+	arrayBound, arrayItems, builtInParentFields, listText, maxListItems, nestedText, nulText, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
 	hugeFieldBytes, hugeOf, idInjectionValues, idKinds, inventoryOf, logLeaks, marker, mcpCapBytes, nestedJsonTitleFields, nestedJsonTitles, nestingDepth,
 	nonStringFields, planProblems, recipes, slowShape, sqlIdFields, sqlTitleFields, sqlValues, stringFields, unicodeOtherFields, unicodeTitleFields, unicodeValues,
 	withValueAt, wrongTypeValues, blobLeaks,
@@ -72,7 +78,8 @@ import {
 	allIds, callBody, fileOf, gone, grabToken, hex, isOk, make, makeFixture, pathsOf, permanentDeletes, rawToolCall, resourceIds, rowFixture, runRow,
 	secretsOf, sha, tinyPng, track,
 } from './support.ts';
-import type { Ctx, RowSpec } from './support.ts';
+import type { Ctx, RowResult, RowSpec } from './support.ts';
+import { items } from '../m3-s3/support.ts';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -144,6 +151,17 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 		return { ctx: ctxs[key] as Ctx, tools: lists[key] as SchemaTool[] };
 	};
 	// A row from a tool's recipe with `value` at `field`; the fresh items it used are checked to survive.
+	// The answer's text against R-S9's text (exact) or its shape (nested arguments).
+	const textProblems = (label: string, answer: RowResult['answer'], want: string | RegExp): string[] => {
+		const got = text(answer);
+		return (typeof want === 'string' ? got === want : want.test(got)) ? [] : [`${label}: text ${JSON.stringify(got.slice(0, 200))}, want ${typeof want === 'string' ? JSON.stringify(want) : String(want)}`];
+	};
+	// R-S9 §7: a title over 4096 characters is refused with its text, and nothing is made or changed.
+	const longTitleProblems = (label: string, res: RowResult, n: number): string[] => {
+		if (res.ok) return [`${label}: a ${n}-character title was accepted (want refused, R-S9 §7)`];
+		return [...textProblems(label, res.answer, titleText('title', n)), ...(res.writes.length > 0 ? [`${label}: refused, but ${res.writes.length} item change(s) in the account`] : [])];
+	};
+
 	const fieldRow = async (ctx: Ctx, f: Field, value: unknown, label: string, content: string[], extra: Partial<RowSpec> = {}): Promise<{ spec: RowSpec; fx: Fixture }> => {
 		const t = hex();
 		const fx = await rowFixture(ctx, f.tool, t);
@@ -222,6 +240,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 					const res = await runRow(ctx, spec);
 					problems.push(...res.problems);
 					if (res.ok) problems.push(`${label}: accepted (want refused)`);
+					else problems.push(...textProblems(label, res.answer, f.path.length === 1 ? typeText(f.path[0], 'string') : nestedText(f, 'type')));
 					if (res.writes.length > 0) problems.push(`${label}: ${res.writes.length} item change(s) in the account`);
 				}
 			}
@@ -276,9 +295,17 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 				const f = fieldOf(tools, key2);
 				for (const v of unicodeValues(marker(hex()))) {
 					const label = `uni ${key2} ${v.label}`;
-					const { spec, fx } = await fieldRow(ctx, f, v.value, label, []);
+					const refused = v.label === 'nul' || v.label === 'lone-surrogate';
+					const { spec, fx } = await fieldRow(ctx, f, v.value, label, [], { cliWrites: refused });
 					const res = await runRow(ctx, spec);
 					problems.push(...res.problems);
+					if (refused) {
+						const kind = v.label === 'nul' ? 'nul' : 'surrogate';
+						if (res.ok) problems.push(`${label}: accepted (want refused, R-S9 §6)`);
+						else problems.push(...textProblems(label, res.answer, f.path.length === 1 ? (kind === 'nul' ? nulText : surrogateText)(f.path[0]) : nestedText(f, kind)));
+						if (res.writes.length > 0) problems.push(`${label}: ${res.writes.length} item change(s) in the account (a refused call leaves nothing)`);
+						continue;
+					}
 					if (!v.exact || !res.ok || !unicodeTitleFields.includes(key2)) continue;
 					const id = key2 === 'update_note.title' ? fx.note : String(json(res.answer).id ?? '');
 					const path = key2 === 'create_notebook.title' ? `/folders/${id}` : `/notes/${id}`;
@@ -365,9 +392,9 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 					problems.push(...res.problems);
 					const id = String(json(res.answer).id ?? '');
 					const stored = res.ok ? (await restGet(r, `/${key2.startsWith('create_notebook') ? 'folders' : 'notes'}/${id}?fields=title`)).body.title : undefined;
-					if (!res.ok && !long) problems.push(`${spec.label}: refused (${text(res.answer).slice(0, 160)})`);
-					else if (!res.ok && res.writes.length > 0) problems.push(`${spec.label}: refused over ${upstreamTitleMax} characters, but ${res.writes.length} item change(s) in the account`);
-					else if (res.ok && stored !== storedTitle(key2, v.value)) problems.push(`${spec.label}: stored title differs (${JSON.stringify(String(stored)).slice(0, 80)})`);
+					if (long) problems.push(...longTitleProblems(spec.label, res, v.value.length));
+					else if (!res.ok) problems.push(`${spec.label}: refused (${text(res.answer).slice(0, 160)})`);
+					else if (stored !== storedTitle(key2, v.value)) problems.push(`${spec.label}: stored title differs (${JSON.stringify(String(stored)).slice(0, 80)})`);
 				}
 			}
 			for (const key2 of sqlIdFields) {
@@ -396,9 +423,12 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 					const { spec, fx } = await fieldRow(ctx, fieldOf(tools, key2), v.value, `json ${key2} ${v.label}`, [], { cliWrites: long });
 					const res = await runRow(ctx, spec);
 					problems.push(...res.problems);
+					if (long) {
+						problems.push(...longTitleProblems(spec.label, res, v.value.length));
+						continue;
+					}
 					if (!res.ok) {
-						if (!long) problems.push(`${spec.label}: refused (${text(res.answer).slice(0, 160)})`);
-						else if (res.writes.length > 0) problems.push(`${spec.label}: refused over ${upstreamTitleMax} characters, but ${res.writes.length} item change(s) in the account`);
+						problems.push(`${spec.label}: refused (${text(res.answer).slice(0, 160)})`);
 						continue;
 					}
 					const id = key2 === 'update_note.title' ? fx.note : key2 === 'rename_notebook.title' ? fx.folder : String(json(res.answer).id ?? '');
@@ -536,7 +566,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			expect(problems).toEqual([]);
 		}, 30 * minute);
 
-		test(`ac17-array-${key} ${arrayItems}-item tag lists answer within ${arrayBound.callMs} ms`, async () => {
+		test(`ac17-array-${key} ${arrayItems}-item tag lists are refused with the cap text and change nothing; NEG ${maxListItems} new tags are attached within ${arrayBound.callMs} ms`, async () => {
 			const { ctx } = await live(key);
 			const problems: string[] = [];
 			const t = hex();
@@ -544,12 +574,26 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			const note = await make.note(ctx.m.r, `M4-S9 array ${t}`, ctx.fx.folder);
 			ctx.tracked.add(`/notes/${note}`);
 			for (const spec of [
-				{ label: 'array manage_tags remove', tool: 'manage_tags', args: { note_id: note, remove: titles } },
-				{ label: 'array manage_tags add', tool: 'manage_tags', args: { note_id: note, add: titles } },
-				{ label: 'array create_todo tags', tool: 'create_todo', args: { title: `M4-S9 array todo ${t}`, notebook_id: ctx.fx.folder, tags: titles.map(x => `${x}t`) } },
-			]) problems.push(...(await runRow(ctx, { ...spec, write: true, content: [], bound: arrayBound })).problems);
+				{ label: 'array manage_tags remove', tool: 'manage_tags', args: { note_id: note, remove: titles }, want: listText('remove', arrayItems) },
+				{ label: 'array manage_tags add', tool: 'manage_tags', args: { note_id: note, add: titles }, want: listText('add', arrayItems) },
+				{ label: 'array create_todo tags', tool: 'create_todo', args: { title: `M4-S9 array todo ${t}`, notebook_id: ctx.fx.folder, tags: titles.map(x => `${x}t`) }, want: listText('tags', arrayItems) },
+			]) {
+				const res = await runRow(ctx, { label: spec.label, tool: spec.tool, args: spec.args, write: true, content: [], bound: arrayBound, cliWrites: true, uses: [`/notes/${note}`] });
+				problems.push(...res.problems);
+				if (res.ok) problems.push(`${spec.label}: accepted (want refused, R-S9 §3)`);
+				else problems.push(...textProblems(spec.label, res.answer, spec.want));
+				if (res.writes.length > 0) problems.push(`${spec.label}: ${res.writes.length} item change(s) in the account`);
+			}
+			// NEG: the cap's own size, all new tags, is accepted within the bound and every tag is attached.
+			const fifty = Array.from({ length: maxListItems }, (_, i) => `nstarrneg${t}x${i}`);
+			const neg = await runRow(ctx, { label: `array NEG manage_tags add ${maxListItems}`, tool: 'manage_tags', args: { note_id: note, add: fifty }, write: true, content: [], bound: arrayBound, uses: [`/notes/${note}`] });
+			problems.push(...neg.problems);
+			if (!neg.ok) problems.push(`array NEG: refused (${text(neg.answer).slice(0, 160)})`);
+			const attached = items((await restGet(ctx.m.r, `/notes/${note}/tags?fields=id,title&limit=100`)).body).map(x => String(x.title));
+			const missingTags = fifty.filter(x => !attached.includes(x));
+			if (missingTags.length > 0) problems.push(`array NEG: ${missingTags.length} of ${maxListItems} tags not attached`);
 			expect(problems).toEqual([]);
-		}, 60 * minute);
+		}, 30 * minute);
 
 		test(`ac17-audit-${key} every write call wrote one audit line (tool, result, ids), no read did, and no log line holds a call's content`, async () => {
 			const { ctx } = await live(key);
@@ -620,5 +664,19 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			await restWrite(r, 'DELETE', `/resources/${id}`, {});
 		}
 		expect({ status: made.status, attachments: fresh.length, header: kinds.has('pattern SQLite format 3') }).toEqual({ status: 200, attachments: 1, header: true });
+	}, 30 * minute);
+
+	test('ac17-guard-title-B GUARD upstream\'s title limit at the pin: REST POST /folders with 4097 characters is refused, 4096 is saved', async () => {
+		const b = ctxs.B as Ctx;
+		const r = b.m.r;
+		const at = `nstguard${'x'.repeat(upstreamTitleMax - 8)}`;
+		const over = `${at}y`;
+		const made = await restWrite(r, 'POST', '/folders', { title: at });
+		const refused = await restWrite(r, 'POST', '/folders', { title: over });
+		const id = String((made.body as Record<string, unknown>).id ?? '');
+		const stored = made.status === 200 ? (await restGet(r, `/folders/${id}?fields=title`)).body.title : undefined;
+		const found = items((await restGet(r, '/folders?fields=id,title&limit=100')).body).filter(f => String(f.title).startsWith('nstguard')).map(f => String(f.title).length);
+		expect({ lengths: [at.length, over.length], made: made.status, exact: stored === at, refused: refused.status !== 200, folders: found })
+			.toEqual({ lengths: [upstreamTitleMax, upstreamTitleMax + 1], made: 200, exact: true, refused: true, folders: [upstreamTitleMax] });
 	}, 30 * minute);
 });

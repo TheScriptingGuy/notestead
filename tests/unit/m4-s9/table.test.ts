@@ -9,7 +9,8 @@
 //   u-gen          every string field of the served list builds its row's arguments from its tool's recipe (the contract generator can't throw).
 //   u-scan         the leak judges find each secret class (token, bearer, password, master password in value and core, the database header raw,
 //                  base64 and hex, an internal SQLite text); NEG a clean text has none.
-//   u-audit-parse  the audit judge: the line shape, one line per write call, the result, the ids, no content; NEG each fault is named.
+//   u-audit-parse  the audit judge: the line shape (result ok, refused, partial or error, R-S9 §4), one line per write call, the result, the ids
+//                  in order, no content; NEG each fault is named.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { call, startS2 } from '../m4-s2/support.ts';
 import type { S2UnderTest } from '../m4-s2/support.ts';
@@ -130,10 +131,16 @@ describe('M4-S9 the hostile-input table (unit)', () => {
 			good: auditProblems('r', write, [ok, '2026-12-26T00:00:00.000Z MCP POST tools/call -> 200']),
 			none: auditProblems('r', write, []),
 			two: auditProblems('r', write, [ok, ok]),
-			result: auditProblems('r', { ...write, ok: false }, [ok]),
+			result: auditProblems('r', { ...write, ok: false }, [ok.replace(`,${made}`, '')]),
 			ids: auditProblems('r', write, [`2026-12-26T00:00:00.000Z MCP audit tool=create_note result=ok ids=${made}`]),
 			content: auditProblems('r', write, [ok, '2026-12-26T00:00:00.000Z MCP tool create_note failed: nstinjabc123']),
 			read: auditProblems('r', { ...write, tool: 'read_note', write: false }, [ok.replace('create_note', 'read_note')]),
+			partial: auditProblems('r', { ...write, ok: false, partial: true }, [ok.replace('result=ok', 'result=partial')]),
+			partialAsOk: auditProblems('r', { ...write, ok: false, partial: true }, [ok]),
+			partialOnOk: auditProblems('r', write, [ok.replace('result=ok', 'result=partial')]),
+			wantRefused: auditProblems('r', { ...write, ok: false, want: 'refused' }, [`2026-12-26T00:00:00.000Z MCP audit tool=create_note result=error ids=${id}`]),
+			order: auditProblems('r', write, [`2026-12-26T00:00:00.000Z MCP audit tool=create_note result=ok ids=${made},${id}`]),
+			extra: auditProblems('r', write, [`${ok},${'1'.repeat(32)}`]),
 		}).toEqual({
 			parsed: 1,
 			good: [],
@@ -143,6 +150,12 @@ describe('M4-S9 the hostile-input table (unit)', () => {
 			ids: ['r: audit ids lack 1 id(s) of the call'],
 			content: ['r: the call\'s content (its marker) is in a log line'],
 			read: ['r: a read call wrote 1 audit line(s)'],
+			partial: [],
+			partialAsOk: ['r: audit result=ok, the call was a partial success'],
+			partialOnOk: ['r: audit result=partial, the call succeeded'],
+			wantRefused: ['r: audit result=error, want refused'],
+			order: ['r: audit ids are not the call\'s id arguments in order, then the created id'],
+			extra: ['r: audit ids are not the call\'s id arguments in order, then the created id'],
 		});
 	});
 });

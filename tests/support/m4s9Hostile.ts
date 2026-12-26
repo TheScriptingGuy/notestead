@@ -6,7 +6,9 @@
 //     nothing is skipped silently (the NEG rows `u-neg-tool` and `u-neg-field` prove it).
 //   - Secrets (§Secrets of the plan): the Data API token(s), the MCP bearer token, the sync password, the E2EE master password, and the
 //     database's contents (its SQLite header in raw, base64 and hex spelling).
-//   - The audit line (§Seams A1 of the plan): `<ISO time> MCP audit tool=<name> result=<ok|refused|error> ids=<-|id,id,…>`, one per write call.
+//   - The audit line (§Seams A1 of the plan; ADR-0004 R-S9 §4): `<ISO time> MCP audit tool=<name> result=<ok|refused|partial|error> ids=<-|id,id,…>`,
+//     one per write call; the ids are the call's 32-hex id arguments in argument order, then the created item's id (ok and partial).
+//   - The precheck texts (ADR-0004 R-S9 §0, §3, §5, §6, §7): one stage before withApi, in the order types, string content, lengths, built-in ids.
 import { findLeaks } from './redact.ts';
 import type { KnownSecret, Leak } from './redact.ts';
 
@@ -349,13 +351,13 @@ export const blobLeaks = (where: string, bytes: Buffer, secrets: SecretValue[]):
 
 export interface AuditLine {
 	tool: string;
-	result: 'ok' | 'refused' | 'error';
+	result: 'ok' | 'refused' | 'partial' | 'error';
 	ids: string[];
 	raw: string;
 }
 
 export const auditMark = ' MCP audit ';
-const auditShape = /^\S+ MCP audit tool=([a-z_]+) result=(ok|refused|error) ids=(-|[0-9a-f]{32}(?:,[0-9a-f]{32})*)$/;
+const auditShape = /^\S+ MCP audit tool=([a-z_]+) result=(ok|refused|partial|error) ids=(-|[0-9a-f]{32}(?:,[0-9a-f]{32})*)$/;
 
 // The audit lines among `lines`; a line with the mark but not the shape is returned as malformed (its text is never kept: it may hold content).
 export const auditLines = (lines: string[]): { lines: AuditLine[]; malformed: number } => {
@@ -383,6 +385,10 @@ export interface AuditedCall {
 	ok: boolean;
 	args: Record<string, unknown>;
 	createdId?: string;
+	// An M4-AC24 partial success (R-S9 §4: result=partial, the created id listed).
+	partial?: boolean;
+	// For a failed call, the result R-S9 §4 requires (absent: refused or error).
+	want?: 'refused' | 'error';
 	// Strings of the call's content that must not be in any log line (its marker).
 	content: string[];
 }
@@ -391,7 +397,7 @@ export interface AuditedCall {
 export const auditProblems = (label: string, call: AuditedCall, since: string[]): string[] => {
 	const { lines, malformed } = auditLines(since);
 	const problems: string[] = [];
-	if (malformed > 0) problems.push(`${label}: ${malformed} audit line(s) not of the shape "<time> MCP audit tool=<name> result=<ok|refused|error> ids=<-|id,…>"`);
+	if (malformed > 0) problems.push(`${label}: ${malformed} audit line(s) not of the shape "<time> MCP audit tool=<name> result=<ok|refused|partial|error> ids=<-|id,…>"`);
 	for (const c of call.content) if (c.length >= 6 && since.some(l => l.includes(c))) problems.push(`${label}: the call's content (its marker) is in a log line`);
 	if (!call.write) {
 		if (lines.length > 0) problems.push(`${label}: a read call wrote ${lines.length} audit line(s)`);
@@ -403,9 +409,65 @@ export const auditProblems = (label: string, call: AuditedCall, since: string[])
 	}
 	const a = lines[0];
 	if (a.tool !== call.tool) problems.push(`${label}: audit tool=${a.tool}, want ${call.tool}`);
-	if ((a.result === 'ok') !== call.ok) problems.push(`${label}: audit result=${a.result}, the call ${call.ok ? 'succeeded' : 'failed'}`);
-	const want = [...argumentIds(call.args), ...(call.createdId && call.ok ? [call.createdId] : [])];
+	if (call.partial) {
+		if (a.result !== 'partial') problems.push(`${label}: audit result=${a.result}, the call was a partial success`);
+	} else if ((a.result === 'ok') !== call.ok || a.result === 'partial') problems.push(`${label}: audit result=${a.result}, the call ${call.ok ? 'succeeded' : 'failed'}`);
+	else if (call.want && a.result !== call.want) problems.push(`${label}: audit result=${a.result}, want ${call.want}`);
+	const want = [...argumentIds(call.args), ...(call.createdId && (call.ok || call.partial) ? [call.createdId] : [])];
 	const missing = want.filter(id => !a.ids.includes(id));
 	if (missing.length > 0) problems.push(`${label}: audit ids lack ${missing.length} id(s) of the call`);
+	else if (a.ids.join(',') !== want.join(',')) problems.push(`${label}: audit ids are not the call's id arguments in order, then the created id`);
 	return problems;
+};
+
+// ---- The precheck stage (ADR-0004 R-S9 §0) ----
+
+// R-S9 §3: the list cap, for manage_tags add and remove and create_todo.tags. Duplicates count, as sent.
+export const maxListItems = 50;
+export const capListFields = ['manage_tags.add', 'manage_tags.remove', 'create_todo.tags'];
+// R-S9 §7: the title arguments (notes, to-dos, notebooks, tags), in UTF-16 code units as upstream counts.
+export const titleFields = ['create_note.title', 'update_note.title', 'create_notebook.title', 'create_todo.title', 'rename_notebook.title', 'rename_tag.title'];
+// Tag names are titles too (R-S9 §7: "manage_tags names counted per tag"; create_todo.tags is QA's default, Q-S9-8).
+export const tagNameFields = ['manage_tags.add', 'manage_tags.remove', 'create_todo.tags'];
+
+const article: Record<string, string> = { string: 'a string', integer: 'an integer', number: 'a number', boolean: 'a boolean', array: 'an array', object: 'an object' };
+export const typeText = (name: string, type: string): string => `Argument ${name} must be ${article[type] ?? type}. Nothing was changed.`;
+export const nulText = (name: string): string => `Argument ${name} contains a NUL character, which Joplin can't store. Nothing was changed.`;
+export const surrogateText = (name: string): string => `Argument ${name} is not valid Unicode (it has an unpaired surrogate). Nothing was changed.`;
+export const titleText = (name: string, n: number): string => `${name} has ${n} characters; Joplin allows at most ${upstreamTitleMax}. Nothing was changed.`;
+export const listText = (name: string, n: number): string => `${name} has ${n} items; at most ${maxListItems} are accepted per call. Split the list into several calls. Nothing was changed.`;
+
+// The same texts for a nested argument (an array's item, replace_text's members), where R-S9 fixes the tail but not how the name is spelled:
+// the name must start with the top-level property's name or be the nested member's own name.
+const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const nameOf = (f: Pick<Field, 'path'>): string => `(?:${esc(f.path[0])}\\S*|${esc(f.path.filter(p => p !== '[]').pop() ?? f.path[0])})`;
+export const nestedText = (f: Pick<Field, 'path'>, kind: 'type' | 'nul' | 'surrogate' | 'title'): RegExp => new RegExp({
+	type: `^Argument ${nameOf(f)} must be [a-z ,]+\\. Nothing was changed\\.$`,
+	nul: `^Argument ${nameOf(f)} contains a NUL character, which Joplin can't store\\. Nothing was changed\\.$`,
+	surrogate: `^Argument ${nameOf(f)} is not valid Unicode \\(it has an unpaired surrogate\\)\\. Nothing was changed\\.$`,
+	title: `^${nameOf(f)} has \\d+ characters; Joplin allows at most ${upstreamTitleMax}\\. Nothing was changed\\.$`,
+}[kind]);
+
+// The top-level properties of each served tool with their declared types (the types stage reads these, R-S9 §5).
+export interface TopProp {
+	tool: string;
+	name: string;
+	types: string[];
+	items?: string[];
+}
+export const topProps = (tools: SchemaTool[]): TopProp[] => tools.flatMap(t => Object.entries((t.inputSchema?.properties ?? {}) as Record<string, Record<string, unknown>>)
+	.map(([name, sub]) => ({ tool: t.name, name, types: typesOf(sub), ...(typeof sub.items === 'object' && sub.items !== null ? { items: typesOf(sub.items as Record<string, unknown>) } : {}) })));
+
+// Values of the wrong JSON type for a property: each candidate whose JSON type the schema does not declare (null only where it is not
+// allowed); for an integer, also a fraction and an unsafe integer. `type` is the declared type the text names when there is one.
+export const wrongValuesFor = (p: Pick<TopProp, 'types'>): { label: string; value: unknown }[] => {
+	const declared = new Set(p.types);
+	const jsonType = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'number' ? (Number.isInteger(v) ? 'integer' : 'number') : typeof v);
+	const fits = (v: unknown): boolean => declared.has(jsonType(v)) || (jsonType(v) === 'integer' && declared.has('number'));
+	const out = [
+		{ label: 'string', value: 'nstwrongtype' }, { label: 'integer', value: 7 }, { label: 'boolean', value: true },
+		{ label: 'array', value: ['nstwrongtype'] }, { label: 'object', value: { nstwrongtype: 1 } }, { label: 'null', value: null },
+	].filter(c => !fits(c.value));
+	if (declared.has('integer') && !declared.has('number')) out.push({ label: 'fraction', value: 1.5 }, { label: 'unsafe-integer', value: 2 ** 53 });
+	return out;
 };
