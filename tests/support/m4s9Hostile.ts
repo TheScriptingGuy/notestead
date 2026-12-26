@@ -329,6 +329,11 @@ export const upstreamTitleMax = 4096;
 // The title upstream stores for one sent: Folder.save strips leading slashes and backslashes (stripLeftSlashes); note titles are kept as sent.
 export const storedTitle = (field: string, sent: string): string => /^(create|rename)_notebook\./.test(field) ? sent.replace(/^[/\\]+/, '') : sent;
 export const arrayBound = { callMs: 30_000, stallMs: 5_000 };
+// The lead's C1 (M4-S9-r1): the most "" items a tag list can hold in a request under the 10 MiB cap ("" plus a comma is 3 bytes; 4 KiB is
+// left for the envelope), and the bound such a list is refused within. The stall bound is the parse of the body (about 250 ms on the Pi)
+// plus room; before the fix the walks added about 4 s.
+export const hugeListItems = Math.floor((mcpCapBytes - 4096) / 3);
+export const hugeListBound = { callMs: 30_000, stallMs: 1_000 };
 export const nestingDepth = 50_000;
 // Any other row: an answer within this, or the row is a hang.
 export const rowBoundMs = 60_000;

@@ -46,6 +46,8 @@
 //   ac17-depth-M    arguments nested 50 000 deep: refused or answered, within the bound, alive.
 //   ac17-array-M    R-S9 §3: 1000-item tag lists (manage_tags add and remove, create_todo tags) are refused with the cap text and no item
 //                   changed; NEG 50 new tags through manage_tags add are accepted within arrayBound, every one attached.
+//   ac17-hugelist-M (the lead's C1, M4-S9-r1) hugeListItems "" items (the most a request under the 10 MiB cap holds) in manage_tags add and
+//                   remove and create_todo tags: the cap text within hugeListBound (event-loop stall at most 1 s), no item changed, serving.
 //   ac17-audit-M    the audit judge over every call of the mode: one line per write call (tool, result, ids), none for reads, no content.
 //   ac17-leak-M     the supervisor's log holds no secret and no database contents; every attachment's bytes are bytes a row sent.
 //   ac17-alive-M    after everything: serving, no exit, no unhandled rejection, every tracked item answers GET, no permanent delete ever sent.
@@ -69,7 +71,7 @@ import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { syncItems } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import {
-	arrayBound, arrayItems, builtInParentFields, capRefusalBound, isStrict, maxNoteTextBytes, noteTextBound, noteTextText, undeclaredText, argPath, listText, maxListItems, nulText, topProps, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
+	arrayBound, arrayItems, hugeListBound, hugeListItems, builtInParentFields, capRefusalBound, isStrict, maxNoteTextBytes, noteTextBound, noteTextText, undeclaredText, argPath, listText, maxListItems, nulText, topProps, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
 	hugeFieldBytes, hugeOf, idInjectionValues, idKinds, inventoryOf, logLeaks, marker, mcpCapBytes, nestedJsonTitleFields, nestedJsonTitles, nestingDepth,
 	nonStringFields, planProblems, recipes, slowShape, sqlIdFields, sqlTitleFields, sqlValues, stringFields, unicodeOtherFields, unicodeTitleFields, unicodeValues,
 	withValueAt, wrongTypeValues, blobLeaks,
@@ -639,6 +641,28 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			if (missingTags.length > 0) problems.push(`array NEG: ${missingTags.length} of ${maxListItems} tags not attached`);
 			expect(problems).toEqual([]);
 		}, 30 * minute);
+
+		test(`ac17-hugelist-${key} C1: ${hugeListItems}-item tag lists are refused with the cap text within ${hugeListBound.callMs} ms (stall at most ${hugeListBound.stallMs} ms), change nothing, and the supervisor serves on`, async () => {
+			const { ctx } = await live(key);
+			const problems: string[] = [];
+			const t = hex();
+			const huge: string[] = Array.from({ length: hugeListItems }, () => '');
+			const note = await make.note(ctx.m.r, `M4-S9 hugelist ${t}`, ctx.fx.folder);
+			ctx.tracked.add(`/notes/${note}`);
+			for (const spec of [
+				{ label: 'hugelist manage_tags add', tool: 'manage_tags', args: { note_id: note, add: huge }, want: listText('add', hugeListItems) },
+				{ label: 'hugelist manage_tags remove', tool: 'manage_tags', args: { note_id: note, remove: huge }, want: listText('remove', hugeListItems) },
+				{ label: 'hugelist create_todo tags', tool: 'create_todo', args: { title: `M4-S9 hugelist todo ${t}`, notebook_id: ctx.fx.folder, tags: huge }, want: listText('tags', hugeListItems) },
+			]) {
+				// runRow judges the answer time and stall against the bound, and that the supervisor still serves (/healthz, no exit, no rejection).
+				const res = await runRow(ctx, { label: spec.label, tool: spec.tool, args: spec.args, write: true, content: [], bound: hugeListBound, cliWrites: true, uses: [`/notes/${note}`] });
+				problems.push(...res.problems);
+				if (res.ok) problems.push(`${spec.label}: accepted (want refused, R-S9 §3)`);
+				else problems.push(...textProblems(spec.label, res.answer, spec.want));
+				if (res.writes.length > 0) problems.push(`${spec.label}: ${res.writes.length} item change(s) in the account`);
+			}
+			expect(problems).toEqual([]);
+		}, 15 * minute);
 
 		test(`ac17-audit-${key} every write call wrote one audit line (tool, result, ids), no read did, and no log line holds a call's content`, async () => {
 			const { ctx } = await live(key);
