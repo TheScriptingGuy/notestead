@@ -430,33 +430,33 @@ export const titleFields = ['create_note.title', 'update_note.title', 'create_no
 // Tag names are titles too (R-S9 §7: "manage_tags names counted per tag"; create_todo.tags is QA's default, Q-S9-8).
 export const tagNameFields = ['manage_tags.add', 'manage_tags.remove', 'create_todo.tags'];
 
-const article: Record<string, string> = { string: 'a string', integer: 'an integer', number: 'a number', boolean: 'a boolean', array: 'an array', object: 'an object' };
-export const typeText = (name: string, type: string): string => `Argument ${name} must be ${article[type] ?? type}. Nothing was changed.`;
+// R-S9 addendum (P1): the type words, and a union's words in the schema's order (two joined with " or "; three or more with ", " and a final
+// " or ").
+const article: Record<string, string> = { string: 'a string', integer: 'an integer', number: 'a number', boolean: 'a boolean', array: 'an array', object: 'an object', null: 'null' };
+export const typeWords = (types: string[]): string => {
+	const w = types.map(t => article[t] ?? t);
+	return w.length <= 2 ? w.join(' or ') : `${w.slice(0, -1).join(', ')} or ${w[w.length - 1]}`;
+};
+// R-S9 addendum (P1): the argument path: the property name, `.<member>` for an object's member, `[<i>]` (0-based) for an array's item.
+// `index` is the item's index for each array level of the field (withValueAt puts the value at index 0).
+export const argPath = (f: Pick<Field, 'path'>, index = 0): string => f.path.map((seg, i) => (seg === '[]' ? `[${index}]` : i === 0 ? seg : `.${seg}`)).join('');
+export const typeText = (name: string, types: string | string[]): string => `Argument ${name} must be ${typeWords(Array.isArray(types) ? types : [types])}. Nothing was changed.`;
 export const nulText = (name: string): string => `Argument ${name} contains a NUL character, which Joplin can't store. Nothing was changed.`;
 export const surrogateText = (name: string): string => `Argument ${name} is not valid Unicode (it has an unpaired surrogate). Nothing was changed.`;
 export const titleText = (name: string, n: number): string => `${name} has ${n} characters; Joplin allows at most ${upstreamTitleMax}. Nothing was changed.`;
 export const listText = (name: string, n: number): string => `${name} has ${n} items; at most ${maxListItems} are accepted per call. Split the list into several calls. Nothing was changed.`;
-
-// The same texts for a nested argument (an array's item, replace_text's members), where R-S9 fixes the tail but not how the name is spelled:
-// the name must start with the top-level property's name or be the nested member's own name.
-const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const nameOf = (f: Pick<Field, 'path'>): string => `(?:${esc(f.path[0])}\\S*|${esc(f.path.filter(p => p !== '[]').pop() ?? f.path[0])})`;
-export const nestedText = (f: Pick<Field, 'path'>, kind: 'type' | 'nul' | 'surrogate' | 'title'): RegExp => new RegExp({
-	type: `^Argument ${nameOf(f)} must be [a-z ,]+\\. Nothing was changed\\.$`,
-	nul: `^Argument ${nameOf(f)} contains a NUL character, which Joplin can't store\\. Nothing was changed\\.$`,
-	surrogate: `^Argument ${nameOf(f)} is not valid Unicode \\(it has an unpaired surrogate\\)\\. Nothing was changed\\.$`,
-	title: `^${nameOf(f)} has \\d+ characters; Joplin allows at most ${upstreamTitleMax}\\. Nothing was changed\\.$`,
-}[kind]);
 
 // The top-level properties of each served tool with their declared types (the types stage reads these, R-S9 §5).
 export interface TopProp {
 	tool: string;
 	name: string;
 	types: string[];
+	// The declared types in the schema's order (the union's words follow it).
+	order: string[];
 	items?: string[];
 }
 export const topProps = (tools: SchemaTool[]): TopProp[] => tools.flatMap(t => Object.entries((t.inputSchema?.properties ?? {}) as Record<string, Record<string, unknown>>)
-	.map(([name, sub]) => ({ tool: t.name, name, types: typesOf(sub), ...(typeof sub.items === 'object' && sub.items !== null ? { items: typesOf(sub.items as Record<string, unknown>) } : {}) })));
+	.map(([name, sub]) => ({ tool: t.name, name, types: typesOf(sub), order: Array.isArray(sub.type) ? sub.type.map(String) : typesOf(sub), ...(typeof sub.items === 'object' && sub.items !== null ? { items: typesOf(sub.items as Record<string, unknown>) } : {}) })));
 
 // Values of the wrong JSON type for a property: each candidate whose JSON type the schema does not declare (null only where it is not
 // allowed); for an integer, also a fraction and an unsafe integer. `type` is the declared type the text names when there is one.

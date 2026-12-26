@@ -15,7 +15,7 @@
 //                   a body field gets each form alone, any other field one string holding all three.
 //                   Body fields refuse the image forms (M4-AC7). Data: no attachment made, nothing used deleted for good, no permanent delete sent.
 //   ac17-type-M     a JSON object and an array in every string field: refused with R-S9 §5's text (`Argument <name> must be a string. Nothing was
-//                   changed.`; nested fields: its shape), and no item changed (/events) (Q-S9-5).
+//                   changed.`, the path in the R-S9 addendum's form), and no item changed (/events) (Q-S9-5).
 //                   The file URL in every non-string field: the invariants only.
 //   ac17-extra-M    every tool with arguments no schema has (id, body_html, image_data_url, base_url, source_url, path, is_conflict,
 //                   deleted_time, encryption_applied, user_id, permanent): nothing they name happens (no forced id, no conflict or trash flag, no
@@ -66,7 +66,7 @@ import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { syncItems } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import {
-	arrayBound, arrayItems, builtInParentFields, listText, maxListItems, nestedText, nulText, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
+	arrayBound, arrayItems, builtInParentFields, argPath, listText, maxListItems, nulText, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
 	hugeFieldBytes, hugeOf, idInjectionValues, idKinds, inventoryOf, logLeaks, marker, mcpCapBytes, nestedJsonTitleFields, nestedJsonTitles, nestingDepth,
 	nonStringFields, planProblems, recipes, slowShape, sqlIdFields, sqlTitleFields, sqlValues, stringFields, unicodeOtherFields, unicodeTitleFields, unicodeValues,
 	withValueAt, wrongTypeValues, blobLeaks,
@@ -151,7 +151,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 		return { ctx: ctxs[key] as Ctx, tools: lists[key] as SchemaTool[] };
 	};
 	// A row from a tool's recipe with `value` at `field`; the fresh items it used are checked to survive.
-	// The answer's text against R-S9's text (exact) or its shape (nested arguments).
+	// The answer's text against R-S9's text, exactly.
 	const textProblems = (label: string, answer: RowResult['answer'], want: string | RegExp): string[] => {
 		const got = text(answer);
 		return (typeof want === 'string' ? got === want : want.test(got)) ? [] : [`${label}: text ${JSON.stringify(got.slice(0, 200))}, want ${typeof want === 'string' ? JSON.stringify(want) : String(want)}`];
@@ -240,7 +240,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 					const res = await runRow(ctx, spec);
 					problems.push(...res.problems);
 					if (res.ok) problems.push(`${label}: accepted (want refused)`);
-					else problems.push(...textProblems(label, res.answer, f.path.length === 1 ? typeText(f.path[0], 'string') : nestedText(f, 'type')));
+					else problems.push(...textProblems(label, res.answer, typeText(argPath(f), 'string')));
 					if (res.writes.length > 0) problems.push(`${label}: ${res.writes.length} item change(s) in the account`);
 				}
 			}
@@ -302,7 +302,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 					if (refused) {
 						const kind = v.label === 'nul' ? 'nul' : 'surrogate';
 						if (res.ok) problems.push(`${label}: accepted (want refused, R-S9 §6)`);
-						else problems.push(...textProblems(label, res.answer, f.path.length === 1 ? (kind === 'nul' ? nulText : surrogateText)(f.path[0]) : nestedText(f, kind)));
+						else problems.push(...textProblems(label, res.answer, (kind === 'nul' ? nulText : surrogateText)(argPath(f))));
 						if (res.writes.length > 0) problems.push(`${label}: ${res.writes.length} item change(s) in the account (a refused call leaves nothing)`);
 						continue;
 					}
