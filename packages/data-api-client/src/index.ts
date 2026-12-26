@@ -47,6 +47,9 @@ export interface DataApiClientOptions {
 	fetch?: FetchLike;
 	// One line per request: `Data API <METHOD> <path> -> <status>`; never a query or a token.
 	log?: (line: string) => void;
+	// ADR-0006 R-M5-S7 §3: a request whose headers and body have not both arrived within this many milliseconds is aborted and rejects with a
+	// DataApiTimeoutError. No default: absent, a request waits as long as the server does (in-process callers are bounded by the gate).
+	timeoutMs?: number;
 }
 
 // A failure that never carries the URL (it holds the token): the method, the path and the error's own name.
@@ -54,6 +57,16 @@ export class DataApiError extends Error {}
 
 // The Data API did not answer at all (the connection failed): nothing about the server's own words.
 export class DataApiUnreachableError extends DataApiError {}
+
+// The request got no complete answer within the client's `timeoutMs` (ADR-0006 R-M5-S7 §3). The message names the method, the path (never the query) and the timeout.
+export class DataApiTimeoutError extends DataApiUnreachableError {
+	public readonly timeoutMs: number;
+
+	public constructor(method: string, path: string, timeoutMs: number) {
+		super(`Data API ${method} ${path} did not answer within ${timeoutMs} ms`);
+		this.timeoutMs = timeoutMs;
+	}
+}
 
 // The Data API answered with a status the caller does not accept. `error` is the JSON body's `error` string when it has one;
 // the message holds the method, the path and the status only.
@@ -124,42 +137,70 @@ const buildUrl = (access: ApiAccess, path: string, query: Query = {}): string =>
 export const createDataApiClient = (options: DataApiClientOptions = {}): DataApiClient => {
 	const send: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
 	const log = options.log ?? (() => undefined);
+	const { timeoutMs } = options;
+
+	// Runs `work` under the client's timeout, which covers the headers and the body. The signal is aborted when it fires, and the race ends the wait even
+	// for a fetch that ignores its signal. Without `timeoutMs` the work runs as it always did.
+	const withDeadline = async <T>(method: string, path: string, work: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> => {
+		if (timeoutMs === undefined) return work(undefined);
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const expired = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => {
+				log(`Data API ${method} ${path} timed out`);
+				controller.abort();
+				reject(new DataApiTimeoutError(method, path, timeoutMs));
+			}, timeoutMs);
+		});
+		const running = work(controller.signal);
+		// If the timeout wins, the work's own rejection (an abort) is expected and must not surface.
+		running.catch(() => undefined);
+		try {
+			return await Promise.race([running, expired]);
+		} finally {
+			clearTimeout(timer);
+		}
+	};
 
 	const request = async (access: ApiAccess, method: string, path: string, query: Query | undefined, body?: string | Uint8Array, contentType?: string): Promise<DataApiResponse> => {
 		const url = buildUrl(access, path, query);
 		const headers: Record<string, string> = {};
 		if (contentType) headers['Content-Type'] = contentType;
-		let response: Response;
-		try {
-			response = await send(url, { method, headers, ...(body === undefined ? {} : { body }) });
-		} catch (error) {
-			// The error's text may name the URL; it is not relayed.
-			log(`Data API ${method} ${path} failed (${error instanceof Error ? error.name : 'error'})`);
-			throw new DataApiUnreachableError(`Data API ${method} ${path} did not answer`);
-		}
-		const text = await response.text();
-		log(`Data API ${method} ${path} -> ${response.status}`);
-		let json: unknown;
-		try {
-			json = JSON.parse(text);
-		} catch {
-			json = undefined;
-		}
-		return { status: response.status, ...(json === undefined ? {} : { json }), text };
+		return withDeadline(method, path, async signal => {
+			let response: Response;
+			try {
+				response = await send(url, { method, headers, ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}) });
+			} catch (error) {
+				// The error's text may name the URL; it is not relayed.
+				log(`Data API ${method} ${path} failed (${error instanceof Error ? error.name : 'error'})`);
+				throw new DataApiUnreachableError(`Data API ${method} ${path} did not answer`);
+			}
+			const text = await response.text();
+			log(`Data API ${method} ${path} -> ${response.status}`);
+			let json: unknown;
+			try {
+				json = JSON.parse(text);
+			} catch {
+				json = undefined;
+			}
+			return { status: response.status, ...(json === undefined ? {} : { json }), text };
+		});
 	};
 
 	const requestBytes = async (access: ApiAccess, path: string): Promise<{ status: number; bytes: Uint8Array }> => {
 		const url = buildUrl(access, path);
-		let response: Response;
-		try {
-			response = await send(url, { method: 'GET', headers: {} });
-		} catch (error) {
-			log(`Data API GET ${path} failed (${error instanceof Error ? error.name : 'error'})`);
-			throw new DataApiUnreachableError(`Data API GET ${path} did not answer`);
-		}
-		const bytes = new Uint8Array(await response.arrayBuffer());
-		log(`Data API GET ${path} -> ${response.status}`);
-		return { status: response.status, bytes };
+		return withDeadline('GET', path, async signal => {
+			let response: Response;
+			try {
+				response = await send(url, { method: 'GET', headers: {}, ...(signal ? { signal } : {}) });
+			} catch (error) {
+				log(`Data API GET ${path} failed (${error instanceof Error ? error.name : 'error'})`);
+				throw new DataApiUnreachableError(`Data API GET ${path} did not answer`);
+			}
+			const bytes = new Uint8Array(await response.arrayBuffer());
+			log(`Data API GET ${path} -> ${response.status}`);
+			return { status: response.status, bytes };
+		});
 	};
 
 	const jsonBody = (value: unknown): string => toAsciiJson(value);
