@@ -1,7 +1,8 @@
 // M4-S9 RED2 over stdio (docs/test-plans/M4-S9.md; ADR-0004 R-S9 §0, §4): the bin of packages/mcp, spawned against the stub Data API
 // (tests/unit/m4-s2/support.ts), which stands for desktop Joplin or the gateway. Its stdout and stderr are both kept.
 //   ps01 the precheck stage on stdio: a wrong type, a NUL, an unpaired surrogate, a 4097-character title, 51 tags and a built-in parent are
-//        each refused with R-S9's text (R-S4 §7's for the parent); the stub saw no request at all.
+//        each refused with R-S9's text (R-S4 §7's for the parent), and (RED3, addendum 2) 4194305 bytes of body with the note-text limit's
+//        text; the stub saw no request at all.
 //   ps02 the audit line on stdio: one good create_note puts exactly one `MCP audit tool=create_note result=ok ids=<notebook>,<created>` line
 //        on stderr and no audit line on stdout (stdout is the JSON-RPC channel: every stdout line is a JSON-RPC message); a read writes none.
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
@@ -12,7 +13,7 @@ import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { startStub } from '../m4-s2/support.ts';
 import type { Stub } from '../m4-s2/support.ts';
-import { auditLines, auditMark, builtInText, builtIns, listText, marker, nulText, surrogateText, titleText, typeText } from '../../support/m4s9Hostile.ts';
+import { auditLines, auditMark, builtInText, builtIns, listText, marker, maxNoteTextBytes, noteTextText, nulText, surrogateText, titleText, typeText } from '../../support/m4s9Hostile.ts';
 
 jest.setTimeout(120_000);
 
@@ -90,6 +91,7 @@ describe('M4-S9 over stdio: the precheck stage and the audit line (unit, the bin
 			{ name: 'create_notebook', args: { title: 'x'.repeat(4097) }, want: titleText('title', 4097) },
 			{ name: 'manage_tags', args: { note_id: note, add: Array.from({ length: 51 }, (_, i) => `${m}${i}`) }, want: listText('add', 51) },
 			{ name: 'create_note', args: { title: m, notebook_id: builtIns[0].id }, want: builtInText(builtIns[0].id, builtIns[0].name) },
+			{ name: 'create_note', args: { title: m, notebook_id: folder, body: 'x'.repeat(maxNoteTextBytes + 1) }, want: noteTextText(maxNoteTextBytes + 1) },
 		];
 		const s = await session(stub, cases);
 		expect({ answers: s.answers.map(a => ({ isError: a.result?.isError === true, text: textOf(a) })), requests: stub.requests.map(r => `${r.method} ${r.path}`) })

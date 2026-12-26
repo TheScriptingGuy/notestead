@@ -309,6 +309,17 @@ export const hugeOf = (bytes: number, m: string): string => `${m}\n${slowShape.r
 // Bounds on the Pi (arm64, the slower runner): the whole call, and the longest event-loop stall while it runs (perf_hooks monitorEventLoopDelay).
 export const hugeFieldBound = { callMs: 30_000, stallMs: 5_000 };
 export const capBound = { callMs: 60_000, stallMs: 10_000 };
+// R-S9 addendum 2: the note-text limit. The summed UTF-8 bytes of these arguments in one call are at most maxNoteTextBytes; above it the
+// call is refused (after the type and NUL checks, before the sanitizer). A request at the 10 MiB cap is refused within capRefusalBound;
+// note text at exactly the limit is stored exactly within noteTextBound. The 7 MiB attachment keeps capBound.
+export const maxNoteTextBytes = 4_194_304;
+export const noteTextFields = ['create_note.body', 'create_todo.body', 'update_note.body', 'update_note.append', 'update_note.prepend', 'update_note.replace_text.replace'];
+export const noteTextText = (n: number): string => `The note text in this call is ${n} bytes; Notestead accepts at most ${maxNoteTextBytes} bytes of note text per MCP call. Split it into several calls, for example update_note with append. Nothing was changed.`;
+export const capRefusalBound = { callMs: 30_000, stallMs: 5_000 };
+export const noteTextBound = { callMs: 60_000, stallMs: 10_000 };
+// R-S9 addendum 2 (D7): a strict schema (additionalProperties: false) refuses an undeclared argument with this text, naming no argument.
+export const undeclaredText = (tool: string): string => `${tool} doesn't take one of the arguments it was given; see its schema in tools/list. Nothing was changed.`;
+export const isStrict = (schema: Record<string, unknown> | undefined): boolean => schema?.additionalProperties === false;
 export const arrayItems = 1000;
 
 // Upstream's user-side validation (BaseModel.userSideValidation, REST and Folder saves): a title over 4096 characters is refused. A longer

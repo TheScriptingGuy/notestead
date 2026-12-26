@@ -17,9 +17,15 @@
 //                        text exactly; nothing called. NEG 50 items pass the stage (withApi runs, the call answers ok).
 //   pc-builtin-<mode>    the Conflicts and Trash ids as a parent (R-S9 §2): R-S4 §7's text; nothing called. NEG a listing scoped to them is
 //                        not refused (reads are not refused).
-//   pc-extra-<mode>      (VERIFY, the R-S9 addendum: "an undeclared member is never echoed") a NUL or an unpaired surrogate under an argument
-//                        the schema doesn't declare, and in an undeclared key's own name: refused before withApi; the key never in the text.
-//                        The exact wording for such a value is not ruled yet (plan §Disputes D7), so only these two facts are asserted.
+//   pc-extra-<mode>      (RED3, R-S9 addendum 2, D7) an undeclared argument holding a NUL, a lone surrogate or a wrong type, every served tool:
+//                        a strict schema (additionalProperties: false) refuses with the step-0 text, nothing called; any other schema drops it:
+//                        the call is not refused for it, and nothing of it (its key or its value's marker) reaches the stub (REST or /mcp).
+//                        The same for an undeclared member of replace_text. "an extra argument" is in no answer. Control: the same NUL under
+//                        a declared argument gets §6's text.
+//   pc-notetext-<mode>   (RED3, R-S9 addendum 2) the note-text limit: each of the six note-text arguments alone at 4194305 bytes is refused
+//                        with the exact text, nothing called; the sum over body, append, prepend and replace_text.replace counts (2 MiB + 2 MiB +
+//                        1 byte refused); replace_text.find doesn't count; UTF-8 bytes, not UTF-16 units: 2097153 × "é" (4194306 bytes) is
+//                        refused. NEG exactly 4194304 bytes (ASCII, and 2097152 × "é") pass the stage.
 //   pc-order-<mode>      one call with faults of two stages answers the earlier stage's text (§0: types, string content, lengths, built-in ids,
 //                        then the sanitizer); within a stage the first failing value is named, in argument order, then depth first; the list
 //                        cap before an item's length (the addendum's Q-S9-8).
@@ -28,7 +34,7 @@ import { call, tool, texts } from '../m4-s2/support.ts';
 import type { RpcAnswer, S2UnderTest } from '../m4-s2/support.ts';
 import { f1, f2, modes, nA, nB, nTr1, resPng, start } from '../m4-s5/support.ts';
 import {
-	builtInParentFields, builtInText, builtIns, argPath, capListFields, fieldKey, listText, marker, maxListItems, nulText, recipes, stringFields,
+	builtInParentFields, builtInText, builtIns, argPath, capListFields, fieldKey, isStrict, listText, marker, maxListItems, maxNoteTextBytes, noteTextFields, noteTextText, nulText, undeclaredText, recipes, stringFields,
 	surrogateText, tagNameFields, titleFields, titleText, topProps, typeText, withValueAt, wrongValuesFor,
 } from '../../support/m4s9Hostile.ts';
 import type { Field, Fixture, SchemaTool } from '../../support/m4s9Hostile.ts';
@@ -175,20 +181,66 @@ describe('M4-S9 the precheck stage (unit, stub Data API, both modes; ADR-0004 R-
 			expect(problems).toEqual([]);
 		});
 
-		test(`pc-extra-${mode} a NUL or a lone surrogate under an undeclared argument, or in its key: refused, nothing called, the key never echoed`, async () => {
+		test(`pc-extra-${mode} an undeclared argument: a strict schema refuses with the step-0 text; otherwise it is dropped and reaches nothing`, async () => {
 			s = await start(mode, { sync });
 			const problems: string[] = [];
-			for (const [label, args] of [
-				['nul value', { title: 'nst extra', notebook_id: f1, nstextrakey: 'a\u0000b' }],
-				['surrogate value', { title: 'nst extra', notebook_id: f1, nstextrakey: { deeper: 'a\uD800b' } }],
-				['nul in the key', { title: 'nst extra', notebook_id: f1, 'nstextrakey\u0000': 'x' }],
-			] as const) {
-				const j = await judged(s, `extra ${label}`, 'create_note', args);
-				if (!j.isError) problems.push(`${j.label}: not refused`);
-				if (j.text.includes('nstextrakey') || j.text.includes('deeper')) problems.push(`${j.label}: the undeclared key is in the text`);
-				if (j.withApi > 0 || j.requests > 0) problems.push(`${j.label}: reached withApi`);
-				if (!/ Nothing was changed\.$/.test(j.text)) problems.push(`${j.label}: the text does not end in " Nothing was changed."`);
+			const list = await served(s);
+			const strictOnes: string[] = [];
+			for (const t of list) {
+				for (const [label, value] of [['nul', 'nst\u0000'], ['surrogate', 'nst\uD800'], ['wrong type', { deep: [1, { x: 'nst\u0000' }] }]] as const) {
+					const m = marker(`pcx${t.name.length}`);
+					const args = { ...baseArgs(t.name), nstextrakey: typeof value === 'string' ? `${value}${m}` : { m, ...value } };
+					const mark = s.stub.requests.length;
+					const j = await judged(s, `extra ${t.name} ${label}`, t.name, args);
+					if (j.text.includes('an extra argument')) problems.push(`${j.label}: "an extra argument" is in the answer`);
+					if (isStrict(t.inputSchema)) {
+						problems.push(...refusalProblems(j, undeclaredText(t.name), m));
+						if (label === 'nul') strictOnes.push(t.name);
+						continue;
+					}
+					// Dropped: not refused for it, and nothing of it is sent anywhere.
+					if (j.isError && (j.text.includes('NUL') || j.text.includes('Unicode') || j.text.includes('nstextrakey'))) problems.push(`${j.label}: refused for the dropped argument (${JSON.stringify(j.text.slice(0, 160))})`);
+					const leaked = s.stub.requests.slice(mark).filter(r => `${r.path} ${JSON.stringify(r.query)} ${r.body}`.includes('nstextrakey') || r.body.includes(m));
+					if (leaked.length > 0) problems.push(`${j.label}: the undeclared argument reached the Data API or /mcp (${leaked.map(r => `${r.method} ${r.path}`).join(', ')})`);
+				}
 			}
+			// An undeclared member of a declared object (replace_text).
+			const rt = (list.find(t => t.name === 'update_note')?.inputSchema?.properties as Record<string, Record<string, unknown>> | undefined)?.replace_text;
+			const mark = s.stub.requests.length;
+			const j = await judged(s, 'extra update_note.replace_text member', 'update_note', { id: nA, replace_text: { find: 'hello', replace: 'hi', nstextrakey: 'nst\u0000member' } });
+			if (isStrict(rt)) problems.push(...refusalProblems(j, undeclaredText('update_note')));
+			else if (s.stub.requests.slice(mark).some(r => r.body.includes('nstextrakey') || r.body.includes('member'))) problems.push(`${j.label}: the undeclared member reached the Data API or /mcp`);
+			// Control: the same NUL under a declared argument gets §6's text.
+			problems.push(...refusalProblems(await judged(s, 'extra control declared NUL', 'create_note', { title: 'nst\u0000ctl', notebook_id: f1 }), nulText('title')));
+			// Precondition: the served list has strict schemas at the pin (attach_file and the trash tools), so both branches ran.
+			expect({ strict: strictOnes.length > 0, lax: strictOnes.length < list.length }).toEqual({ strict: true, lax: true });
+			expect(problems).toEqual([]);
+		});
+
+		test(`pc-notetext-${mode} the 4 MiB note-text limit: summed UTF-8 bytes of the note-text arguments; the exact text; nothing called`, async () => {
+			s = await start(mode, { sync });
+			const problems: string[] = [];
+			const over = 'x'.repeat(maxNoteTextBytes + 1);
+			for (const key of noteTextFields) {
+				const [name, ...path] = key.split('.');
+				const args = withValueAt(name, baseArgs(name), path, over);
+				problems.push(...refusalProblems(await judged(s, `notetext ${key} ${maxNoteTextBytes + 1}`, name, args), noteTextText(maxNoteTextBytes + 1)));
+			}
+			const half = 'x'.repeat(maxNoteTextBytes / 2);
+			problems.push(...refusalProblems(await judged(s, 'notetext summed body+append+prepend', 'update_note', { id: nA, body: half, append: half, prepend: 'y' }), noteTextText(maxNoteTextBytes + 1)));
+			problems.push(...refusalProblems(await judged(s, 'notetext summed append+replace', 'update_note', { id: nA, append: 'x'.repeat(maxNoteTextBytes - 4), replace_text: { find: 'hello', replace: 'abcde' } }), noteTextText(maxNoteTextBytes + 1)));
+			const e = '\u00e9';
+			problems.push(...refusalProblems(await judged(s, 'notetext utf-8 bytes, not code units', 'create_note', { title: 'nst bytes', notebook_id: f1, body: e.repeat(maxNoteTextBytes / 2 + 1) }), noteTextText(maxNoteTextBytes + 2)));
+			// NEG: at the limit (ASCII, two-byte), and a 4 MiB find (not note text): not refused by the limit.
+			for (const [label, args] of [
+				['NEG ascii at the limit', { title: 'nst at limit', notebook_id: f1, body: 'x'.repeat(maxNoteTextBytes) }],
+				['NEG two-byte at the limit', { title: 'nst at limit', notebook_id: f1, body: e.repeat(maxNoteTextBytes / 2) }],
+			] as const) {
+				const j = await judged(s, `notetext ${label}`, 'create_note', args);
+				problems.push(...passesStage(j), ...(j.text.startsWith('The note text in this call') ? [`${j.label}: refused by the limit`] : []));
+			}
+			const find = await judged(s, 'notetext NEG replace_text.find does not count', 'update_note', { id: nA, replace_text: { find: 'x'.repeat(maxNoteTextBytes + 1), replace: 'y' } });
+			if (find.text.startsWith('The note text in this call')) problems.push(`${find.label}: find was counted as note text`);
 			expect(problems).toEqual([]);
 		});
 
@@ -196,6 +248,7 @@ describe('M4-S9 the precheck stage (unit, stub Data API, both modes; ADR-0004 R-
 			s = await start(mode, { sync });
 			const long = 'x'.repeat(4097);
 			const [conflicts, trash] = builtIns;
+			const fileImage = '![](file:///data/profile/database.sqlite)';
 			const cases: { label: string; name: string; args: Record<string, unknown>; want: string }[] = [
 				{ label: 'types before NUL', name: 'create_note', args: { title: 'nst\u0000a', notebook_id: 7 }, want: typeText('notebook_id', 'string') },
 				{ label: 'NUL before length', name: 'create_note', args: { title: long, body: 'nst\u0000b', notebook_id: f1 }, want: nulText('body') },
@@ -206,10 +259,19 @@ describe('M4-S9 the precheck stage (unit, stub Data API, both modes; ADR-0004 R-
 				{ label: 'first failing item, depth first', name: 'manage_tags', args: { note_id: nA, add: ['nstok', 5, 'nst\u0000'] }, want: typeText('add[1]', 'string') },
 				{ label: 'first long tag name after the cap', name: 'create_todo', args: { title: 'nst order', notebook_id: f1, tags: ['a', 'b', 'c', 'x'.repeat(5000), 'y'.repeat(6000)] }, want: titleText('tags[3]', 5000) },
 				{ label: 'cap before item length', name: 'create_todo', args: { title: 'nst order', notebook_id: f1, tags: [...Array.from({ length: 50 }, (_, i) => `t${i}`), 'x'.repeat(5000)] }, want: listText('tags', 51) },
+				{ label: 'NUL before the note-text limit', name: 'create_note', args: { title: 'nst order', notebook_id: f1, body: `${'x'.repeat(maxNoteTextBytes)}\u0000` }, want: nulText('body') },
+				{ label: 'note-text limit before built-in', name: 'create_note', args: { title: 'nst order', notebook_id: conflicts.id, body: 'x'.repeat(maxNoteTextBytes + 1) }, want: noteTextText(maxNoteTextBytes + 1) },
+				{ label: 'note-text limit before the sanitizer', name: 'create_note', args: { title: 'nst order', notebook_id: f1, body: `${fileImage}${'x'.repeat(maxNoteTextBytes)}` }, want: noteTextText(maxNoteTextBytes + fileImage.length) },
+				{ label: 'undeclared before types', name: 'create_note', args: { title: 7, notebook_id: f1, nstextrakey: 'x' }, want: '' },
 				{ label: 'built-in before sanitizer', name: 'create_note', args: { title: 'nst order', notebook_id: conflicts.id, body: '![](file:///data/profile/database.sqlite)' }, want: builtInText(conflicts.id, conflicts.name) },
 			];
 			const problems: string[] = [];
-			for (const c of cases) problems.push(...refusalProblems(await judged(s, `order ${c.label}`, c.name, c.args), c.want));
+			const strictNote = isStrict((await served(s)).find(t => t.name === 'create_note')?.inputSchema);
+			for (const c of cases) {
+				// D7: step 0 runs first: a strict create_note refuses for the undeclared key; otherwise the key is dropped and §5 answers.
+				const want = c.label === 'undeclared before types' ? (strictNote ? undeclaredText('create_note') : typeText('title', 'string')) : c.want;
+				problems.push(...refusalProblems(await judged(s, `order ${c.label}`, c.name, c.args), want));
+			}
 			expect(problems).toEqual([]);
 		});
 	}
