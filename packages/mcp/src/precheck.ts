@@ -115,11 +115,11 @@ const contentCheck = (schema: Schema, args: Args): string | undefined => {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const [key, value] = entries[i];
 		const declared = top !== undefined && Object.hasOwn(top, key);
-		stack.push({ value, name: declared ? key : 'an extra argument', schema: declared ? asSchema(top[key]) : undefined });
+		stack.push({ value, name: declared ? key : 'an argument', schema: declared ? asSchema(top[key]) : undefined });
 	}
 	// A top-level key is text too.
 	for (const [key] of entries) {
-		const refused = bad(key, top !== undefined && Object.hasOwn(top, key) ? key : 'an extra argument');
+		const refused = bad(key, top !== undefined && Object.hasOwn(top, key) ? key : 'an argument');
 		if (refused !== undefined) return refused;
 	}
 	while (stack.length > 0) {
@@ -177,4 +177,78 @@ const builtInCheck = (tool: string, args: Args): string | undefined => {
 	return undefined;
 };
 
-export const argumentPrecheck = (tool: string, inputSchema: Schema, args: Args): string | undefined => typeCheck(inputSchema, args) ?? contentCheck(inputSchema, args) ?? lengthCheck(tool, args) ?? builtInCheck(tool, args);
+
+// R-S9 addendum 2: at most this many UTF-8 bytes of note text (body, append, prepend, replace_text.replace) in one call.
+export const maxNoteTextBytes = 4_194_304;
+
+const noteText = (tool: string, args: Args): unknown[] => {
+	if (tool === 'create_note' || tool === 'create_todo') return [args.body];
+	if (tool !== 'update_note') return [];
+	return [args.body, args.append, args.prepend, isPlainObject(args.replace_text) ? args.replace_text.replace : undefined];
+};
+
+const capCheck = (tool: string, args: Args): string | undefined => {
+	let bytes = 0;
+	for (const text of noteText(tool, args)) if (typeof text === 'string') bytes += Buffer.byteLength(text, 'utf8');
+	return bytes > maxNoteTextBytes ? `The note text in this call is ${bytes} bytes; Notestead accepts at most ${maxNoteTextBytes} bytes of note text per MCP call. Split it into several calls, for example update_note with append.${done}` : undefined;
+};
+
+// Step 0 (addendum 2): with `additionalProperties: false` an undeclared argument (or member of a declared object) refuses the call, without naming it.
+// The recursion follows the schema, never the data's depth.
+const hasUndeclared = (value: unknown, schema: Schema): boolean => {
+	if (Array.isArray(value)) {
+		const items = asSchema(schema.items);
+		return items !== undefined && value.some(v => hasUndeclared(v, items));
+	}
+	if (!isPlainObject(value)) return false;
+	const properties = asSchema(schema.properties);
+	if (!properties) return false;
+	for (const [key, v] of Object.entries(value)) {
+		if (!Object.hasOwn(properties, key)) {
+			if (schema.additionalProperties === false) return true;
+			continue;
+		}
+		const child = asSchema(properties[key]);
+		if (child && hasUndeclared(v, child)) return true;
+	}
+	return false;
+};
+
+// Otherwise undeclared arguments are dropped: not forwarded, not passed to a tool, not checked. `keep` names a top-level argument a tool refuses by itself.
+const prune = (value: unknown, schema: Schema, keep: string[] = []): unknown => {
+	if (Array.isArray(value)) {
+		const items = asSchema(schema.items);
+		return items && (asSchema(items.properties) || asSchema(items.items)) ? value.map(v => prune(v, items)) : value;
+	}
+	const properties = asSchema(schema.properties);
+	if (!isPlainObject(value) || !properties) return value;
+	const out: Args = {};
+	for (const [key, v] of Object.entries(value)) {
+		if (Object.hasOwn(properties, key)) {
+			const child = asSchema(properties[key]);
+			out[key] = child ? prune(v, child) : v;
+		} else if (keep.includes(key)) out[key] = v;
+	}
+	return out;
+};
+
+// The names a tool refuses itself with its own text (attach_file's `path`, M4-S5 I6): they pass step 0 and reach the tool's precheck.
+const ownRefusals: Record<string, string[]> = { attach_file: ['path'] };
+
+export type StageResult = { refused: string } | { args: Args };
+
+export const argumentStage = (tool: string, inputSchema: Schema, args: Args): StageResult => {
+	const own = ownRefusals[tool] ?? [];
+	const strict = inputSchema.additionalProperties === false;
+	if (strict) {
+		const properties = asSchema(inputSchema.properties) ?? {};
+		for (const key of Object.keys(args)) if (!Object.hasOwn(properties, key) && !own.includes(key)) return { refused: `${tool} doesn't take one of the arguments it was given; see its schema in tools/list.${done}` };
+		for (const [key, value] of Object.entries(args)) {
+			const child = asSchema(properties[key]);
+			if (child && hasUndeclared(value, child)) return { refused: `${tool} doesn't take one of the arguments it was given; see its schema in tools/list.${done}` };
+		}
+	}
+	const cleaned = prune(args, inputSchema, own) as Args;
+	const checked = typeCheck(inputSchema, cleaned) ?? contentCheck(inputSchema, cleaned) ?? lengthCheck(tool, cleaned) ?? capCheck(tool, cleaned) ?? builtInCheck(tool, cleaned);
+	return checked !== undefined ? { refused: checked } : { args: cleaned };
+};

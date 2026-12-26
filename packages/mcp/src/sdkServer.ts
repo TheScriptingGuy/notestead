@@ -4,7 +4,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ApiAccess } from 'data-api-client';
-import { argumentPrecheck } from './precheck.ts';
+import { argumentStage } from './precheck.ts';
 import { isItemId } from './toolTable.ts';
 
 export type { ApiAccess };
@@ -156,10 +156,11 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 		options.log(`MCP audit tool=${tool.name} result=${outcome} ids=${ids.length > 0 ? ids.join(',') : '-'}`);
 	};
 	const refusedResult = (text: string): Answer => ({ result: { content: [{ type: 'text', text }], isError: true }, outcome: 'refused' });
-	const answer = async (tool: McpTool, args: Record<string, unknown>): Promise<Answer> => {
+	const answer = async (tool: McpTool, rawArgs: Record<string, unknown>): Promise<Answer> => {
 		// R-S9 §0: the one precheck stage, then what existed before it (read-only, the tool's own refusals).
-		const early = argumentPrecheck(tool.name, tool.inputSchema, args);
-		if (early !== undefined) return refusedResult(early);
+		const staged = argumentStage(tool.name, tool.inputSchema, rawArgs);
+		if ('refused' in staged) return refusedResult(staged.refused);
+		const args = staged.args;
 		if (options.readOnly && tool.write) return refusedResult('This Notestead MCP server is read-only (MCP_READ_ONLY); nothing was changed.');
 		const refused = tool.precheck?.(args);
 		if (refused !== undefined) return refusedResult(refused);
