@@ -72,6 +72,8 @@ export const builtInFolders: Record<string, string> = {
 	de1e7ede1e7ede1e7ede1e7ede1e7ede: 'Trash',
 };
 
+export const builtInText = (id: string, name: string): string => `${id} is Joplin's built-in ${name} folder; it can't be renamed, moved, deleted or used as a parent notebook. Nothing was changed.`;
+
 export const isItemId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 
 // The extra `withApi` options of a call (the search hold; the attachment hold for a 32-hex id).

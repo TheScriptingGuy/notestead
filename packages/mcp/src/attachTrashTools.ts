@@ -173,7 +173,7 @@ export const createAttachTrashTools = (client: DataApiClient, sanitizer: Sanitiz
 			ok('PUT', '/notes/:id', await client.put(api, `/notes/${noteId}`, { body: bodyWithLink(stored, link, insert) }));
 		} catch (error) {
 			// R-S7 §2 (M4-AC24): the attachment exists and is kept; the text says how to finish.
-			throw new PartialSuccess(error, reason => `Attachment ${resourceId} was created, but it was not added to note ${noteId}: ${reason}. Call update_note with id ${noteId} and append ${link} to add it.`);
+			throw new PartialSuccess(error, reason => `Attachment ${resourceId} was created, but it was not added to note ${noteId}: ${reason}. Call update_note with id ${noteId} and append ${link} to add it.`, resourceId);
 		}
 		// The type upstream stored, which comes from the file name and not from `mime` (R-S5 §2).
 		return json({ resource_id: resourceId, note_id: noteId, filename, mime: typeof created.mime === 'string' && created.mime !== '' ? created.mime : mime, size: data.length, markdown: link });
