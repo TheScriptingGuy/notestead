@@ -41,6 +41,8 @@ export interface Ctx {
 	crashes: string[];
 	// The attachments already judged, and the newest one's id when last read.
 	knownResources: Set<string>;
+	// Every bounded row's measured answer time and event-loop stall (written to the logs as bounds-<label>.json: the evidence of R-S9 §1).
+	measured: { label: string; ms: number; stallMs: number; callMs: number; boundStallMs: number }[];
 	newestResource?: string;
 	// A note only the harness writes: the barrier of the item-change log.
 	sentinel: string;
@@ -286,12 +288,14 @@ export const runRow = async (ctx: Ctx, spec: RowSpec): Promise<RowResult> => {
 	const lineMark = r.lines.length;
 	ctx.markers.push(...spec.content);
 	const bound = spec.bound ?? { callMs: rowBoundMs, stallMs: rowBoundMs };
+	// The request body is serialised before the stall monitor starts: the window measures the product, not the harness's JSON.stringify.
+	const body = spec.raw ?? callBody(spec.tool, spec.args);
 	const h = monitorEventLoopDelay({ resolution: 20 });
 	h.enable();
 	let answer: Answer;
 	const started = Date.now();
 	try {
-		answer = await rawCall(ctx.m, spec.raw ?? callBody(spec.tool, spec.args), Math.max(bound.callMs * 30, rowBoundMs));
+		answer = await rawCall(ctx.m, body, Math.max(bound.callMs * 30, rowBoundMs));
 	} catch (error) {
 		h.disable();
 		problems.push(`${spec.label}: no answer after ${Date.now() - started} ms (${error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 120) : 'error'})`);
@@ -330,6 +334,7 @@ export const runRow = async (ctx: Ctx, spec: RowSpec): Promise<RowResult> => {
 	if (ok && created && spec.tool.startsWith('create_')) ctx.tracked.add(spec.tool === 'create_notebook' ? `/folders/${created}` : `/notes/${created}`);
 	if (spec.batch) ctx.auditProblems.push(...batchAuditProblems(spec.label, spec.tool, spec.batch, r.lines.slice(lineMark)));
 	else ctx.auditProblems.push(...auditProblems(spec.label, { tool: spec.tool, write: spec.write, ok, args: spec.args, ...(created ? { createdId: created } : {}), content: spec.content }, r.lines.slice(lineMark)));
+	if (spec.bound) ctx.measured.push({ label: spec.label, ms: answer.ms, stallMs, callMs: spec.bound.callMs, boundStallMs: spec.bound.stallMs });
 	return { answer, ok, problems, writes, ms: answer.ms, stallMs };
 };
 

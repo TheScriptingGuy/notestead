@@ -80,6 +80,7 @@ import {
 } from './support.ts';
 import type { Ctx, RowResult, RowSpec } from './support.ts';
 import { items } from '../m3-s3/support.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -137,7 +138,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 		}
 		const fx = await makeFixture(m.r, hex());
 		const sentinel = await make.note(m.r, 'M4-S9 sentinel', fx.folder, '');
-		const ctx: Ctx = { label, m, user, master, secrets: secretsOf(m, user, master), fx, tracked: new Set(), allowedBlobs: new Set([sha(tinyPng)]), auditProblems: [], markers: [], crashes, knownResources: new Set(), sentinel, sentinelSeq: 0 };
+		const ctx: Ctx = { label, m, user, master, secrets: secretsOf(m, user, master), fx, tracked: new Set(), allowedBlobs: new Set([sha(tinyPng)]), auditProblems: [], markers: [], crashes, knownResources: new Set(), measured: [], sentinel, sentinelSeq: 0 };
 		track(ctx, ctx.fx);
 		const known = await resourceIds(m.r);
 		for (const id of known) ctx.knownResources.add(id);
@@ -197,6 +198,8 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 	}, 30 * minute);
 
 	afterAll(async () => {
+		mkdirSync(logsDir(), { recursive: true });
+		for (const c of Object.values(ctxs)) if (c) writeFileSync(join(logsDir(), `bounds-${c.label}.json`), `${JSON.stringify(c.measured, null, 1)}\n`);
 		for (const { r, secrets } of running) await stopSupervisor(r, logsDir(), secrets);
 		teardownStack(stack);
 		removeBack(back);
