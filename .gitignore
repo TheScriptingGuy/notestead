@@ -17,4 +17,3 @@ blob-report/
 .DS_Store
 .playwright-mcp/
 
-packages/mcp/package.json.prepack-backup
