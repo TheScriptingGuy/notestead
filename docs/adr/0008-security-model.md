@@ -51,7 +51,7 @@ A fifth fact since gate 1: 5. **The HTTPS front is Cloudflare Tunnel** (ADR-0006
 - **Per-token rate limit** (default 60 tool calls/min, 10 writes/min). Request bodies are capped at 10 MiB. *(R-M4 §6)* `attach_file` content is capped at 7 MiB decoded, so its base64 fits the cap. MCP requests reserve from the same in-flight body budget as the gateway (ADR-0003 A15 §4, one budget per supervisor).
 - **Destructive tools** (`delete_note`, `delete_notebook`, `delete_tag`) go to the trash. Permanent deletion needs `MCP_ALLOW_PERMANENT_DELETE=true` and carries `destructiveHint: true`.
 - **`MCP_READ_ONLY=true`** removes all write tools from `tools/list`.
-- **Audit log:** one line per write call with the tool, ids and result. No note content or arguments are logged.
+- **Audit log:** one line per write call with the tool, ids and result. No note content or arguments are logged. *(ADR-0004 R-S9 §4, 2026-12-26: the exact line is `MCP audit tool=<name> result=<ok|refused|partial|error> ids=<-|id,…>`, in the supervisor's log, and on stderr for the stdio bin; ids are 32-hex values only.)*
 
 ### TLS front: Cloudflare Tunnel (gate 1)
 - **What Cloudflare can see** (stated plainly to the user as limitation L17):
