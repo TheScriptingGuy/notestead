@@ -87,8 +87,9 @@ if (isMainThread) {
 		if (message.type === 'watching') process.stdout.write('WATCHING\n');
 		else if (message.type === 'gone') process.stdout.write(`GONE ${JSON.stringify(message.record)}\n`);
 		else if (message.type === 'report') {
-			process.stdout.write(`REPORT ${JSON.stringify(message.report)}\n`);
-			finish(0);
+			// exit only once stdout has taken the whole line: a report larger than the pipe's buffer is written in parts, and an exit
+			// before the callback drops the rest (M5-H2 r2: ac19-healthz-cycles got a REPORT cut at about 64 KiB; pw-05)
+			process.stdout.write(`REPORT ${JSON.stringify(message.report)}\n`, () => finish(0));
 		}
 	});
 	worker.on('error', error => {
@@ -100,9 +101,8 @@ if (isMainThread) {
 		setTimeout(() => {
 			const stuck = watch() ?? { ...describe(), forMs: Date.now() - (open.since || Date.now()) };
 			const what = Atomics.load(ctl, READING) === 1 ? `the sampler is stuck reading ${stuck.path} (open for ${stuck.forMs} ms)` : 'the sampler did not hand over its report';
-			process.stdout.write(`REPORT ${JSON.stringify({ incomplete: `${what}; no report within ${stopMs} ms after stdin closed`, stuck, samples: Atomics.load(ctl, SAMPLES) })}\n`);
-			// not process.exit: a normal exit joins the worker thread, which may never come back from its read
-			process.kill(process.pid, 'SIGKILL');
+			// not process.exit: a normal exit joins the worker thread, which may never come back from its read; the kill waits for stdout
+			process.stdout.write(`REPORT ${JSON.stringify({ incomplete: `${what}; no report within ${stopMs} ms after stdin closed`, stuck, samples: Atomics.load(ctl, SAMPLES) })}\n`, () => process.kill(process.pid, 'SIGKILL'));
 		}, stopMs);
 	});
 } else {

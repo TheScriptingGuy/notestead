@@ -82,20 +82,24 @@ export class JoplinWebApp {
 		return this.page.getByRole('button', { name: 'Sidebar', exact: true });
 	}
 
-	// The overlay over the main screen while the side menu is open (upstream SideMenu: accessibilityLabel _('Close side menu')). While the
-	// menu is open the main screen's buttons have no accessible name, so the `Sidebar` button is not found; while it is closed the overlay
-	// is not in the accessibility tree (every page snapshot of the CI evidence, M5-H2).
+	// The overlay over the main screen while the side menu is open or still animating (upstream SideMenu.tsx at the pin: rendered while
+	// `open || animating`, accessibilityLabel _('Close side menu')).
 	public sideMenuOverlay(): Locator {
 		return this.page.getByRole('button', { name: 'Close side menu', exact: true });
 	}
 
 	// Idempotent (M5-H2, SIDEBAR-1 (a), docs/test-plans/M5-H2.md): upstream leaves the side menu open after some actions (Empty trash,
-	// a deleted notebook), and the `Sidebar` button cannot be clicked then (M2-AC20-E03, 6 CI runs). It waits for one of the two steady
-	// states, clicks `Sidebar` only when the menu is closed, and in both cases ends when the menu's sync button is shown.
+	// a deleted notebook), and the `Sidebar` button cannot be clicked then (M2-AC20-E03, 6 CI runs).
+	// The menu is open exactly when its `Synchronise`/`Cancel` button is in the accessibility tree: upstream marks the menu `inert` as soon
+	// as `open` is false, and the main screen (with `Sidebar`) `inert` while it is true. The overlay is NOT a sign of an open menu: it stays
+	// for the 200 ms closing animation, while `Sidebar` is already back (r2: e2e 51989923891, SIDEBAR-N02/H05). So: wait for one of
+	// `Sidebar` or the sync button, click `Sidebar` unless the sync button is shown (Playwright's click waits until the closing overlay no
+	// longer covers it), and end when the sync button is shown.
 	public async openSidebar(): Promise<void> {
-		await this.sidebarButton().or(this.sideMenuOverlay()).first().waitFor();
-		if (!(await this.sideMenuOverlay().isVisible())) await this.sidebarButton().click();
-		await this.page.getByRole('button', { name: /^(Synchronise|Cancel)$/ }).waitFor();
+		const menuSync = this.page.getByRole('button', { name: /^(Synchronise|Cancel)$/ });
+		await this.sidebarButton().or(menuSync).first().waitFor();
+		if (!(await menuSync.isVisible())) await this.sidebarButton().click();
+		await menuSync.waitFor();
 	}
 
 	// Ends when the menu is closed (the overlay is gone), so an `openSidebar` right after it cannot take a closing menu for an open one.
