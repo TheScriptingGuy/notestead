@@ -1,4 +1,4 @@
-# mcp
+# notestead-mcp
 
 The Notestead MCP server (ADR-0004). `createMcpServer` is the streamable-HTTP handler the headless supervisor mounts at `/mcp`.
 
@@ -66,13 +66,24 @@ Every `tools/call` goes through one argument check before anything is written, o
 - **Audit line:** every call of a write tool writes one line `MCP audit tool=<name> result=<ok|refused|partial|error> ids=<-|id,id,...>`. `ids` holds only the 32-hex `id` and `*_id` arguments the tool declares, then the id of the item the call created; it never holds a title, text, tag name, query, file name or any other value. `partial` means the call changed something and then failed. Reads, the sync tools and requests refused before a tool runs (401, 403, 429, malformed) write none. On the headless server the line goes to the supervisor's log (stdout, with its time stamp, so `podman logs` shows it); `notestead-mcp` writes it to stderr and never to stdout.
 
 ## stdio: `notestead-mcp`
-Runs the server over stdio against a Data API you already have (desktop Joplin's, or the headless gateway from the LAN).
+Notestead for Joplin (unofficial; not affiliated with Joplin or JOPLIN SAS). Runs the server over stdio against a Data API you already have (desktop Joplin's, or the headless gateway from the LAN).
+
+Install and run it from npm (Node 22 or later); an MCP client's configuration runs the same command:
+
+```
+NOTESTEAD_DATA_API_URL=http://127.0.0.1:41184 NOTESTEAD_DATA_API_TOKEN=<token> npx notestead-mcp
+npx notestead-mcp --help      # the variables
+npx notestead-mcp --version
+```
+
+Any other argument exits 64. The package is one bundled JavaScript file (`dist/notestead-mcp.js`, built from this folder's TypeScript by esbuild when the package is packed) with two runtime dependencies, `@modelcontextprotocol/sdk` and `entities`; `serverInfo.version` is the package's version. In this repository the headless service still runs the TypeScript sources.
 
 | Variable | Meaning |
 |---|---|
 | `NOTESTEAD_DATA_API_URL` | Required. `http(s)://host[:port]` with an optional plain path prefix; no query, fragment, user info or backslash (a trailing `/` is removed). |
 | `NOTESTEAD_DATA_API_TOKEN` | The Data API token. Exactly one of this and the file variable. |
 | `NOTESTEAD_DATA_API_TOKEN_FILE` | A file holding the token; exactly one trailing newline is removed. |
+| `NOTESTEAD_DATA_API_TIMEOUT` | Whole seconds a request to the Data API may take (digits only, 1 to 600, default 120; any other value exits 64). A request that gets no complete answer in time is aborted, and the call answers an error that names the server's address, says the call may or may not have been applied, and tells you to read before you retry a write. |
 | `NOTESTEAD_TIMEZONE` | The IANA zone a `due` without an offset is read in (`Europe/Amsterdam`; no abbreviations or spaces). Unset or empty is the process's zone (`TZ`); `MCP_TIMEZONE` is not read on stdio. Any other value exits 64. |
 | `NOTESTEAD_ALLOW_PERMANENT_DELETE` | `true` lets `delete_tag` and `delete_notebook {permanent: true}` run (`false` by default; `MCP_ALLOW_PERMANENT_DELETE` is not read on stdio). Any other value exits 64. |
 | `NOTESTEAD_MAX_ATTACHMENT_BYTES` | The largest file `attach_file` accepts, in decoded bytes (digits only, 1 to 7340032, default 7340032, which is 7 MiB; `MCP_MAX_ATTACHMENT_BYTES` is not read on stdio). Any other value exits 64. |
