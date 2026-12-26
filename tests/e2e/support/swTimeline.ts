@@ -4,6 +4,8 @@
 // commits that navigation (C) or loses it (R, the L22 race). `classifySelfReload` tells them apart from the CDP events of the page and the
 // container's access log, and is strict: anything but a commit or the whole signature is `unknown`. Value-free: kinds, times, ids, paths.
 import type { Page } from '@playwright/test';
+import { stepTrail } from '../../support/boundedSteps.ts';
+import type { StepTrailOptions } from '../../support/boundedSteps.ts';
 import { waitFor } from '../../support/poll.ts';
 
 export interface SwEvent {
@@ -31,9 +33,15 @@ const pathOf = (url: string): string => {
 };
 
 // A CDP session on the page: every worker version update and the page's navigation events from now on. `stop` detaches.
-export const recordSwTimeline = async (page: Page): Promise<{ events: SwEvent[]; stop: () => Promise<void> }> => {
+// M5-H2 (docs/test-plans/M5-H2.md): each CDP call is a bounded, logged step. `stop` runs in the spec's `finally`, so a detach that fails
+// or does not answer within `cdpMs` is logged and returned, never thrown (the test's own error stays the one reported, as with the
+// `.catch` before). In e2e 51851522763 and nightly 51306718797 (x64) M2-AC16-03 failed with the verdict `unknown` at about 62 s, and then
+// `cdp.detach()` here never answered: the test sat in its `finally` for 22 and 21 minutes until the suite's 3300 s budget cut the retry off.
+export const recordSwTimeline = async (page: Page, opts: StepTrailOptions & { cdpMs?: number } = {}): Promise<{ events: SwEvent[]; stop: () => Promise<string | undefined> }> => {
+	const cdpMs = opts.cdpMs ?? 30_000;
+	const steps = stepTrail('swTimeline recordSwTimeline', opts);
 	const events: SwEvent[] = [];
-	const cdp = await page.context().newCDPSession(page);
+	const cdp = await steps.run('open a CDP session on the page', cdpMs, () => page.context().newCDPSession(page));
 	cdp.on('ServiceWorker.workerVersionUpdated', (e: { versions: { versionId: string; status: string; runningStatus: string }[] }) => {
 		for (const v of e.versions) events.push({ t: Date.now(), kind: 'workerVersionUpdated', versionId: v.versionId, status: v.status, runningStatus: v.runningStatus });
 	});
@@ -41,9 +49,9 @@ export const recordSwTimeline = async (page: Page): Promise<{ events: SwEvent[];
 	cdp.on('Page.frameStartedLoading', () => events.push({ t: Date.now(), kind: 'frameStartedLoading' }));
 	cdp.on('Page.frameNavigated', (e: { frame: { url: string; parentId?: string } }) => events.push({ t: Date.now(), kind: 'frameNavigated', path: pathOf(e.frame.url), main: e.frame.parentId === undefined }));
 	cdp.on('Page.frameStoppedLoading', () => events.push({ t: Date.now(), kind: 'frameStoppedLoading' }));
-	await cdp.send('ServiceWorker.enable');
-	await cdp.send('Page.enable');
-	return { events, stop: async () => { await cdp.detach().catch(() => undefined); } };
+	await steps.run('CDP ServiceWorker.enable', cdpMs, () => cdp.send('ServiceWorker.enable'));
+	await steps.run('CDP Page.enable', cdpMs, () => cdp.send('Page.enable'));
+	return { events, stop: () => steps.settle('detach the CDP session', cdpMs, () => cdp.detach()) };
 };
 
 // Tolerance for the order of two events received within a few milliseconds of each other.
