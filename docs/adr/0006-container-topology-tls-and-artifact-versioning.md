@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768.
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order).
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -172,3 +172,97 @@ Many catalogs (Umbrel, Unraid, TrueNAS) can't express the `internal: true` `back
 **Revisit trigger:** a supported deployment target (M5 catalogs, for example a NAS UI) that can't set an init. Then add `tini -s --` as the `ENTRYPOINT` (MIT licence, AGPL-compatible) and have QA's `ac2-init` accept "PID 1 or the image's subreaper".
 
 **Upgrade impact:** none; no upstream interface is involved.
+
+## Amendment R-M5 (2026-12-26, M5 readiness, given M4 as built)
+This is the M5 readiness review, done the same way as ADR-0004 R-M4. I read `docs/backlog/M5.md` (S1–S6) against `docs/delivery/channels.md`, ADR-0006, ADR-0010, the M4 close-out's carry-overs (`docs/test-plans/M4-closeout.md` §4), the M4 milestone decisions (STATUS, 2026-12-26), and `main` at `976b7b9`. The criterion edits are in `docs/backlog/M5.md`.
+
+**1. Readiness per story.**
+| Story | Ready? | What changes |
+|---|---|---|
+| M5-S1 pre-publish gate | **ready after M5-S7** | It checks an MCP npm tarball that doesn't exist yet: `packages/mcp` is `"name": "mcp"`, `"private": true`, and its bin is `.ts` (C-P2). **New story M5-S7** builds that package first. AC2 gains the canonical repo URL rule (STATUS "before M5 pre-publish": `provenance.ts` turns the SSH alias remote into a fake host), and AC1 (a) extends to the replaced upstream binaries and screenshots (`verify` hash-checks). |
+| M5-S2 multi-arch images | **ready** | **Owner CI + SE:** non-root `USER` and a read-only rootfs may need Containerfile changes (`deploy/web/`, `packages/headless/`), which are the SE's. AC5's SBOM must list the full production dependency closure (C-P3, §3). New AC for the OCI label precedence (STATUS: "the OCI label set overrides Caddy's labels"). New AC for the `sqlite3` binary (§4). |
+| M5-S3 release workflow | **ready after M5-S1, M5-S2 and M5-S7** | AC7 requires the JS bin (C-P2). New AC for release-please's `bootstrap-sha`/`exclude-paths` (STATUS, P-R1). New AC for a reproducible bundle tarball (STATUS: tar metadata). The `release` environment exists before its first real run (§5, A7). It can be built and dry-run without it. |
+| M5-S4 deployment files and docs | **ready, with folded items** | C-P1 (TZ passthrough: the close-out says "M5-S1's compose", but the compose file is M5-S4's), C-M1 (already AC8), C-M2 (backup warning), C-Q1 (harness item before the runbook's snapshot restore), Cloudflare Access header stripping (§6), `Cache-Control` on static 404s, and the O4 spike. It needs CI's C-C1 before its new contract folder is sharded. |
+| M5-S5 release smoke | **ready** | C-M3 is already AC10's last bullet (R-S8 §2). It also covers the npm package's JS bin (`npx notestead-mcp --help` on both arches) and a check of the SBOM's dependency closure. |
+| M5-S6 user smoke | **ready, dependency corrected** | It depends on M5-S5 as well as M5-S4. It runs against the **release candidate's** published images (channels.md §7 Phase 1a: "the user's real-server smoke" is 1a's exit criterion), not local builds. |
+
+**2. Carry-overs folded into stories** (the seven gating ones in bold, the rest noted where a story touches them).
+- **C-Q1 (`ac14-i05` diagnostic) → M5-S4** as harness item **M5-H1**: it must land before QA executes the rollback runbook's profile snapshot restore (M5-AC9's QA run). No M5 story bumps the CLI pin.
+- **C-P1 (TZ passthrough) → M5-S4,** new **M5-AC19**.
+- **C-P2 (JS build of the stdio bin) → new story M5-S7** (M5-AC17). M5-AC7 depends on it.
+- **C-P3 (the SDK's transitive packages in the SBOM; `serverVersion`) → M5-AC5 and M5-AC6** (closure rule, §3), and **M5-S7** (`serverVersion` follows `package.json`).
+- **C-M1 (`ac10` against `deploy/compose.yaml`) → M5-AC8,** already there. It also gains the note that every front proxy is listed in `TRUSTED_PROXIES`.
+- **C-M2 (password warning in the backup guide) → M5-AC9**'s backup bullet.
+- **C-M3 (the full `/mcp` path in the release smoke) → M5-AC10,** already there (R-S8 §2).
+- **Not gating, but scheduled:**
+  - C-Q2 and C-Q4 (M4-H4, `openSidebar`) as **M5-H2**, first in QA's queue, because three hangs cost red runs;
+  - C-P7 m3 (no per-request timeout in `data-api-client`) in **M5-S7**, because a published stdio bin must not hang;
+  - C-C1 before M5-S4's new contract folder is sharded;
+  - C-C3, re-measuring at the first M5 story that adds contract or E2E files.
+  - The rest of §4 stays in the backlog, as the close-out says.
+
+**3. The SBOM closure rule (C-P3).** Each image's SBOM, and the npm tarball's (attached to the GitHub Release), lists every package in that artifact's production dependency closure as resolved by `yarn.lock`, with its version. That includes `@modelcontextprotocol/sdk`'s transitive packages. The check compares the SBOM's package set with `corepack yarn info --recursive --json` for the artifact's workspace (production only). A package missing from the SBOM fails, naming it. **NEG:** a fixture SBOM with one package removed fails.
+
+**4. ADR-0009 A4's `sqlite3` gap: built from source in the image's build stage.**
+- The gap: `sqlite3`'s install fetches a prebuilt binary from GitHub Releases, and nothing checks its checksum. `yarn.lock` covers the npm tarball, not the binary it downloads.
+- **The ruling:** the `headless` Containerfile's build stage compiles it (`npm_config_build_from_source=true` for that one allow-listed install, with the toolchain present only in the build stage). The runtime stage copies the built module. No binary is downloaded at build time, so the only inputs are lockfile-checked tarballs.
+  - Native arm64 and amd64 runners build it (M5-AC4). A few minutes per arch are accepted.
+- **Rejected:** a pinned sha256 per arch of the prebuilt. That needs maintenance at every `sqlite3` bump for two arches, and it still trusts a third-party build.
+- **Verification:** new **M5-AC20**. M1-AC23's binding row stays.
+- ADR-0009 A4 gets a pointer to this section.
+
+**5. Every action that needs the user's explicit approval, one at a time.** Steps refer to `channels.md` §10. "Done" items are listed so nothing is repeated.
+| # | Action | Who | Blocks |
+|---|---|---|---|
+| A1 | **EUIPO TMview (or WIPO) check for "Notestead"**, classes 9 and 42 (O1). A **hard precondition** (ADR-0010) | user | the first `release` run (A9), so M5-S3's first real run, M5-S5, M5-S6. Nothing before. Do it now. |
+| A2 | **Trademark review of L21** (upstream's Joplin Cloud logo in the sync wizard, nominative use) | user | A9 |
+| A3 | Courtesy email to JOPLIN SAS (step 2, recommended at gate 1) | user | nothing (recommended before A12) |
+| — | Repo rename and first push | — | **done** 2026-10-05 |
+| A4 | Repo description and topics with the unofficial notice (the rest of step 4) | CI, Mode 2 | M5-AC3's review |
+| A5 | O3: confirm the npm and Docker Hub accounts `thescriptingguy` are yours, with 2FA on (step 3) | user | M5-S3 (npm) |
+| A6 | Actions settings (step 7): allowed actions, read-only token, "allow Actions to create PRs" (release-please) | CI, Mode 2 | M5-S3's first release-please PR |
+| A7 | Rulesets (step 8) and security settings (step 9) | CI, Mode 2 | the first `v*` tag (A9) |
+| A8 | The `release` environment (reviewer you, branch `main`) and immutable releases (step 10) | CI, Mode 2 | A9 |
+| A9 | **First publish, GitHub Releases + GHCR:** approve the `v0.1.0-rc.1` `release` run (step 12; Phase 1a: a pre-release and GHCR exact tags) | user | M5-S5, M5-S6 |
+| A10 | Make both GHCR packages **public** (step 13, irreversible), after M5-S5's smoke passes on the rc | CI, Mode 2 | M5-S6 (anonymous pull) |
+| A11 | Cloudflare: create the tunnel token, and (O4 spike) an Access application on `<host>/mcp` | user (CI opens pages) | M5-S4's O4 spike, M5-S6 |
+| A12 | Confirm that your real Joplin Server database is backed up (M5-AC11) | user | M5-S6 |
+| A13 | npm bootstrap token into the `release` secret (step 11) | user | A14 |
+| A14 | **First publish, npm + MCP Registry:** approve the `v0.1.0` `release` run (Phase 1b; GitHub Release, GHCR floating tags, npm, MCP Registry in one job) | user | the end of M5 |
+| A15 | npm trusted publisher, then "require 2FA and disallow tokens" (step 14) | CI, Mode 2; your 2FA | the next npm publish |
+| A16 | Revoke the bootstrap token (you) and delete its secret (CI) (step 15) | user + CI | nothing (right after A14) |
+| — | Docker Hub (steps 17/17'), Glama and catalogs | — | **Phase 2/3, not in M5** |
+
+**6. Cloudflare Access headers (ADR-0002 rule 3, from STATUS's "before M5-S4" list).**
+- Every `web` route that proxies to another service (`/joplin-server`, `/mcp`, `/api`) removes, upstream:
+  - `Cf-Access-Jwt-Assertion`;
+  - `Cf-Access-Authenticated-User-Email`;
+  - `Cf-Access-Client-Id` (missing from today's lists in `deploy/web/Caddyfile`);
+  - `Cf-Access-Client-Secret`;
+  - the `CF_Authorization` cookie (covered where `Cookie` is already stripped).
+- These are Cloudflare's credentials, and no origin service needs them. If O4 introduces Access JWT validation, `web` validates the JWT before it strips the header.
+- New **M5-AC18**, with a NEG for each header.
+
+**7. Non-gating rulings from the close-out (C-P4 (3), C-P13 Q7), made now so nobody waits.**
+- **C-P4 (3):** a trashed notebook whose parent no longer exists is restored to the **top level** (`parent_id: ""`). Notebooks show at the top level in every app, unlike notes (R-S5 §5), and that is upstream's own `restoreItems` for a folder without `useRestoreFolder`. The result says so: `Notebook <id> was restored to the top level, because its parent notebook no longer exists.` SE, a follow-up row, in any story.
+- **C-P13 Q7:** an epoch `due` of `0` is **refused**: `due 0 is 1 January 1970; to clear the due date, pass null. Nothing was changed.` `null` is the documented clear, and `0` is almost certainly a mistake.
+
+**8. Questions only the user can answer** (also in ARCHITECTURE §14.2).
+- **O1** (A1): run the TMview check. *Recommendation:* now; it gates the first publish.
+- **O4:** how claude.ai connectors authenticate through Access. *Recommendation (unchanged):* the M5-S4 spike first. If static headers are impossible, keep the bearer mandatory for header-capable clients and add an opt-in Access-JWT credential for the tunnel path only, which needs your explicit OK.
+- **O22 (new): the first release's scope.** Phase 1a (`v0.1.0-rc.1`) publishes the GitHub pre-release and GHCR only. Phase 1b (`v0.1.0`) adds npm and the MCP Registry. *Recommendation:* as channels.md §7, with no npm or Registry publish of an rc, and Docker Hub left to Phase 2.
+- **O23 (new): MCP Registry listing.** The server name `io.github.TheScriptingGuy/notestead`, and the description "Notestead for Joplin (unofficial): MCP server for notes, to-dos, alarms and sync on your self-hosted Joplin Server". The Registry is in preview (F6), and two other Joplin servers are already listed. *Recommendation:* list it in 1b as worded.
+
+**9. Story order.** One heavy job at a time. Light docs work may overlap.
+1. **M5-H2** (QA, harness: M4-H4 and `openSidebar`), early, because it makes every later CI run cheaper.
+2. **M5-S7** (SE): the MCP npm package.
+3. **M5-S1** (CI + SE): the pre-publish gate.
+4. **M5-S2** (CI + SE): multi-arch images, SBOM closure, `sqlite3` from source.
+5. **M5-S4** (SE), with M5-H1 (QA) before its runbook run. It may start alongside S1/S2 on the SE's side, since it is mostly static files and docs, but its contract run is a heavy job.
+6. **M5-S3** (CI): the release workflow, dry-run.
+7. **User approvals A1, A2, A4–A8**, then **A9** (the rc run).
+8. **M5-S5** (QA): the release smoke on the rc. Then **A10**.
+9. **A11, A12**, then **M5-S6** (user): the real-server smoke on the rc.
+10. **A13, A14** (v0.1.0), then **A15, A16**.
+
+**Verification:** each story's acceptance criteria in `docs/backlog/M5.md` as amended. The approvals are recorded in STATUS by the orchestrator, one at a time.
