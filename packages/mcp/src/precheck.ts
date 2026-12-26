@@ -78,7 +78,20 @@ const conforms = (value: unknown, schema: Schema, path: string, index = -1): str
 		const items = asSchema(schema.items);
 		if (items) {
 			const here = index >= 0 ? `${path}[${index}]` : path;
+			// Items of a primitive type are tested in place; only a failing item goes through the full path (and builds its name).
+			const itemTypes = typesOf(items);
+			const primitive = itemTypes !== undefined && itemTypes.every(t => t === 'string' || t === 'integer' || t === 'number' || t === 'boolean' || t === 'null');
 			for (let i = 0; i < value.length; i++) {
+				if (primitive) {
+					let fitsItem = false;
+					for (let k = 0; k < itemTypes.length; k++) {
+						if (matches(itemTypes[k], value[i])) {
+							fitsItem = true;
+							break;
+						}
+					}
+					if (fitsItem) continue;
+				}
 				const bad = conforms(value[i], items, here, i);
 				if (bad !== undefined) return bad;
 			}
@@ -224,7 +237,8 @@ const capCheck = (tool: string, args: Args): string | undefined => {
 const hasUndeclared = (value: unknown, schema: Schema): boolean => {
 	if (Array.isArray(value)) {
 		const items = asSchema(schema.items);
-		return items !== undefined && value.some(v => hasUndeclared(v, items));
+		// Only a list of objects can hold an undeclared member: a list of strings is never walked (R-S9 review C1).
+		return items !== undefined && asSchema(items.properties) !== undefined && value.some(v => hasUndeclared(v, items));
 	}
 	if (!isPlainObject(value)) return false;
 	const properties = asSchema(schema.properties);
