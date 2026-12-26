@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-27 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order).
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -173,7 +173,7 @@ Many catalogs (Umbrel, Unraid, TrueNAS) can't express the `internal: true` `back
 
 **Upgrade impact:** none; no upstream interface is involved.
 
-## Amendment R-M5 (2026-12-27, M5 readiness, given M4 as built)
+## Amendment R-M5 (2026-12-26, M5 readiness, given M4 as built)
 This is the M5 readiness review, done the same way as ADR-0004 R-M4. I read `docs/backlog/M5.md` (S1–S6) against `docs/delivery/channels.md`, ADR-0006, ADR-0010, the M4 close-out's carry-overs (`docs/test-plans/M4-closeout.md` §4), the M4 milestone decisions (STATUS, 2026-12-26), and `main` at `976b7b9`. The criterion edits are in `docs/backlog/M5.md`.
 
 **1. Readiness per story.**
