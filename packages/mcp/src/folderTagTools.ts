@@ -6,7 +6,7 @@ import { allItems, encryptedListText, encryptedText, failure } from './encrypted
 import { json, requireString, shown } from './fallback.ts';
 import { PartialSuccess, ToolError } from './sdkServer.ts';
 import type { ToolResult } from './sdkServer.ts';
-import { builtInFolders, isItemId } from './toolTable.ts';
+import { builtInFolders, builtInText, isItemId } from './toolTable.ts';
 
 type Args = Record<string, unknown>;
 type Run = (args: Args, api: ApiAccess) => Promise<ToolResult>;
@@ -15,7 +15,6 @@ export const permanentFlagNames = 'the operator setting MCP_ALLOW_PERMANENT_DELE
 const notebookPermanentOffText = `Permanent delete is off on this Notestead server (${permanentFlagNames}). Call delete_notebook without permanent to move the notebook to the trash. Nothing was changed.`;
 const tagDeleteOffText = `Deleting a tag is permanent, and permanent delete is off on this Notestead server (${permanentFlagNames}). Nothing was changed.`;
 const cycleText = (id: string, parent: string): string => `Notebook ${id} can't be moved into ${parent}: that is the notebook itself or one of its sub-notebooks. Nothing was changed.`;
-const builtInText = (id: string, name: string): string => `${id} is Joplin's built-in ${name} folder; it can't be renamed, moved, deleted or used as a parent notebook. Nothing was changed.`;
 
 const builtInRefusal = (value: unknown): string | undefined => (typeof value === 'string' && Object.hasOwn(builtInFolders, value) ? builtInText(value, builtInFolders[value]) : undefined);
 

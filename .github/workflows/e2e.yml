@@ -156,7 +156,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
-        shard: [a, b, c]
+        shard: [a, b, c, d]
     runs-on: ${{ matrix.runner }}
     # M4-CI1: the contract step (90) plus about 20 minutes of setup, the image build, the upload and a margin (ci-step-budgets.md).
     timeout-minutes: 120

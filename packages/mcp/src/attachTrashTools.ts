@@ -9,7 +9,7 @@ import { json, requireString, shown } from './fallback.ts';
 import { PartialSuccess, ToolError } from './sdkServer.ts';
 import type { ToolResult } from './sdkServer.ts';
 import type { SanitizerOptions } from './sanitizer.ts';
-import { isItemId } from './toolTable.ts';
+import { attachPathText, isItemId } from './toolTable.ts';
 
 type Args = Record<string, unknown>;
 type Run = (args: Args, api: ApiAccess) => Promise<ToolResult>;
@@ -21,7 +21,7 @@ const defaultLimit = 50;
 const maxLimit = 100;
 
 const nothing = ' Nothing was changed.';
-const pathText = `Unknown argument "path": attach_file takes the file's content in content_base64, never a path.${nothing}`;
+const pathText = attachPathText;
 const filenameText = `filename must be a file name of 1 to 255 characters, without / \\ [ ] < > or control characters.${nothing}`;
 const mimeText = `mime must be a media type of the form type/subtype (for example image/png), at most 255 characters.${nothing}`;
 const insertText = `insert must be "append" or "prepend".${nothing}`;
@@ -173,7 +173,7 @@ export const createAttachTrashTools = (client: DataApiClient, sanitizer: Sanitiz
 			ok('PUT', '/notes/:id', await client.put(api, `/notes/${noteId}`, { body: bodyWithLink(stored, link, insert) }));
 		} catch (error) {
 			// R-S7 §2 (M4-AC24): the attachment exists and is kept; the text says how to finish.
-			throw new PartialSuccess(error, reason => `Attachment ${resourceId} was created, but it was not added to note ${noteId}: ${reason}. Call update_note with id ${noteId} and append ${link} to add it.`);
+			throw new PartialSuccess(error, reason => `Attachment ${resourceId} was created, but it was not added to note ${noteId}: ${reason}. Call update_note with id ${noteId} and append ${link} to add it.`, resourceId);
 		}
 		// The type upstream stored, which comes from the file name and not from `mime` (R-S5 §2).
 		return json({ resource_id: resourceId, note_id: noteId, filename, mime: typeof created.mime === 'string' && created.mime !== '' ? created.mime : mime, size: data.length, markdown: link });

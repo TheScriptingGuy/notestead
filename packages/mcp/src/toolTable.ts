@@ -72,6 +72,11 @@ export const builtInFolders: Record<string, string> = {
 	de1e7ede1e7ede1e7ede1e7ede1e7ede: 'Trash',
 };
 
+export const builtInText = (id: string, name: string): string => `${id} is Joplin's built-in ${name} folder; it can't be renamed, moved, deleted or used as a parent notebook. Nothing was changed.`;
+
+// M4-S5 I6: attach_file takes content, never a path. Refused with this text whatever the value holds (R-S9 addendum 3, F1).
+export const attachPathText = 'Unknown argument "path": attach_file takes the file\'s content in content_base64, never a path. Nothing was changed.';
+
 export const isItemId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 
 // The extra `withApi` options of a call (the search hold; the attachment hold for a 32-hex id).

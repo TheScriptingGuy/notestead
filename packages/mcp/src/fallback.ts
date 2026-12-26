@@ -177,7 +177,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 				ok('PUT', '/notes/:id', await client.put(api, `/notes/${noteId}`, { body }));
 			} catch (error) {
 				// R-S7 §2 (M4-AC24): the note exists. It is kept, and the result says so and how to finish.
-				throw new PartialSuccess(error, reason => `Note ${noteId} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${noteId} to set the body.`);
+				throw new PartialSuccess(error, reason => `Note ${noteId} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${noteId} to set the body.`, noteId);
 			}
 		}
 		return json({ id: created.id, title: created.title ?? title, notebook_id: created.parent_id ?? parent });
@@ -253,7 +253,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 				// R-S3 §2: the note exists and is kept; the text says what did not happen.
 				throw new PartialSuccess(error, reason => (tagTitles.length > 0
 					? `Note ${id} was created with its title, but its body was not saved and its tags ${tagTitles.join(', ')} were not added: ${reason}. Call update_note with id ${id} to set the body, then manage_tags to add the tags.`
-					: `Note ${id} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${id} to set the body.`));
+					: `Note ${id} was created with its title, but its body was not saved: ${reason}. Call update_note with id ${id} to set the body.`), id);
 			}
 		}
 		const added: string[] = [];
@@ -286,7 +286,7 @@ export const createFallback = (client: DataApiClient, sanitizer: SanitizerOption
 					notTried.length > 0 ? `${notTried.join(', ')} were not` : '',
 				].filter(c => c !== '');
 				return `Note ${id} was created, but not all its tags were added: ${clauses.join('; ')}: ${reason}. Call manage_tags on note ${id} for the rest.`;
-			});
+			}, id);
 		}
 		return withWarning(json({ id, title: created.title ?? title, notebook_id: created.parent_id ?? parent, is_todo: true, todo_due: due ?? 0, tags: added }), due, false);
 	};

@@ -55,6 +55,16 @@ uses the Data API only. Upstream's semantic search and editor tools are never se
 - A write tool that fails after one of its requests succeeded says what exists and how to finish (`create_note`: the note was created, call `update_note`; `manage_tags`: which
   tags were changed). It never says `Nothing was changed.` then, and the half-made note is kept (a tag created but not attached counts as a change).
 
+## Limits and the audit line (M4-S9, ADR-0004 R-S9)
+Every `tools/call` goes through one argument check before anything is written, on every transport. A refused call says why, and always ends in `Nothing was changed.`
+- **Types:** an argument must have the type the tool's schema (in `tools/list`) declares; the text names the argument (`Argument tags[3] must be a string.`). A string with a NUL character or an unpaired surrogate is refused.
+- **Undeclared arguments:** where the schema has `additionalProperties: false`, an argument the tool doesn't declare refuses the call (the text doesn't repeat it); otherwise it is ignored. `attach_file` never takes a `path`.
+- **Titles:** at most 4096 characters (Joplin's own limit): note, to-do, notebook and tag titles, and each tag name.
+- **Lists:** at most 50 items per call in `manage_tags` `add` and `remove`, and in `create_todo` `tags`. Split longer lists into several calls.
+- **Note text:** at most 4 MiB (4194304 UTF-8 bytes) per call in total over `body`, `append`, `prepend` and `replace_text.replace`. For more, make several calls (for example `update_note` with `append`); files go in attachments (up to 7 MiB).
+- **Built-in folders:** Joplin's Conflicts and Trash folder ids are refused as a notebook or parent of a new or moved note or notebook.
+- **Audit line:** every call of a write tool writes one line `MCP audit tool=<name> result=<ok|refused|partial|error> ids=<-|id,id,...>`. `ids` holds only the 32-hex `id` and `*_id` arguments the tool declares, then the id of the item the call created; it never holds a title, text, tag name, query, file name or any other value. `partial` means the call changed something and then failed. Reads, the sync tools and requests refused before a tool runs (401, 403, 429, malformed) write none. On the headless server the line goes to the supervisor's log (stdout, with its time stamp, so `podman logs` shows it); `notestead-mcp` writes it to stderr and never to stdout.
+
 ## stdio: `notestead-mcp`
 Runs the server over stdio against a Data API you already have (desktop Joplin's, or the headless gateway from the LAN).
 
