@@ -7,6 +7,8 @@
 //         `incomplete` report naming /proc/<pid>/<file> within `stopMs` and ends; the test side (`parseWatchReport`) fails naming it
 //   pw-03 a read that blocks and then returns: sampling resumes, the report is complete and lists the stall
 //   pw-04 a zombie's cmdline/environ are not read (state Z), and the report says so
+//   pw-05 (M5-H2 r2, ci contract c 51989923891: `ac19-healthz-cycles` got a REPORT cut at about 64 KiB) a report larger than a pipe's buffer
+//         reaches the reader whole: the watcher does not exit before stdout has drained
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, open, rmSync } from 'node:fs';
@@ -141,5 +143,21 @@ describe('proc-watch.mjs when a /proc read blocks (M5-H2)', () => {
 		expect(z?.skippedByState).toBe(report.samples);
 		expect(report.unreadByState).toContainEqual({ pid: zombie, states: ['Z'] });
 		expect(report.skippedReads).toBeGreaterThanOrEqual(2 * report.samples);
+	}, rowTimeoutMs);
+
+	test('pw-05 a report larger than a pipe buffer (64 KiB) reaches the reader whole, the last byte included', async () => {
+		const dir = scratch();
+		// a 100 000-character argument (under the kernel's 128 KiB per-argument limit) puts more than 64 KiB in the report by itself
+		const big = `nst-pw05-${'x'.repeat(100_000)}`;
+		const holder = child(['sh', '-c', 'sleep 60; true', big]);
+		const { w, out, exited } = startWatcher({ needles: [], readyFile: join(dir, 'ready'), intervalMs: 20, stuckMs: 2_000 });
+		await waitFor('WATCHING', async () => (out().includes('WATCHING') ? true : undefined), { timeoutMs: 20_000, intervalMs: 50 });
+		w.stdin.end();
+		expect(await exited).toEqual({ code: 0, signal: null });
+		await waitFor('the watcher\'s stdout to close', async () => (w.stdout.readableEnded ? true : undefined), { timeoutMs: 10_000, intervalMs: 50 });
+		const line = lineOf(out(), 'REPORT ')!;
+		expect(line.length).toBeGreaterThan(100_000);
+		const report = parseWatchReport(out(), 'host', 'exit 0', '');
+		expect(report.processes.find(p => p.pid === holder.pid)?.argv).toEqual(['sh', '-c', 'sleep 60; true', big]);
 	}, rowTimeoutMs);
 });
