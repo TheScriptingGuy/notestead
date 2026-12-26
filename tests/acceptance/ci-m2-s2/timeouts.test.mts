@@ -80,6 +80,10 @@ const e2eStepMinutes = (): number => {
 };
 
 // A timeout expression in a spec: a number, `longSpecTimeoutMs`, or a product/sum of them.
+// CI-T-05: the headlessService fixture's call. headlessUpTimeoutMs is the fourth argument, alone; an optional fifth argument (the
+// options object, M4-S8) is one expression with no top-level comma and no call in it.
+const upHeadlessCall = /upHeadless\(\s*stack\s*,\s*e2eeAccount\s*,\s*shortId\(testInfo\)\s*,\s*headlessUpTimeoutMs\s*(?:,\s*[^,()]+?\s*)?\)/;
+
 const evaluate = (expression: string, file: string, longSpecTimeoutMs: number): number => {
 	const text = expression.replace(/\blongSpecTimeoutMs\b/g, String(longSpecTimeoutMs)).replace(/_/g, '');
 	assert.match(text, /^[0-9\s*+]+$/, `${file}: cannot evaluate the timeout expression "${expression}"`);
@@ -254,6 +258,26 @@ describe('CI-M2-S2 bounded actions, specs and run (CI 39663284028 B, D)', () => 
 		const testTimeoutMs = m[1].replace(/_/g, '').split('*').reduce((p, f) => p * Number(f.trim()), 1);
 		assert.ok(t.headlessUpTimeoutMs > 0 && t.headlessUpTimeoutMs <= testTimeoutMs - 2 * 60_000, `headlessUpTimeoutMs ${t.headlessUpTimeoutMs / 60_000} min must be at most ${(testTimeoutMs - 120_000) / 60_000} min (test timeout ${testTimeoutMs / 60_000} min minus 2)`);
 		const fixtures = readFileSync(join(e2eDir, 'support', 'fixtures.ts'), 'utf8');
-		assert.match(fixtures, /upHeadless\(\s*stack\s*,\s*e2eeAccount\s*,\s*shortId\(testInfo\)\s*,\s*headlessUpTimeoutMs\s*\)/, 'the headlessService fixture passes headlessUpTimeoutMs to upHeadless');
+		assert.match(fixtures, upHeadlessCall, 'the headlessService fixture passes headlessUpTimeoutMs to upHeadless');
+	});
+
+	// M4-S8 (docs/test-plans/M4-S8.md D2): the guard's pattern allows upHeadless's optional fifth argument (the options object,
+	// `{ mcp }`) and nothing else: headlessUpTimeoutMs must still be the fourth argument, alone.
+	it('CI-T-05 NEG the guard\'s pattern refuses a call whose fourth argument is not headlessUpTimeoutMs alone', () => {
+		const accepted = [
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs)',
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs, headlessMcp ? { mcp: headlessMcp } : {})',
+			'upHeadless(\n\tstack,\n\te2eeAccount,\n\tshortId(testInfo),\n\theadlessUpTimeoutMs,\n\t{ mcp: headlessMcp }\n)',
+		];
+		const refused = [
+			'upHeadless(stack, e2eeAccount, shortId(testInfo))',
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), 10 * 60_000)',
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs * 2)',
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), 10 * 60_000, headlessUpTimeoutMs)',
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs, {}, extra)',
+			'upHeadless(stack, e2eeAccount, shortId(testInfo), headlessUpTimeoutMs, f(x))',
+		];
+		for (const call of accepted) assert.match(call, upHeadlessCall, `accepted: ${call}`);
+		for (const call of refused) assert.doesNotMatch(call, upHeadlessCall, `refused: ${call}`);
 	});
 });
