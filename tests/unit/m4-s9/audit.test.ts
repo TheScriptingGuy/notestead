@@ -14,8 +14,13 @@
 //   au06-fallback (RED2, R-S9 §4) `Internal error` (a 500 on POST /notes, nothing made) → result=error.
 //   au07-<mode>  (RED2, R-S9 §4) NEG not audited: a write refused 401 (a wrong bearer token), 429 (MCP_RATE_LIMIT_WRITES=1, the second
 //                write), a malformed JSON-RPC request, an unknown tool name; only the one admitted write has a line.
+//   au08-<mode>  (RED4, R-S9 addendum 3, F2) an undeclared 32-hex `id`/`*_id` argument is never in the audit line: update_note (lax: dropped,
+//                result=ok, ids=the note), attach_file (strict: refused at step 0, ids=its declared note_id; without note_id ids=-),
+//                update_note with a 4097-character title (refused at a later stage, ids=the note). The undeclared value appears in no line.
+//   au09-<mode>  (RED4) control for au08: the same 32-hex value under a declared `*_id` (create_note.notebook_id, rename_notebook.notebook_id)
+//                is in the line, in argument order, before the created id.
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { startS2, texts, tool } from '../m4-s2/support.ts';
+import { call, startS2, texts, tool } from '../m4-s2/support.ts';
 import type { S2UnderTest } from '../m4-s2/support.ts';
 import { f1, firstJson, isError, modes, nA, nB, nTr1, resPng, start } from '../m4-s5/support.ts';
 import { auditLines, auditProblems, builtIns, createdIdOf, marker, tinyPngBase64 } from '../../support/m4s9Hostile.ts';
@@ -30,7 +35,14 @@ interface Planned {
 	want?: 'refused' | 'error';
 }
 
-const run = async (s: S2UnderTest, planned: Planned[], label: string): Promise<{ problems: string[]; errors: string[] }> => {
+type ListedTool = { name: string; inputSchema?: { properties?: Record<string, unknown>; additionalProperties?: unknown } };
+const listed = async (s: S2UnderTest): Promise<ListedTool[]> => ((await call(s, 'tools/list')).result as { tools?: ListedTool[] } | undefined)?.tools ?? [];
+// The served tools' declared top-level argument names (R-S9 addendum 3: the audit counts only these).
+const declaredOf = async (s: S2UnderTest): Promise<Record<string, string[]>> => Object.fromEntries((await listed(s)).map(t => [t.name, Object.keys(t.inputSchema?.properties ?? {})]));
+// The served tools whose schema refuses undeclared arguments (R-S9 addendum 2 step 0).
+const strictOf = async (s: S2UnderTest): Promise<string[]> => (await listed(s)).filter(t => t.inputSchema?.additionalProperties === false).map(t => t.name);
+
+const run = async (s: S2UnderTest, planned: Planned[], label: string, declared?: Record<string, string[]>): Promise<{ problems: string[]; errors: string[] }> => {
 	const problems: string[] = [];
 	const errors: string[] = [];
 	for (const p of planned) {
@@ -38,7 +50,7 @@ const run = async (s: S2UnderTest, planned: Planned[], label: string): Promise<{
 		const a = await tool(s, p.name, p.args);
 		const ok = a.result !== undefined && !isError(a);
 		const created = createdIdOf(p.name, firstJson(a));
-		problems.push(...auditProblems(`${label} ${p.name}`, { tool: p.name, write: p.write, ok, args: p.args, ...(p.want ? { want: p.want } : {}), ...(created ? { createdId: created } : {}), content: [String(p.args.title ?? p.args.marker ?? '')].filter(x => x.startsWith('nstinj')) }, timed(s.lines.slice(mark))));
+		problems.push(...auditProblems(`${label} ${p.name}`, { tool: p.name, write: p.write, ok, args: p.args, ...(declared?.[p.name] ? { declared: declared[p.name] } : {}), ...(p.want ? { want: p.want } : {}), ...(created ? { createdId: created } : {}), content: [String(p.args.title ?? p.args.marker ?? '')].filter(x => x.startsWith('nstinj')) }, timed(s.lines.slice(mark))));
 		errors.push(`${p.name}:${ok ? 'ok' : 'not-ok'}`);
 	}
 	return { problems, errors };
@@ -114,6 +126,43 @@ describe('M4-S9 the audit log (unit, stub Data API, both modes)', () => {
 			];
 			const { problems, errors } = await run(s, planned, mode);
 			expect({ errors, problems }).toEqual({ errors: planned.map(p => `${p.name}:not-ok`), problems: [] });
+		});
+
+		test(`au08-${mode} R-S9 addendum 3 (F2): an undeclared 32-hex id or *_id argument is never in the audit line, whatever the result`, async () => {
+			s = await start(mode, { sync });
+			const declared = await declaredOf(s);
+			const strict = await strictOf(s);
+			const m = marker('au08');
+			// Preconditions: the undeclared names really are undeclared, and attach_file is a strict schema (update_note may be either: a strict one
+			// refuses the call at step 0, a lax one drops the argument; the line has the note's id either way).
+			expect({ update: declared.update_note?.includes('nst_other_id'), attachId: declared.attach_file?.includes('id'), attachFolder: declared.attach_file?.includes('folder_id'), attachStrict: strict.includes('attach_file') }).toEqual({ update: false, attachId: false, attachFolder: false, attachStrict: true });
+			const updateStrict = strict.includes('update_note');
+			const png = { filename: 'a.png', mime: 'image/png', content_base64: tinyPngBase64 };
+			const planned: Planned[] = [
+				{ name: 'update_note', args: { id: nA, title: m, nst_other_id: f1 }, write: true, ...(updateStrict ? { want: 'refused' as const } : {}) },
+				{ name: 'attach_file', args: { note_id: nA, ...png, id: f1 }, write: true, want: 'refused' },
+				{ name: 'attach_file', args: { ...png, folder_id: f1 }, write: true, want: 'refused' },
+				{ name: 'update_note', args: { id: nA, title: `${m}${'x'.repeat(4097)}`, nst_other_id: f1 }, write: true, want: 'refused' },
+			];
+			const mark = s.lines.length;
+			const { problems, errors } = await run(s, planned, `au08 ${mode}`, declared);
+			const leaked = s.lines.slice(mark).filter(l => l.includes(f1));
+			expect({ errors, problems, leaked }).toEqual({ errors: [`update_note:${updateStrict ? 'not-ok' : 'ok'}`, 'attach_file:not-ok', 'attach_file:not-ok', 'update_note:not-ok'], problems: [], leaked: [] });
+		});
+
+		test(`au09-${mode} control for au08: the same 32-hex value under a declared *_id is in the audit line`, async () => {
+			s = await start(mode, { sync });
+			const declared = await declaredOf(s);
+			const m = marker('au09');
+			expect({ create: declared.create_note?.includes('notebook_id'), rename: declared.rename_notebook?.includes('notebook_id') }).toEqual({ create: true, rename: true });
+			const planned: Planned[] = [
+				{ name: 'create_note', args: { title: m, notebook_id: f1 }, write: true },
+				{ name: 'rename_notebook', args: { notebook_id: f1, title: m }, write: true },
+			];
+			const mark = s.lines.length;
+			const { problems, errors } = await run(s, planned, `au09 ${mode}`, declared);
+			const logged = auditLines(timed(s.lines.slice(mark))).lines.map(l => l.ids[0]);
+			expect({ errors, problems, logged }).toEqual({ errors: ['create_note:ok', 'rename_notebook:ok'], problems: [], logged: [f1, f1] });
 		});
 
 		test(`au07-${mode} NEG not audited: 401, 429, a malformed JSON-RPC request, an unknown tool; the one admitted write has its line`, async () => {

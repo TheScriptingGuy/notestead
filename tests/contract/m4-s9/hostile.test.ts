@@ -152,6 +152,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 	const live = async (key: Mode): Promise<{ ctx: Ctx; tools: SchemaTool[] }> => {
 		ctxs[key] ??= await boot(key);
 		lists[key] ??= (await listTools((ctxs[key] as Ctx).m)) as unknown as SchemaTool[];
+		(ctxs[key] as Ctx).declared ??= Object.fromEntries((lists[key] as SchemaTool[]).map(t => [t.name, Object.keys((t.inputSchema?.properties ?? {}) as Record<string, unknown>)]));
 		return { ctx: ctxs[key] as Ctx, tools: lists[key] as SchemaTool[] };
 	};
 	// A row from a tool's recipe with `value` at `field`; the fresh items it used are checked to survive.
