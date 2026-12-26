@@ -29,7 +29,7 @@
   - `GET /revisions` (raw diff objects only)
 - **The npm CLI (3.7.1) predates fix #16473** ("Return 202 for MCP notification requests"). That only matters to a client that forwards notifications. We don't.
 - **ADR-0008** requires that untrusted bodies never reach `POST /notes`.
-- **Public distribution** (`docs/delivery/channels.md`, approved at gate 1) makes a stand-alone stdio MCP package valuable. It is published as npm `notestead-mcp` and listed in the MCP Registry as `io.github.thescriptingguy/notestead`. Such a package works against any Joplin Data API: desktop, or our headless gateway.
+- **Public distribution** (`docs/delivery/channels.md`, approved at gate 1) makes a stand-alone stdio MCP package valuable. It is published as npm `notestead-mcp` and listed in the MCP Registry as `io.github.TheScriptingGuy/notestead` *(case as the GitHub login; ADR-0006 R-M5-S7 §1)*. Such a package works against any Joplin Data API: desktop, or our headless gateway.
 
 ## Decision
 1. **We own the MCP endpoint** (`packages/mcp`, built on `@modelcontextprotocol/sdk`, MIT).
@@ -103,7 +103,7 @@
 ## Amendments (2026-10-04, gate 1)
 - **`sync_now {wait:true}` is capped at 90 s** (`MCP_SYNC_WAIT_MAX`), then reports the cycle as running; clients poll `sync_status`. Reason: the Cloudflare Tunnel front answers 524 after 125 s without response headers (ADR-0006, S6). Test: M4-AC14.
 - With the tunnel, the `Origin` allow-list (`MCP_ALLOWED_ORIGINS`) contains the tunnel hostname, and Cloudflare Access with a service token can optionally sit in front of `/mcp` (ADR-0006/0008). The bearer token stays mandatory.
-- Package names: npm `notestead-mcp`, MCP Registry `io.github.thescriptingguy/notestead`.
+- Package names: npm `notestead-mcp`, MCP Registry `io.github.TheScriptingGuy/notestead` *(mixed case required by the registry; ADR-0006 R-M5-S7 §1)*.
 
 ## Amendment R-M4 (2026-12-23, M4 readiness, given M3 as built)
 Before QA writes M4-S1's failing tests, this checks ADR-0004, ADR-0008 and `docs/backlog/M4.md` against what M3 actually built. That is the supervisor (`packages/headless`), its `withApi` gate (`apiQueue.ts`), the token rotation (ADR-0003 A7/A8, M3-AC8), cycles (A6–A8), `/status` (A13), the gateway (A14–A18, A20) and L34 (A19). Upstream was read at `cli-v3.7.1`.
