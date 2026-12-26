@@ -38,7 +38,7 @@ This file replaces the running audit that was started at M4-S1a. Its rows are in
   
   The second `ac14-i05` was recorded in `M4-S5.md`, but it is still unclassified.
 - **Test ownership:** all 51 commits to `tests/` from `m3-done` to `240baa1` (merges excluded) carry `Agent: qa-specialist`.
-- **Carry-overs:** 43 items and 3 decisions for the milestone review (§4). None blocks the start of M5. 7 must land before the M5 story or release step they gate: C-Q1, C-P1, C-P2, C-P3, C-M1, C-M2 and C-M3.
+- **Carry-overs:** 43 items and 3 decisions for the milestone review (§4). None blocks the start of M5. C-Q10 (1)-(2) should land before `m4-done`. 7 must land before the M5 story or release step they gate: C-Q1, C-P1, C-P2, C-P3, C-M1, C-M2 and C-M3.
 
 ## 1. Sources and method
 - **Story plans:** `docs/test-plans/M4-S1a.md` … `M4-S9.md` and `M4-CI1.md`, plus `FLAKE-1.md` (L25), `M2-S3.md` (L20, L26) and `M3-S7.md` (`ac14-i05`).
@@ -217,7 +217,9 @@ Swept:
   - L25 M2-AC15-02 on arm64 is now 3 (6.5 %), and 1 of them is on `main`. Every other count in §3.1 is unchanged.
   - The x64 M2-AC15-01 rate is 5 of 47 (10.6 %), still above the review line.
 - **HARD STOP:** none.
-- **For the tag:** `main`'s head has e2e green and ci green except one external outage on x64, which is classified. Whether to re-run that ci job is the orchestrator's call. The log of this attempt stays recorded here.
+- **For the tag:** on `main`'s head, e2e is green. ci has one classified external failure on x64: M1-AC4 got a 503, its second occurrence (§3.4).
+  - QA's recommendation is to land C-Q10's bounded retry and hook split before tagging `m4-done`, then tag on that head's green run.
+  - Re-running 51942858766 alone would be a re-run to green. The log of this attempt stays recorded here either way.
 
 ### 3.6 Branch runs: failures outside the story's own RED
 Only these are read. A story's intended RED rows are not failures.
@@ -261,7 +263,7 @@ The "Blocks M5?" column has three values:
 | C-Q7 | OPFS-WALK race (M2-AC26-02) | §3.6 | QA | no |
 | C-Q8 | Contract fixture ports below the ephemeral range (extend M4-H2) | §3.6 | QA | no |
 | C-Q9 | `@network` nightly: M2-AC24-NET01 treats 403/429 as an outage, or uses a read-only token | §3.4 | QA | no |
-| C-Q10 | M1-AC4: a bounded retry on 5xx, and "outage" reported apart from a copy finding | §3.4 | QA | no |
+| C-Q10 | **M1-AC4 depends on one network fetch.** Occurrences: ci 51923290184, arm64, `03636fd` (S9 branch), and ci 51942858766, x64, `240baa1` (`main`). Both are **EXTERNAL**: raw.githubusercontent.com answered 503, and the repository check itself never ran. The `before` hook (`ac4-no-upstream-copy.test.mts:74`) fetches upstream `serviceWorker.ts` at the pinned commit only as the NEG fixture for T32. When the fetch fails, the hook cancels T30 (the repository passes) and T31 as well, although neither needs the network. **Proposed fix (test-only, QA):**<br>(1) Make the fetch a bounded retry with backoff: retry on 5xx, 429 and network errors, up to 5 attempts at 1, 2, 4 and 8 s (about 15 s), and never retry a 404. Once the attempts are spent, fail with `upstream outage: <url> answered <status> after 5 attempts`, so that a reader can tell an outage from a copy finding.<br>(2) Move the fetch from the suite `before` hook into T32's own setup, so that T30 and T31 always run.<br>(3) Optionally, in `ci.yml` (ci-cd), restore the file from an `actions/cache` entry keyed by the pinned commit SHA and pass it as `JOPLIN_UPSTREAM_DIR`, or as a file path the test already accepts. The bytes at a fixed SHA never change.<br>**Rejected:** a pinned fixture committed to the repo. It would be a verbatim upstream copy, which breaks "reuse, never fork" and which this very check exists to flag.<br>NEG rows: a stub server answering 503 twice and then 200 passes; one answering 503 every time fails with the outage text within the bound; one answering 404 fails at once. | §3.4, §3.5 | QA (plus ci-cd for (3)) | **Land (1) and (2) before `m4-done`.** They are XS and test-only, and they make the tag head green without re-running an outage to green. (3) can follow in M5 |
 | C-Q11 | FLAKE-1 artifacts. **Collected in this close-out:** the x64 `test-results-e2e-ubuntu-26.04` of the 5 M3 trigger runs (50410070894, 50782762890, 51284171398, 51019933279, 51306718797) into `~/joplin-web-app-work/ci-evidence/<run>/x64-flake1/`; and the M4 FLAKE-1 and H-COI-HANG runs (51562565200 arm64, 51851522763, 51897331182, 51709952150, 51875811900 x64) into `…/<run>/<runner>-e2e/`, each with a `MANIFEST-*.sha256`. **Still open:** FU-F1-4 to FU-F1-6 (the analysis) | M3-closeout §4 | QA | no |
 | C-Q12 | Record the L25 and L26 occurrences in their own records | §3.1 | QA | **done here:** `FLAKE-1.md` §"M4 close-out", `M2-S3.md` L26 |
 | C-Q13 | S8 minors: `expectMcpOk`/`mcpJson` quote up to 300 characters (never pass real note text through them); a comment that `sync_status` is read-only in the AC16 NEG; the `sens1` log-name nit; link R-S8 from the plan's Questions | `M4-S8-r1` | QA | no |
