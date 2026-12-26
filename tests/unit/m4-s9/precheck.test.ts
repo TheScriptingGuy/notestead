@@ -22,6 +22,8 @@
 //                        the call is not refused for it, and nothing of it (its key or its value's marker) reaches the stub (REST or /mcp).
 //                        The same for an undeclared member of replace_text. "an extra argument" is in no answer. Control: the same NUL under
 //                        a declared argument gets §6's text.
+//   pc-path-<mode>       (VERIFY round 2, R-S9 addendum 2: "attach_file's `path` keeps its own named text") a `path` holding a NUL, a lone
+//                        surrogate or a plain string: always M4-S5 I6's path text, nothing called; never `an argument`.
 //   pc-notetext-<mode>   (RED3, R-S9 addendum 2) the note-text limit: each of the six note-text arguments alone at 4194305 bytes is refused
 //                        with the exact text, nothing called; the sum over body, append, prepend and replace_text.replace counts (2 MiB + 2 MiB +
 //                        1 byte refused); replace_text.find doesn't count; UTF-8 bytes, not UTF-16 units: 2097153 × "é" (4194306 bytes) is
@@ -38,6 +40,7 @@ import {
 	surrogateText, tagNameFields, titleFields, titleText, topProps, typeText, withValueAt, wrongValuesFor,
 } from '../../support/m4s9Hostile.ts';
 import type { Field, Fixture, SchemaTool } from '../../support/m4s9Hostile.ts';
+import { pathArgumentText } from '../../support/m4s5Tools.ts';
 
 // Before the stage exists, the over-cap lists really run against the stub (1000 tags): a named budget, not the 5 s default.
 jest.setTimeout(120_000);
@@ -214,6 +217,16 @@ describe('M4-S9 the precheck stage (unit, stub Data API, both modes; ADR-0004 R-
 			problems.push(...refusalProblems(await judged(s, 'extra control declared NUL', 'create_note', { title: 'nst\u0000ctl', notebook_id: f1 }), nulText('title')));
 			// Precondition: the served list has strict schemas at the pin (attach_file and the trash tools), so both branches ran.
 			expect({ strict: strictOnes.length > 0, lax: strictOnes.length < list.length }).toEqual({ strict: true, lax: true });
+			expect(problems).toEqual([]);
+		});
+
+		test(`pc-path-${mode} attach_file's path keeps its own text whatever it holds; nothing called`, async () => {
+			s = await start(mode, { sync });
+			const problems: string[] = [];
+			for (const [label, path] of [['plain', '/data/profile/database.sqlite'], ['nul', '/data/profile/database.sqlite\u0000'], ['surrogate', '/data/profile/\uD800database.sqlite']] as const) {
+				const j = await judged(s, `path ${label}`, 'attach_file', { ...baseArgs('attach_file'), path });
+				problems.push(...refusalProblems(j, pathArgumentText));
+			}
 			expect(problems).toEqual([]);
 		});
 
