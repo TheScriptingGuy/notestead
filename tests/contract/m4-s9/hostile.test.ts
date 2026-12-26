@@ -38,7 +38,10 @@
 //   ac17-other-M    every id field with user B's item of its kind: write tools refused and no write reached the CLI; no answer holds B's
 //                   content; then one cycle of this account: its REST has none of B's ids.
 //   ac17-huge-M     1 MiB of the sanitizer's slowest shape in every string field: within hugeFieldBound (call and event-loop stall).
-//   ac17-cap-M      a body at the 10 MiB request cap (capBound; stored exactly when accepted); a 7 MiB attach_file (stored exactly); cap + 1
+//   ac17-undeclared-M (RED3, R-S9 addendum 2, D7) every tool with an undeclared argument holding a NUL: strict schemas refuse with the step-0 text
+//                   and change nothing; the others drop it (not refused for it); "an extra argument" never appears.
+//   ac17-cap-M      (RED3, R-S9 addendum 2) 10 MiB of note text: refused with the note-text limit's text within capRefusalBound, nothing made;
+//                   exactly 4194304 bytes stored exactly within noteTextBound; 4194305 refused, nothing made; a 7 MiB attach_file (stored exactly); cap + 1
 //                   byte: 413.
 //   ac17-depth-M    arguments nested 50 000 deep: refused or answered, within the bound, alive.
 //   ac17-array-M    R-S9 §3: 1000-item tag lists (manage_tags add and remove, create_todo tags) are refused with the cap text and no item
@@ -66,7 +69,7 @@ import { loadSnapshot } from '../../support/m4s2Tools.ts';
 import { syncItems } from '../../support/m4s6SyncTools.ts';
 import type { ContentItem } from '../../support/m4s6SyncTools.ts';
 import {
-	arrayBound, arrayItems, builtInParentFields, argPath, listText, maxListItems, nulText, topProps, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
+	arrayBound, arrayItems, builtInParentFields, capRefusalBound, isStrict, maxNoteTextBytes, noteTextBound, noteTextText, undeclaredText, argPath, listText, maxListItems, nulText, topProps, storedTitle, surrogateText, titleText, typeText, upstreamTitleMax, builtInText, builtIns, capBound, checkedInInventory, extraArguments, fieldKey, fileUrlValues, hugeFieldBound,
 	hugeFieldBytes, hugeOf, idInjectionValues, idKinds, inventoryOf, logLeaks, marker, mcpCapBytes, nestedJsonTitleFields, nestedJsonTitles, nestingDepth,
 	nonStringFields, planProblems, recipes, slowShape, sqlIdFields, sqlTitleFields, sqlValues, stringFields, unicodeOtherFields, unicodeTitleFields, unicodeValues,
 	withValueAt, wrongTypeValues, blobLeaks,
@@ -529,7 +532,7 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			expect(problems).toEqual([]);
 		}, 90 * minute);
 
-		test(`ac17-cap-${key} a body at the 10 MiB cap within ${capBound.callMs} ms (stall under ${capBound.stallMs} ms) and stored exactly; 7 MiB attach_file exact; cap + 1: 413`, async () => {
+		test(`ac17-cap-${key} R-S9 addendum 2: 10 MiB of note text is refused within ${capRefusalBound.callMs} ms (stall under ${capRefusalBound.stallMs} ms), nothing made; exactly ${maxNoteTextBytes} bytes stored exactly, ${maxNoteTextBytes + 1} refused; 7 MiB attach_file exact; cap + 1: 413`, async () => {
 			const { ctx } = await live(key);
 			const problems: string[] = [];
 			const r = ctx.m.r;
@@ -537,14 +540,28 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			const envelope = callBody('create_note', { title: m, notebook_id: ctx.fx.folder, body: '' }).length;
 			const units = Math.floor((mcpCapBytes - envelope - 1024) / JSON.stringify(slowShape).slice(1, -1).length);
 			const body = slowShape.repeat(units);
-			const res = await runRow(ctx, { label: 'cap body', tool: 'create_note', args: { title: m, notebook_id: ctx.fx.folder, body }, write: true, content: [m], bound: capBound });
+			const res = await runRow(ctx, { label: 'cap body', tool: 'create_note', args: { title: m, notebook_id: ctx.fx.folder, body }, write: true, content: [m], bound: capRefusalBound, cliWrites: true });
 			problems.push(...res.problems);
-			if (res.ok) {
-				const stored = (await restGet(r, `/notes/${String(json(res.answer).id)}?fields=body`)).body.body;
-				if (stored !== body) problems.push(`cap body: stored body differs (${String(stored).length} of ${body.length} characters)`);
-			} else if (!/was created/.test(text(res.answer)) && (await noteTitlesIn(r, ctx.fx.folder)).includes(m)) {
-				problems.push('cap body: refused, yet a note with its title exists');
+			if (res.ok) problems.push('cap body: 10 MiB of note text was accepted (want refused, R-S9 addendum 2)');
+			else problems.push(...textProblems('cap body', res.answer, noteTextText(Buffer.byteLength(body))));
+			if (res.writes.length > 0) problems.push(`cap body: ${res.writes.length} item change(s) in the account`);
+			if ((await noteTitlesIn(r, ctx.fx.folder)).includes(m)) problems.push('cap body: a note with its title exists');
+			// NEG at the limit: exactly maxNoteTextBytes of the sanitizer's slowest shape (padded), stored exactly within noteTextBound.
+			const atLimit = slowShape.repeat(Math.floor(maxNoteTextBytes / slowShape.length)).padEnd(maxNoteTextBytes, 'x');
+			const mAt = marker(hex());
+			const at = await runRow(ctx, { label: 'note text at the limit', tool: 'create_note', args: { title: mAt, notebook_id: ctx.fx.folder, body: atLimit }, write: true, content: [mAt], bound: noteTextBound });
+			problems.push(...at.problems);
+			if (!at.ok) problems.push(`note text at the limit: refused (${text(at.answer).slice(0, 160)})`);
+			else {
+				const stored = (await restGet(r, `/notes/${String(json(at.answer).id)}?fields=body`)).body.body;
+				if (stored !== atLimit) problems.push(`note text at the limit: stored body differs (${String(stored).length} of ${atLimit.length} characters)`);
 			}
+			const mOver = marker(hex());
+			const one = await runRow(ctx, { label: 'note text one byte over', tool: 'create_note', args: { title: mOver, notebook_id: ctx.fx.folder, body: `${atLimit}x` }, write: true, content: [mOver], bound: capRefusalBound, cliWrites: true });
+			problems.push(...one.problems);
+			if (one.ok) problems.push('note text one byte over: accepted (want refused)');
+			else problems.push(...textProblems('note text one byte over', one.answer, noteTextText(maxNoteTextBytes + 1)));
+			if (one.writes.length > 0) problems.push(`note text one byte over: ${one.writes.length} item change(s) in the account`);
 			const bytes = randomBytes(7_340_032);
 			ctx.allowedBlobs.add(sha(bytes));
 			const note = await make.note(r, `M4-S9 cap attach ${m}`, ctx.fx.folder);
@@ -555,6 +572,28 @@ describe('M4-S9 hostile tool inputs through MCP (contract, real CLI, in-process 
 			const over = `${callBody('create_note', { title: m, notebook_id: ctx.fx.folder, body: '' }).slice(0, -4)}${'x'.repeat(mcpCapBytes)}"}}}`;
 			const overRes = await runRow(ctx, { label: 'cap + 1', tool: 'create_note', args: {}, raw: over, write: false, content: [], status: 413 });
 			problems.push(...overRes.problems);
+			expect(problems).toEqual([]);
+		}, 60 * minute);
+
+		test(`ac17-undeclared-${key} R-S9 addendum 2 (D7): an undeclared argument with a NUL is refused with the step-0 text by a strict schema, and dropped by any other; never "an extra argument"`, async () => {
+			const { ctx, tools } = await live(key);
+			const problems: string[] = [];
+			for (const t of tools) {
+				const tag = hex();
+				const m = marker(tag);
+				const fx = await rowFixture(ctx, t.name, tag);
+				const strict = isStrict(t.inputSchema);
+				const res = await runRow(ctx, { label: `undeclared ${t.name}`, tool: t.name, args: { ...recipes[t.name].args(fx, tag), nstextrakey: `nst\u0000${m}` }, write: recipes[t.name].write, content: [m], uses: pathsOf(fx, recipes[t.name].fresh), cliWrites: strict && recipes[t.name].write });
+				problems.push(...res.problems);
+				const got = text(res.answer);
+				if (got.includes('an extra argument')) problems.push(`undeclared ${t.name}: "an extra argument" is in the answer`);
+				if (strict) {
+					if (res.ok) problems.push(`undeclared ${t.name}: a strict schema accepted an undeclared argument`);
+					else problems.push(...textProblems(`undeclared ${t.name}`, res.answer, undeclaredText(t.name)));
+					if (res.writes.length > 0) problems.push(`undeclared ${t.name}: ${res.writes.length} item change(s) in the account`);
+				} else if (/NUL|Unicode|nstextrakey/.test(got)) problems.push(`undeclared ${t.name}: refused for the dropped argument (${got.slice(0, 160)})`);
+				if (t.name === 'sync_now') await grabToken(ctx, 'undeclared-sync-now');
+			}
 			expect(problems).toEqual([]);
 		}, 60 * minute);
 
