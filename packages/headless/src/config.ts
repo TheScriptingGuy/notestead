@@ -3,7 +3,7 @@
 // environment of a child process or in a log line. Error messages name the variable or file, never a value.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalTimezone, processTimezone } from 'mcp';
+import { canonicalTimezone, processTimezone } from 'notestead-mcp';
 
 export interface SupervisorConfig {
 	// The Joplin Server URL the CLI syncs with (`sync.9.path`), without a trailing slash.

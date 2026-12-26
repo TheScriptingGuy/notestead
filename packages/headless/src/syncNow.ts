@@ -1,7 +1,7 @@
 // The supervisor's side of the MCP sync tools (ADR-0004 R-S6 §1-§5). `sync_status` is `/status`'s body; `sync_now` goes through the
 // scheduler (A2's 30 s spacing and coalescing, so a join is not a second cycle) and answers when THAT attempt ends: it listens for the
 // strategy's attempt records instead of waiting on `requestSync`, which settles only after a successful cycle. Nothing here polls or sleeps.
-import type { McpSync } from 'mcp';
+import type { McpSync } from 'notestead-mcp';
 import type { AttemptRecord, SyncStatus } from './syncStrategy.ts';
 import type { Triggers } from './triggers.ts';
 

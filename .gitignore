@@ -16,3 +16,5 @@ blob-report/
 *.sqlite3
 .DS_Store
 .playwright-mcp/
+
+packages/mcp/package.json.prepack-backup

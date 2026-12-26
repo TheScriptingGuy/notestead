@@ -39,6 +39,7 @@
     "@types/node": "22.20.4",
     "@typescript-eslint/eslint-plugin": "8.60.0",
     "@typescript-eslint/parser": "8.60.0",
+    "esbuild": "0.28.2",
     "eslint": "9.39.4",
     "eslint-plugin-jest": "29.15.2",
     "eslint-plugin-playwright": "2.12.0",
