@@ -4375,14 +4375,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"data-api-client@workspace:*, data-api-client@workspace:packages/data-api-client":
-  version: 0.0.0-use.local
-  resolution: "data-api-client@workspace:packages/data-api-client"
-  dependencies:
-    entities: "npm:4.5.0"
-  languageName: unknown
-  linkType: soft
-
 "datauri@npm:4.1.0":
   version: 4.1.0
   resolution: "datauri@npm:4.1.0"
@@ -5921,7 +5913,6 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "headless@workspace:packages/headless"
   dependencies:
-    data-api-client: "workspace:*"
     joplin: "npm:3.7.1"
     notestead-mcp: "workspace:*"
   languageName: unknown
@@ -8234,7 +8225,6 @@ __metadata:
   resolution: "notestead-mcp@workspace:packages/mcp"
   dependencies:
     "@modelcontextprotocol/sdk": "npm:1.32.2"
-    data-api-client: "workspace:*"
     entities: "npm:4.5.0"
   bin:
     notestead-mcp: dist/notestead-mcp.js

@@ -6,7 +6,7 @@
 // data-api-client builds (desktop Joplin needs it), and it is never logged.
 import { readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createDataApiClient } from 'data-api-client';
+import { createDataApiClient } from '../src/data-api-client/index.ts';
 import { createRegistry } from '../src/registry.ts';
 import { createSdkServer } from '../src/sdkServer.ts';
 import type { WithApi } from '../src/sdkServer.ts';

@@ -3,7 +3,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { ApiAccess } from 'data-api-client';
+import type { ApiAccess } from './data-api-client/index.ts';
 import { argumentStage } from './precheck.ts';
 import { isItemId } from './toolTable.ts';
 

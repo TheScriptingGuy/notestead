@@ -14,7 +14,9 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./data-api-client": "./src/data-api-client/index.ts",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -27,9 +29,6 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "entities": "4.5.0"
-  },
-  "devDependencies": {
-    "data-api-client": "workspace:*"
   },
   "bin": "dist/notestead-mcp.js",
   "publishConfig": {

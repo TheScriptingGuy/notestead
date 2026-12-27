@@ -26,6 +26,7 @@ const main = async (): Promise<void> => {
 		env: process.env,
 		cliBinPath,
 		cliPackageDir,
+		mcpPackageJsonPath: join(import.meta.dirname, '..', '..', 'mcp', 'package.json'),
 		pinFile: join(import.meta.dirname, '..', '..', '..', 'upstream', 'joplin-version.json'),
 		write,
 		exit: code => {

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-// Our own workspace code (this package and data-api-client) is bundled; the third-party runtime packages stay `dependencies` and are external.
+// Our own workspace code (this package, its data-api-client module included) is bundled; the third-party runtime packages stay `dependencies` and are external.
 await build({
 	entryPoints: [join(root, 'bin', 'notestead-mcp.ts')],
 	outfile: join(root, 'dist', 'notestead-mcp.js'),

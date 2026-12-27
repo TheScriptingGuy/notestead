@@ -1,7 +1,7 @@
 // What the stdio bin tells a client when the Data API does not do what a tool asked (ADR-0004 R-S1b §4, R-S2 §5). stdio has no
 // supervisor and no gate: the server it talks to is desktop Joplin or the gateway of a Notestead stack, and `data-api-client`'s errors
 // say which. Only our own words, the URL variable's value (no token is ever in it) and the gateway's own 503 text are told.
-import { DataApiHttpError, DataApiTimeoutError, DataApiUnreachableError } from 'data-api-client';
+import { DataApiHttpError, DataApiTimeoutError, DataApiUnreachableError } from './data-api-client/index.ts';
 import { WholeText } from './sdkServer.ts';
 import { defaultTimeoutSeconds, stdioEnvNames } from './stdioConfig.ts';
 

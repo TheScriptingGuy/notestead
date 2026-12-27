@@ -44,6 +44,17 @@ export const exitCodes = { config: 64, cantCreate: 73, syncVersion: 3 };
 // Where the guard looks by default, relative to this file; only known when it runs as CommonJS (Jest). The image's entry point
 // passes both explicitly (bin/supervisor.ts), so under native ESM an option left out means "unknown" and the guard refuses.
 const defaultPinFile = (): string | undefined => (typeof __dirname === 'string' ? join(__dirname, '..', '..', '..', 'upstream', 'joplin-version.json') : undefined);
+const defaultMcpPackageJson = (): string | undefined => (typeof __dirname === 'string' ? join(__dirname, '..', '..', 'mcp', 'package.json') : undefined);
+// The version in that file; undefined when it can't be read (the server then keeps its constant).
+const readPackageVersion = (path: string | undefined): string | undefined => {
+	if (path === undefined) return undefined;
+	try {
+		const version = (JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }).version;
+		return typeof version === 'string' ? version : undefined;
+	} catch {
+		return undefined;
+	}
+};
 const defaultCliPackageDir = (): string | undefined => {
 	if (typeof __dirname !== 'string') return undefined;
 	try {
@@ -75,6 +86,8 @@ export interface SupervisorOptions {
 	// compares. Defaults: the repository's pin and the CLI installed for packages/headless (the image entry point passes both).
 	pinFile?: string;
 	cliPackageDir?: string;
+	// ADR-0006 R-M5-S7 §12 (C-S7-1): the notestead-mcp package.json whose `version` the supervisor reads once at start and the HTTP MCP server reports. The image's entry point passes it; under CommonJS (Jest) it defaults to packages/mcp's own.
+	mcpPackageJsonPath?: string;
 	// This process's pid (default process.pid); 1 means no init runs in the container.
 	pid?: number;
 	// Seams for tests: a stand-in for the CLI runner, and the Data API readiness probe.
@@ -236,6 +249,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		log,
 		budget,
 		passthrough: config.mcpPassthrough,
+		serverVersion: readPackageVersion(options.mcpPackageJsonPath ?? defaultMcpPackageJson()),
 		describeRefusal,
 		sync: syncSeam.seam,
 	}) : undefined;
