@@ -1,0 +1,16 @@
+{
+	"//": "The secret scanner of `check:image inspect` (M5-S2, ADR-0006 R-M5-S2 §3): gitleaks 8.30.1 (MIT), pinned by version and by the sha256 of each linux release archive (from gitleaks_8.30.1_checksums.txt, checked 2026-12-27). It is downloaded on first use into ${XDG_CACHE_HOME:-~/.cache}/notestead/tools/gitleaks-8.30.1/, verified before it is unpacked, and run with --no-git --redact over every image layer, the config's Env and its history. Change the version and both hashes together.",
+	"version": "8.30.1",
+	"license": "MIT",
+	"member": "gitleaks",
+	"assets": {
+		"x64": {
+			"url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
+			"sha256": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+		},
+		"arm64": {
+			"url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz",
+			"sha256": "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+		}
+	}
+}

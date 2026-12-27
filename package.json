@@ -28,7 +28,8 @@
     "check:no-upstream-copy": "node packages/web-build/bin/check-no-upstream-copy.ts",
     "check:licenses": "node packages/web-build/bin/check-licenses.ts",
     "check:workflows": "node .github/scripts/check-workflows.ts",
-    "check:prepublish": "node packaging/checks/check-prepublish.ts"
+    "check:prepublish": "node packaging/checks/check-prepublish.ts",
+    "check:image": "node packaging/checks/check-image.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.4",
