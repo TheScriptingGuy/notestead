@@ -209,18 +209,15 @@
 		@wasm path *.wasm
 		header @wasm Content-Type application/wasm
 		encode zstd gzip
-		file_server
-	}
-
-	# M5-AC18: file_server reports a missing file as an error, and the deferred header above is never written for an error, so a
-	# static 404 had no Cache-Control and a front (Cloudflare caches 404s by extension) could keep it. The same value, on the error
-	# route; only for a 404 of the static handler (proxied routes answer their own statuses and keep their own Cache-Control).
-	handle_errors {
-		@static_404 expression `{err.status_code} == 404`
-		handle @static_404 {
-			header Cache-Control "no-cache, no-transform"
-			respond 404
+		# M5-AC18: file_server reports a missing file as an error, and the deferred header above is never written for an error, so a
+		# static 404 had no Cache-Control and a front (Cloudflare caches 404s by extension) could keep it. Answer a missing file here
+		# as an ordinary response instead, so the deferred header applies. No `handle_errors` on this site: any error route makes Caddy
+		# log upstream failures of the proxied routes at DEBUG, and the operator would see no 502 cause (defect F1).
+		@missing not file {
+			try_files {path} {path}/index.html
 		}
+		respond @missing 404
+		file_server
 	}
 }
 
