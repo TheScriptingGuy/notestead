@@ -164,7 +164,11 @@ jobs:
           set -euo pipefail
           base=$(node packaging/images/base-image.ts "$KIND")
           echo "base image: $base"
-          skopeo copy "docker://${base}" "oci-archive:${RUNNER_TEMP}/images/base-${KIND}.oci.tar"
+          # skopeo rejects a reference with both a tag and a digest: the digest alone pins the image (the tag stays in the Containerfile).
+          ref_no_digest="${base%@*}"
+          pinned="${ref_no_digest%:*}@${base#*@}"
+          echo "digest-only reference: $pinned"
+          skopeo copy "docker://${pinned}" "oci-archive:${RUNNER_TEMP}/images/base-${KIND}.oci.tar"
 
       - name: check:image index (this arch, SBOM and provenance attestations bound to the image)
         env:
@@ -198,6 +202,7 @@ jobs:
           path: |
             ${{ runner.temp }}/images/${{ matrix.kind }}-*.oci.tar
             ${{ runner.temp }}/images/build-${{ matrix.kind }}-*.log
+            !**/*.jpl
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -207,7 +212,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: image-${{ matrix.kind }}-${{ matrix.runner }}-failed-log
-          path: ${{ runner.temp }}/images/build-${{ matrix.kind }}-*.log
+          path: |
+            ${{ runner.temp }}/images/build-${{ matrix.kind }}-*.log
+            !**/*.jpl
           if-no-files-found: ignore
           retention-days: 3
 
@@ -263,7 +270,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: image-${{ matrix.kind }}-index
-          path: ${{ runner.temp }}/merged/${{ matrix.kind }}.index.oci.tar
+          path: |
+            ${{ runner.temp }}/merged/${{ matrix.kind }}.index.oci.tar
+            !**/*.jpl
           if-no-files-found: error
           compression-level: 0
           retention-days: 3

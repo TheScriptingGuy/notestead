@@ -1,12 +1,11 @@
 // `check:image inspect <web|headless> <oci-archive> --base <oci-archive> [--secret-allowlist <json>]` (M5-S2 seam I1; ADR-0006 R-M5-S2
 // §2, §3; M5.md M5-AC4 non-root and no secrets, M5-AC5 strict labels):
 //   M5-AC4 (non-root)    the image config's USER is a numeric, non-zero UID (the GID may be anything; a user name fails).
-//   M5-AC4 (secrets)     gitleaks (pinned, --no-git --redact) over every layer that is not the base's, over Env and over the history,
+//   M5-AC4 (secrets)     gitleaks (pinned, --no-git --redact) over every layer (the base image's too, R-M5-S2 §3), over Env and over the history,
 //                        plus our path rule (.env, .env.*, SSH private keys, *.pem and *.key files holding a PRIVATE KEY block).
 //                        A finding names its rule (`gitleaks:<rule>` or `path:<rule>`) and the place, never the value.
 //   M5-AC5 (base-labels) every org.opencontainers.image.* label the base image sets carries our value in the image.
-// A layer whose digest is one of the base image's is the base's content (a pinned upstream image) and is not scanned. A secret an upper
-// layer deletes is still in the lower layer's blob, so each layer is scanned on its own. Node's type stripping runs it.
+// A secret an upper layer deletes is still in the lower layer's blob, so each layer is scanned on its own. Node's type stripping runs it.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { UsageError } from './common.ts';
 import { scanDirectory } from './gitleaks.ts';
 import { openArchive, platformName } from './image-oci.ts';
-import type { ImageEntry, OciArchive } from './image-oci.ts';
+import type { ImageEntry } from './image-oci.ts';
 import { decodedBlob, readTar } from './tar.ts';
 
 export interface AllowEntry {
@@ -95,9 +94,8 @@ const extractLayer = async (archive: string, layer: ImageEntry['layers'][number]
 
 // One gitleaks run per image: Env and history under meta/, each scanned layer under layer-<n>/ (a rule set compiles on every start, so
 // one run is much cheaper than one per layer).
-const scanSecrets = async (image: ImageEntry, base: OciArchive, archive: string): Promise<SecretFinding[]> => {
+const scanSecrets = async (image: ImageEntry, archive: string): Promise<SecretFinding[]> => {
 	const out: SecretFinding[] = [];
-	const baseLayers = new Set(base.images.flatMap(b => b.layers.map(l => l.digest)));
 	const work = mkdtempSync(join(tmpdir(), 'nst-inspect-'));
 	try {
 		const meta = join(work, 'meta');
@@ -106,7 +104,6 @@ const scanSecrets = async (image: ImageEntry, base: OciArchive, archive: string)
 		writeFileSync(join(meta, 'history'), `${(image.config.history ?? []).map(h => h.created_by ?? '').join('\n')}\n`);
 		const scanned: { dir: string; where: string }[] = [];
 		for (const layer of image.layers) {
-			if (baseLayers.has(layer.digest)) continue;
 			const dir = `layer-${scanned.length}`;
 			mkdirSync(join(work, dir));
 			const where = `layer ${layer.digest.slice(0, 19)}`;
@@ -148,7 +145,7 @@ export const inspectImage = async (kind: string, archivePath: string, basePath: 
 			if (labels[key] === undefined) lines.push(`M5-AC5 (base-labels): the ${kind} image (${name}) does not set ${key}, so the base image's value survives`);
 			else if (labels[key] === baseValue) lines.push(`M5-AC5 (base-labels): the ${kind} image (${name}) label ${key} is the base image's value, not ours`);
 		}
-		for (const f of await scanSecrets(entry, base, archivePath)) {
+		for (const f of await scanSecrets(entry, archivePath)) {
 			if (f.file !== undefined && f.sha256 !== undefined && allow.some(a => a.path === f.file && a.sha256 === f.sha256)) continue;
 			lines.push(`M5-AC4 (secrets): ${f.rule} in the ${kind} image (${name}), ${f.place}`);
 		}

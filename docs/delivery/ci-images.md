@@ -31,10 +31,9 @@ It pushes nothing. There is no registry login, no `docker push`, no `cosign sign
 
 ## The image checks (`corepack yarn check:image`)
 
-- `inspect <web|headless> <archive> --base <base archive>`: a numeric non-zero USER (M5-AC4 non-root); gitleaks `--no-git --redact` over every layer that is not the base's, over `Env` and over the history, plus a path rule for `.env`, SSH keys and private-key files (M5-AC4 secrets); every `org.opencontainers.image.*` label the base sets carries our value (M5-AC5 base-labels).
+- `inspect <web|headless> <archive> --base <base archive>`: a numeric non-zero USER (M5-AC4 non-root); gitleaks `--no-git --redact` over every layer (the base image's too), over `Env` and over the history, plus a path rule for `.env`, SSH keys and private-key files (M5-AC4 secrets); every `org.opencontainers.image.*` label the base sets carries our value (M5-AC5 base-labels).
   - A finding names the rule and the place (layer digest and path, `Env` or `history`), never the value.
   - A legitimate finding (a test key a dependency ships) goes in `packaging/checks/secret-allowlist.json` as `{ path, sha256, reason }`: one file, its sha256 and a reason. A directory or an entry without a reason is a usage error (exit 64), and the same path with other content still fails.
-  - Layers that are the base image's own (same digest) are not scanned: they are a pinned upstream image.
 - `index <archive> [--platforms ...]`: the platforms, each image's own architecture, the same labels across images, and an SBOM and a provenance attestation bound to each image manifest.
 - `sbom <spdx.json | archive> --workspace headless [--platform linux/<arch>]`: the production closure from `yarn.lock` (dependencies and optionalDependencies, following `workspace:`; packages the lock's `conditions` exclude for that CPU are not required) is in the SBOM.
 - `containerfile headless <path>`: `npm_config_build_from_source=true` on the install in a build stage, and the compiler toolchain in a build stage only.
