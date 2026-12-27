@@ -1,0 +1,14 @@
+{
+  "name": "nst-import-guard-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "NEG fixture for the M5-S7 import guard (docs/test-plans/M5-S7.md ig02); scanned, never installed or run",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "dependencies": {
+    "prod-dep": "1.0.0"
+  },
+  "devDependencies": {
+    "dev-only-dep": "1.0.0"
+  }
+}

@@ -1,4 +1,4 @@
-// M5-S7 per-request timeout of data-api-client (docs/test-plans/M5-S7.md; M5.md M5-AC17 fourth bullet; ADR-0006 R-M5 §2 C-P7 m3),
+// M5-S7 per-request timeout of notestead-mcp/data-api-client (docs/test-plans/M5-S7.md; M5.md M5-AC17 fourth bullet; ADR-0006 R-M5 §2 C-P7 m3),
 // unit, with an injected fetch (the client's `fetch` option). Real timers with a short timeout: nothing here sleeps, every wait is
 // bounded by `withTimeout` (tests/support/poll.ts), so a client without the timeout fails the row in seconds instead of hanging.
 // Seam (ADR-0006 R-M5-S7 §3): createDataApiClient({ fetch, log, timeoutMs }); a request whose headers and body have not both arrived
@@ -16,7 +16,7 @@
 //        AbortSignal.timeout, is not seen by this row; dc01-dc04 cover the option's presence.)
 import { describe, expect, jest, test } from '@jest/globals';
 import { withTimeout } from '../../support/poll.ts';
-import { clientModulePath } from '../m4-s1a/support.ts';
+import { requireClientSeam } from '../m4-s1a/support.ts';
 
 type Init = { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; signal?: AbortSignal };
 type FetchLike = (url: string, init?: Init) => Promise<Response>;
@@ -36,7 +36,7 @@ interface ClientModule {
 	DataApiTimeoutError?: new (...args: never[]) => Error;
 }
 
-const load = async (): Promise<ClientModule> => (await import(clientModulePath)) as ClientModule;
+const load = async (): Promise<ClientModule> => (await import(requireClientSeam())) as ClientModule;
 const token = 'f00dfeedf00dfeedf00dfeedf00dfeed';
 const access: Access = { baseUrl: 'http://127.0.0.1:41184', token };
 const timeoutMs = 200;
@@ -54,7 +54,7 @@ const settle = async (call: () => Promise<unknown>): Promise<{ rejected: boolean
 		await withTimeout('the Data API request (a hang if it never settles)', call(), boundMs);
 		return { rejected: false, elapsedMs: performance.now() - started };
 	} catch (error) {
-		if (error instanceof Error && /did not answer within \d+ ms$/.test(error.message) && /a hang if it never settles/.test(error.message)) throw new Error(`Missing feature (M5-AC17, C-P7 m3): the request did not settle within ${boundMs} ms with timeoutMs ${timeoutMs}: data-api-client has no per-request timeout`);
+		if (error instanceof Error && /did not answer within \d+ ms$/.test(error.message) && /a hang if it never settles/.test(error.message)) throw new Error(`Missing feature (M5-AC17, C-P7 m3): the request did not settle within ${boundMs} ms with timeoutMs ${timeoutMs}: notestead-mcp/data-api-client has no per-request timeout`);
 		return { rejected: true, error, elapsedMs: performance.now() - started };
 	}
 };
@@ -69,7 +69,7 @@ const methods = (c: Client): [string, () => Promise<unknown>][] => [
 	['mcp', () => c.mcp(access, { jsonrpc: '2.0', id: 1, method: 'tools/list' })],
 ];
 
-describe('M5-AC17 C-P7 m3: data-api-client has a per-request timeout (unit)', () => {
+describe('M5-AC17 C-P7 m3: notestead-mcp/data-api-client has a per-request timeout (unit)', () => {
 	test('dc01 a fetch that never settles: get rejects after the timeout as DataApiTimeoutError naming the method, path and timeout, never the query or token', async () => {
 		const mod = await load();
 		const logs: string[] = [];

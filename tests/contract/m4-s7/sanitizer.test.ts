@@ -60,7 +60,7 @@ interface Tapped {
 	body?: unknown;
 }
 
-// A tap on this process's fetch for requests to the CLI's Data API port (the supervisor's data-api-client resolves `fetch` per call).
+// A tap on this process's fetch for requests to the CLI's Data API port (the supervisor's notestead-mcp/data-api-client resolves `fetch` per call).
 // Only the method, the path, the JSON body's keys and its `body` field are kept: never the URL's query (it carries the token).
 const tapDataApi = (port: number): { seen: Tapped[]; restore: () => void } => {
 	const seen: Tapped[] = [];

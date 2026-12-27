@@ -1,4 +1,4 @@
-// M4-AC19 encoder (docs/test-plans/M4-S1a.md; ADR-0013, L27): `toAsciiJson` of packages/data-api-client, table-driven. For every
+// M4-AC19 encoder (docs/test-plans/M4-S1a.md; ADR-0013, L27): `toAsciiJson` of notestead-mcp/data-api-client, table-driven. For every
 // row the output has only bytes below 0x80 and JSON.parse of it deep-equals the input.
 //   aj01-aj10 the rows of M4-AC19: BMP and astral text, lone surrogates, control characters, `"`, `\`, U+2028/U+2029, already
 //             escaped input, plain ASCII, non-ASCII object keys and nesting.

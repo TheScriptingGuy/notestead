@@ -9,7 +9,7 @@
 //     ac2-auth     NEG no Authorization, a wrong token of the same length, a Basic credential and the token as ?token= → 401.
 //                  Control (the AC's NEG): the correct token without Origin → 200.
 //     ac2-origin   NEG Origin https://evil.example with the correct token → 403. Control: the allow-listed Origin → 200.
-//     ac19-client  the M2-AC21 1 MiB multi-line non-ASCII body written through packages/data-api-client in the image (POST /notes
+//     ac19-client  the M2-AC21 1 MiB multi-line non-ASCII body written through notestead-mcp/data-api-client in the image (POST /notes
 //                  with metadata, then PUT /notes/:id with the body; tests/fixtures/m4-s1a/in-container/client-write.mjs) reads
 //                  back from the CLI with a sha256 equal to the original. (Its NEG is QA's one-off sensitivity run, recorded in
 //                  the plan; the `create_note` half is M4-S2's, Interpretation I5.)
@@ -144,7 +144,7 @@ describe('M4-S1a the MCP endpoint at headless:8090/mcp (contract)', () => {
 			expect([evil.status, allowed.status]).toEqual([403, 200]);
 		}, 10 * minute);
 
-		test('ac19-client: the 1 MiB non-ASCII body written through data-api-client (POST metadata, PUT body) reads back with an equal sha256', () => {
+		test('ac19-client: the 1 MiB non-ASCII body written through notestead-mcp/data-api-client (POST metadata, PUT body) reads back with an equal sha256', () => {
 			if (!h) throw new Error('the main headless container did not start');
 			const run1 = tag();
 			const big = largeBody(run1);

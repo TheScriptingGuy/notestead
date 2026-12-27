@@ -3,7 +3,7 @@
 // every byte is below 0x80 can't be split that way. `toAsciiJson` is `JSON.stringify` with every UTF-16 code unit from U+0080
 // to U+FFFF written as `\u` and four lowercase hex digits (astral characters become a surrogate pair of escapes). Non-ASCII
 // can only appear inside JSON strings, so the escape is lexical and JSON.parse returns the same value.
-// This is QA's own copy of the rule, not the product encoder (M4-AC19, packages/data-api-client): the harness must not
+// This is QA's own copy of the rule, not the product encoder (M4-AC19, notestead-mcp/data-api-client): the harness must not
 // depend on the code it checks. Unit-tested by M2-S11-U02 (tests/unit/harness/asciiJson.test.ts).
 
 export const isAsciiOnly = (text: string): boolean => {

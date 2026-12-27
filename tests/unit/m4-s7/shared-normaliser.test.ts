@@ -4,13 +4,15 @@
 //   nz01 GUARD exactly one non-test source file under packages/*/src defines A16 §2's deletable class (the `\p{Cc}\p{Cf}` character
 //        class), and it is not in packages/headless.
 //   nz02 GUARD packages/headless/src/gateway.ts and packages/mcp/src/sanitizer.ts each import that module (a relative import of its file,
-//        or a workspace package whose src/index.ts re-exports from it); neither defines the class itself (nz01's count).
+//        or a workspace specifier, resolved through the package's `exports`, whose module is it or re-exports from it); neither
+//        defines the class itself (nz01's count).
 //   nz03 the behaviour is shared, not only the text: the gateway still refuses the A16 rows (M3-S6b's fg rows run unchanged), and the
 //        sanitizer refuses them as bodies (sanitizer.test.ts sz-a16). This row checks the bound both share: a target behind 14 levels
 //        of `&amp;` (15 changing rounds) is refused as `file:`, and 15 levels (the 16-round bound) is refused too (as unreadable).
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { resolveWorkspaceExport } from '../../support/workspaces.ts';
 import { loadSanitizer, repo } from './support.ts';
 
 const packagesDir = join(repo, 'packages');
@@ -37,7 +39,8 @@ const definers = (): string[] => sourceFiles().filter(f => classPattern.test(rea
 
 const specifiers = (text: string): string[] => [...text.matchAll(/(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
 
-// Whether `file` imports `target` directly, or through a workspace package whose src/index.ts re-exports from it.
+// Whether `file` imports `target` directly, or through a workspace specifier (resolved through that package's `exports`, so
+// `notestead-mcp/data-api-client` after ADR-0006 R-M5-S7 §12) whose module is `target` or re-exports from it.
 const importsModule = (file: string, target: string): boolean => {
 	const text = readFileSync(file, 'utf8');
 	for (const spec of specifiers(text)) {
@@ -46,8 +49,8 @@ const importsModule = (file: string, target: string): boolean => {
 			if (path === target || `${path}.ts` === target) return true;
 			continue;
 		}
-		const index = join(packagesDir, spec, 'src', 'index.ts');
-		if (!existsSync(index) || index === file) continue;
+		const index = resolveWorkspaceExport(spec, repo);
+		if (index === undefined || !existsSync(index) || index === file) continue;
 		if (index === target) return true;
 		if (specifiers(readFileSync(index, 'utf8')).some(s => s.startsWith('.') && [resolve(dirname(index), s), `${resolve(dirname(index), s)}.ts`].includes(target))) return true;
 	}

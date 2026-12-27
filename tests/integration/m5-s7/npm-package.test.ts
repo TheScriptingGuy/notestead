@@ -163,10 +163,14 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		const deps = fields.flatMap(field => Object.entries((m[field] as Record<string, string> | undefined) ?? {}).map(([name, spec]) => ({ field, name, spec })));
 		const ours = workspaceNames(root);
 		// the control: the rule knows the workspace names it guards against
-		expect(ours).toEqual(expect.arrayContaining(['data-api-client']));
+		expect(ours).toEqual(expect.arrayContaining(['headless', 'notestead-mcp']));
+		// F1: `data-api-client` was our workspace until R-M5-S7 §12 moved it into notestead-mcp; on npm it is an unrelated package, so
+		// the packed manifest must never name it, workspace or not.
+		const foreign = ['data-api-client'];
 		const bad = deps.flatMap(({ field, name, spec }) => {
 			if (!isRegistrySpec(spec)) return [`${field} ${name}@${spec}: not a registry version`];
 			if (ours.includes(name)) return [`${field} ${name}@${spec}: a workspace of this repository; npm would fetch an unrelated package of that name, or fail (F1)`];
+			if (foreign.includes(name)) return [`${field} ${name}@${spec}: our former workspace's name; on npm an unrelated package (F1)`];
 			return [];
 		});
 		expect(bad).toEqual([]);

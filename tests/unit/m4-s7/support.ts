@@ -2,7 +2,7 @@
 // "Missing seam" failure and the test sources type-check before the code exists:
 //   Z1 packages/mcp/src/sanitizer.ts exports refusedTarget(text, { allowRemoteLinks }): string | undefined;
 //   Z2 createMcpServer's config takes allowRemoteLinks?: boolean (default false) (tests/unit/m4-s2/support.ts passes it through);
-//   Z3 data-api-client exports PostNotesBodyError (extends DataApiError) with `field`;
+//   Z3 notestead-mcp/data-api-client exports PostNotesBodyError (extends DataApiError) with `field`;
 //   Z4 packages/headless loadConfig returns mcpAllowRemoteLinks: boolean (MCP_ALLOW_REMOTE_LINKS).
 // The stdio bin session (raw newline-delimited JSON-RPC) is the one of tests/unit/m4-s2/stdio-fallback.test.ts.
 import { spawn } from 'node:child_process';

@@ -10,9 +10,11 @@
 //   pj09 bin "notestead-mcp" is dist/notestead-mcp.js, esbuild's output (C-P2, §5), never TypeScript source.
 //   pj10 the version is a plain semver (what serverVersion must equal, C-P3).
 //   pj11 every dependency on one of our workspaces, in any workspace manifest, is `workspace:*` (§4 hardening; F1 can't recur in our
-//        own installs). Control: the rule sees at least the mcp → data-api-client and headless → notestead-mcp edges.
-//   pj12 data-api-client is a devDependency of notestead-mcp (bundled, §4); @modelcontextprotocol/sdk and entities are exactly pinned
-//        `dependencies` (the bundle's externals).
+//        own installs). Control: the rule sees at least the headless → notestead-mcp edge.
+//   pj12 (§12) the Data API client is inside notestead-mcp: its `exports` maps ./data-api-client to
+//        ./src/data-api-client/index.ts, and neither its dependencies nor its devDependencies name data-api-client (no internal
+//        package is left to leak, F1); @modelcontextprotocol/sdk and entities are exactly pinned `dependencies` (the bundle's
+//        externals).
 //   pj13 esbuild is an exactly pinned root devDependency (§5).
 //   pj14 the committed manifest is in the form `corepack yarn install` writes, so an install leaves the tree clean: the one bin, named
 //        after the package, is the string form `"bin": "<path>"` (M5-S7 VERIFY: yarn rewrote the object form during
@@ -90,19 +92,20 @@ describe('M5-AC17 packages/mcp/package.json is publishable as notestead-mcp (sta
 		const edges = workspaceManifests().flatMap(({ dir, manifest: m }) => ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
 			.flatMap(field => Object.entries((m[field] as Record<string, string> | undefined) ?? {}).filter(([name]) => ours.has(name)).map(([name, spec]) => ({ edge: `${dir} -> ${name}`, field, spec }))));
 		const seen = edges.map(e => e.edge);
-		expect(seen).toEqual(expect.arrayContaining(['mcp -> data-api-client', `headless -> ${packageName}`]));
+		expect(seen).toEqual(expect.arrayContaining([`headless -> ${packageName}`]));
 		expect(edges.filter(e => e.spec !== 'workspace:*')).toEqual([]);
 	});
 
-	test('pj12 data-api-client is bundled (a devDependency); @modelcontextprotocol/sdk and entities are exactly pinned dependencies', () => {
-		const m = manifest() as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+	test('pj12 the client is the ./data-api-client export of notestead-mcp, not a dependency; the SDK and entities are exactly pinned', () => {
+		const m = manifest() as { exports?: Record<string, unknown>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
 		const exact = (v: string | undefined): boolean => v !== undefined && /^\d+\.\d+\.\d+$/.test(v);
 		expect({
+			clientExport: m.exports?.['./data-api-client'],
 			clientInDependencies: Object.hasOwn(m.dependencies ?? {}, 'data-api-client'),
 			clientInDevDependencies: Object.hasOwn(m.devDependencies ?? {}, 'data-api-client'),
 			sdkExact: exact(m.dependencies?.['@modelcontextprotocol/sdk']),
 			entitiesExact: exact(m.dependencies?.entities),
-		}).toEqual({ clientInDependencies: false, clientInDevDependencies: true, sdkExact: true, entitiesExact: true });
+		}).toEqual({ clientExport: './src/data-api-client/index.ts', clientInDependencies: false, clientInDevDependencies: false, sdkExact: true, entitiesExact: true });
 	});
 
 	test('pj14 the one bin named after the package is in yarn\'s string form, so corepack yarn install leaves the manifest unchanged', () => {
