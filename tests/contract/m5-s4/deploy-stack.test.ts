@@ -23,7 +23,7 @@
 //   e2-n1 NEG the base alone with that account: /healthz 503 {"state":"degraded","reason":"e2ee-password"}, and never ready for 60 s.
 //   e2-01 base + compose.e2ee.yaml (the copy byte-identical to deploy/compose.e2ee.yaml): ready, and the seeded note reads decrypted
 //         through the Data API (title and body).
-//   ac22-n1 (M5-AC22) NEG a `mknote` with the container's CLI on the supervisor's own profile (headless stopped; a one-off container of
+//   ac22-n1 (M5-AC22) NEG a mknote with the container's CLI on the supervisor's own profile (headless stopped; a one-off container of
 //         the same image and volume, ipwho.is pointed at a TCP stub on frontend): `trackLocation` reads false and the stub sees no
 //         connection from the CLI. Control: in the same container, after the CLI, a plain fetch of https://ipwho.is/ reaches the stub
 //         (exactly one connection), so the name and the path work.
@@ -307,7 +307,7 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 			expect({ status: res?.status, title: note.title, body: note.body, encrypted: note.encryption_applied }).toEqual({ status: 200, title: seeded.title, body: seeded.body, encrypted: 0 });
 		}, 20 * minute);
 
-		test('ac22-n1 (M5-AC22) NEG mknote with the container\'s CLI on the supervisor\'s profile makes no request to an ipwho.is stub; control: a plain fetch reaches it', async () => {
+		test('ac22-n1 (M5-AC22) NEG mknote with the container\'s CLI on the supervisor\'s profile makes no request to an ipwho.is stub; control: a plain fetch reaches it', async () => { // cli-defaults-exempt: ac22-n1
 			const r = run as DeployRun;
 			const frontend = networkOf(r, 'frontend');
 			const stubIp = `${r.frontendPrefix}.20`;
@@ -320,7 +320,7 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 				const cli = '/app/packages/headless/node_modules/joplin/main.js';
 				const script = [
 					`node ${cli} --profile /data/profile config trackLocation`,
-					'printf \'mkbook nstgeo\\nuse nstgeo\\nmknote "nstgeo note"\\nls\\n\' > /tmp/geo-batch.txt',
+					'printf \'mkbook nstgeo\\nuse nstgeo\\nmknote "nstgeo note"\\nls\\n\' > /tmp/geo-batch.txt', // cli-defaults-exempt: ac22-n1
 					`node ${cli} --profile /data/profile batch /tmp/geo-batch.txt`,
 					'echo NST-CLI-DONE',
 					'node -e \'fetch("https://ipwho.is/",{signal:AbortSignal.timeout(10000)}).catch(()=>0).then(()=>console.log("NST-FETCH-DONE"))\'',
