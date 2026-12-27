@@ -71,6 +71,8 @@ const overlaySetup = (repoRoot: string, pin: Pin, env: NodeJS.ProcessEnv): { con
 		config,
 		baseDir,
 		templates: {
+			// The repository's own LICENSE, byte for byte (the gate compares the bytes).
+			licence: () => readFileSync(join(repoRoot, 'LICENSE'), 'utf8'),
 			sourceOffer: dist => renderSourceOffer({
 				pin,
 				ourRepo,

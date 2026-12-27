@@ -7,7 +7,7 @@ import { csp, distFixture, removeTempDirs, tempDir, webBuildDir, writeFiles } fr
 import { hashFiles } from './tree.ts';
 
 const repoConfig = (): OverlayConfig => loadOverlayConfig(join(webBuildDir, 'overlay.json'));
-const repoContext = { baseDir: webBuildDir, templates: { sourceOffer: () => '<html><a href="./">app</a></html>\n' } };
+const repoContext = { baseDir: webBuildDir, templates: { sourceOffer: () => '<html><a href="./">app</a></html>\n', licence: () => 'licence text\n' } };
 const read = (dir: string, path: string): string => readFileSync(join(dir, path), 'utf8');
 
 describe('overlay', () => {

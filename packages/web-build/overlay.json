@@ -126,6 +126,11 @@
 			"path": "source.html",
 			"action": "generate",
 			"template": "sourceOffer"
+		},
+		{
+			"path": "LICENSE",
+			"action": "generate",
+			"template": "licence"
 		}
 	]
 }
