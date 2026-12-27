@@ -2,15 +2,16 @@
 // A run directory under test-results/ mirrors what a user has next to the file: a byte-identical copy of deploy/compose.yaml (the
 // row checks the copy's sha256 against the repository's), `.env`, and `secrets/<name>` files made at run time. The test-only
 // services come from tests/stack/compose.deploy-override.yaml (O1: it defines neither `headless` nor `backend`). The images under
-// test are the deploy file's own .env names (seam I1: NOTESTEAD_WEB_IMAGE, NOTESTEAD_HEADLESS_IMAGE); the frontend subnet and
-// cloudflared's address are .env names too (seam I2: NOTESTEAD_FRONTEND_SUBNET, NOTESTEAD_CLOUDFLARED_IP), so stacks never collide.
+// test are the deploy file's own .env names (seam I1: NOTESTEAD_WEB_IMAGE, NOTESTEAD_HEADLESS_IMAGE); the subnets and fixed addresses
+// are alternative G's .env names (ADR-0006 R-M5-S4 §1: BACKEND_SUBNET, WEB_BACKEND_ADDRESS, FRONTEND_SUBNET, WEB_FRONTEND_ADDRESS,
+// CLOUDFLARED_ADDRESS), set to two free /24s per run, so stacks never collide and the override path a user takes is the one run.
 // The copy is there because podman-compose has no --project-directory: relative secret paths resolve next to the compose file.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { freeSubnetPrefix, nodeImage, readPin, redact, repoRoot, runId, webImageInfo } from './podman.ts';
+import { nodeImage, usedSubnets, readPin, redact, repoRoot, runId, webImageInfo } from './podman.ts';
 import { headlessImage } from './headless.ts';
 import { publicUrl } from './services.ts';
 
@@ -33,6 +34,15 @@ export const compose = (engine: Engine, args: string[], { timeoutMs = 10 * 60_00
 	return out;
 };
 
+// Two free 10.89.200-254 /24 prefixes (the contract range; the shipped defaults stay outside podman's allocation, D1).
+const twoFreePrefixes = (): [string, string] => {
+	const used = usedSubnets();
+	const free: string[] = [];
+	for (let third = 254; third >= 200 && free.length < 2; third--) if (!used.has(`10.89.${third}`)) free.push(`10.89.${third}`);
+	if (free.length < 2) throw new Error('no two free 10.89.200-254.0/24 subnets for the deploy stack');
+	return [free[0], free[1]];
+};
+
 export interface DeployRun {
 	engine: Engine;
 	project: string;
@@ -40,7 +50,10 @@ export interface DeployRun {
 	composeFile: string;
 	envFile: string;
 	frontendPrefix: string;
+	backendPrefix: string;
 	cloudflaredIp: string;
+	webFrontendIp: string;
+	webBackendIp: string;
 	env: Record<string, string>;
 	args: (extra: string[]) => string[];
 }
@@ -58,14 +71,17 @@ export const prepareRun = (engine: Engine, label: string, env: Record<string, st
 	writeFileSync(join(dir, 'secrets', 'joplin_password'), '111111\n', { mode: 0o600 });
 	writeFileSync(join(dir, 'secrets', 'e2ee_master_password'), `${randomBytes(16).toString('hex')}\n`, { mode: 0o600 });
 	writeFileSync(join(dir, 'secrets', 'cf_tunnel_token'), `nst-fixture-${randomBytes(24).toString('hex')}\n`, { mode: 0o600 });
-	const prefix = freeSubnetPrefix();
+	const [prefix, backPrefix] = twoFreePrefixes();
 	const vars: Record<string, string> = {
 		...(images ? { NOTESTEAD_WEB_IMAGE: webImageInfo().image, NOTESTEAD_HEADLESS_IMAGE: headlessImage() } : {}),
 		JOPLIN_SERVER_URL: 'http://server:22300',
 		JOPLIN_SERVER_PUBLIC_URL: publicUrl,
 		JOPLIN_USERNAME: 'user1@example.com',
-		NOTESTEAD_FRONTEND_SUBNET: `${prefix}.0/24`,
-		NOTESTEAD_CLOUDFLARED_IP: `${prefix}.10`,
+		FRONTEND_SUBNET: `${prefix}.0/24`,
+		WEB_FRONTEND_ADDRESS: `${prefix}.5`,
+		CLOUDFLARED_ADDRESS: `${prefix}.10`,
+		BACKEND_SUBNET: `${backPrefix}.0/24`,
+		WEB_BACKEND_ADDRESS: `${backPrefix}.5`,
 		MCP_PUBLIC: 'false',
 		TZ: 'Europe/Amsterdam',
 		MCP_TIMEZONE: '',
@@ -78,7 +94,7 @@ export const prepareRun = (engine: Engine, label: string, env: Record<string, st
 	const envFile = join(dir, '.env');
 	writeFileSync(envFile, `${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join('\n')}\n`, { mode: 0o600 });
 	return {
-		engine, project, dir, composeFile, envFile, frontendPrefix: prefix, cloudflaredIp: `${prefix}.10`, env: vars,
+		engine, project, dir, composeFile, envFile, frontendPrefix: prefix, backendPrefix: backPrefix, cloudflaredIp: `${prefix}.10`, webFrontendIp: `${prefix}.5`, webBackendIp: `${backPrefix}.5`, env: vars,
 		args: extra => ['-p', project, '--env-file', envFile, '-f', composeFile, '-f', overrideFile, ...extra],
 	};
 };

@@ -11,8 +11,15 @@
 //         address (D5); n16 NEG (backlog AC16) retries: 1 (D6); n17 NEG (backlog AC16) web depends on headless being healthy (D6);
 //         n18 a start_interval (D6); n19 an autoheal label (D6); n20 NEG (backlog AC19) no TZ passthrough (D7); n21 MCP_TIMEZONE as a
 //         literal (D7).
+//   Alternative G (ADR-0006 R-M5-S4 §1): n22 web without a fixed backend address (D1); n23 web's frontend address hard-coded (D1);
+//         n24 backend without an ipam subnet (D1); n25 a default subnet in podman's default allocation (D1); n26 web's default
+//         backend address outside the default subnet (D1); n27 headless reaching web by name (D1); n28 cloudflared's address
+//         hard-coded (D5); n29 cloudflared's default address equal to web's frontend address (D5).
+//   dc00d the collision row (R-M5-S4 §1): the base rendered with other subnets and addresses (as an .env override would) passes in
+//         config mode; dc-n30 NEG only the subnet overridden, web's address left outside it, fails D1.
 //   ov-n1 NEG (backlog AC8) an override that redefines `backend` fails O1; ov-n2 one that redefines `headless` fails O1.
-//   env-n1 NEG (backlog AC14) `.env.example` with MCP_PUBLIC=true fails E1; env-n2 without TZ; env-n3 a password value.
+//   env-n1 NEG (backlog AC14) `.env.example` with MCP_PUBLIC=true fails E1; env-n2 without TZ; env-n3 a password value; env-n4
+//         WEB_BACKEND_ADDRESS not documented (R-M5-S4 §1).
 //   dc-real `deploy/compose.yaml` passes every rule (raw); env-real `deploy/.env.example` passes E1. RED: the files don't exist.
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, readFileSync } from 'node:fs';
@@ -37,15 +44,15 @@ const base = (): Obj => ({
 		web: {
 			image: '${NOTESTEAD_WEB_IMAGE:-ghcr.io/thescriptingguy/notestead-web:0.1.0}',
 			read_only: true, tmpfs: ['/tmp'], cap_drop: ['ALL'], security_opt: ['no-new-privileges'], mem_limit: '128m',
-			environment: { JOPLIN_SERVER_URL: '${JOPLIN_SERVER_URL}', JOPLIN_SERVER_PUBLIC_URL: '${JOPLIN_SERVER_PUBLIC_URL}', TRUSTED_PROXIES: '172.30.240.10/32', CLIENT_IP_HEADER: 'CF-Connecting-IP', MCP_PUBLIC: '${MCP_PUBLIC:-false}' },
+			environment: { JOPLIN_SERVER_URL: '${JOPLIN_SERVER_URL}', JOPLIN_SERVER_PUBLIC_URL: '${JOPLIN_SERVER_PUBLIC_URL}', TRUSTED_PROXIES: '${CLOUDFLARED_ADDRESS:-172.30.240.10}', CLIENT_IP_HEADER: 'CF-Connecting-IP', MCP_PUBLIC: '${MCP_PUBLIC:-false}' },
 			ports: ['127.0.0.1:8080:8080'],
-			networks: { frontend: {}, backend: {} },
+			networks: { frontend: { ipv4_address: '${WEB_FRONTEND_ADDRESS:-172.30.240.5}' }, backend: { ipv4_address: '${WEB_BACKEND_ADDRESS:-172.30.241.5}' } },
 			healthcheck: { test: 'wget -q -O /dev/null http://127.0.0.1:8080/', interval: '30s', timeout: '5s', retries: 3 },
 		},
 		headless: {
 			image: '${NOTESTEAD_HEADLESS_IMAGE:-ghcr.io/thescriptingguy/notestead-headless:0.1.0}',
 			init: true, read_only: true, tmpfs: ['/tmp'], cap_drop: ['ALL'], security_opt: ['no-new-privileges'], mem_limit: '768m',
-			environment: { JOPLIN_SERVER_URL: 'http://web:8089/joplin-server', JOPLIN_USERNAME: '${JOPLIN_USERNAME}', TZ: '${TZ:-}', MCP_TIMEZONE: '${MCP_TIMEZONE:-}' },
+			environment: { JOPLIN_SERVER_URL: 'http://${WEB_BACKEND_ADDRESS:-172.30.241.5}:8089/joplin-server', JOPLIN_USERNAME: '${JOPLIN_USERNAME}', TZ: '${TZ:-}', MCP_TIMEZONE: '${MCP_TIMEZONE:-}' },
 			secrets: ['joplin_password', 'e2ee_master_password'],
 			volumes: ['headless-data:/data'],
 			networks: ['backend'],
@@ -57,17 +64,23 @@ const base = (): Obj => ({
 			command: ['tunnel', '--no-autoupdate', 'run'],
 			environment: { TUNNEL_TOKEN_FILE: '/run/secrets/cf_tunnel_token' },
 			secrets: ['cf_tunnel_token'],
-			networks: { frontend: { ipv4_address: '172.30.240.10' } },
+			networks: { frontend: { ipv4_address: '${CLOUDFLARED_ADDRESS:-172.30.240.10}' } },
 		},
 	},
-	networks: { frontend: { ipam: { config: [{ subnet: '172.30.240.0/24' }] } }, backend: { internal: true } },
+	networks: { frontend: { ipam: { config: [{ subnet: '${FRONTEND_SUBNET:-172.30.240.0/24}' }] } }, backend: { internal: true, ipam: { config: [{ subnet: '${BACKEND_SUBNET:-172.30.241.0/24}' }] } } },
 	volumes: { 'headless-data': {} },
 	secrets: { joplin_password: { file: './secrets/joplin_password' }, e2ee_master_password: { file: './secrets/e2ee_master_password' }, cf_tunnel_token: { file: './secrets/cf_tunnel_token' } },
 });
 
-const baseEnv = ['# Notestead deploy settings', 'JOPLIN_SERVER_URL=http://192.0.2.10:22300', 'JOPLIN_SERVER_PUBLIC_URL=https://joplin.example.test', 'JOPLIN_USERNAME=you@example.com', '# The headless time zone (TZ) and the MCP due-date zone (MCP_TIMEZONE), IANA names', 'TZ=', 'MCP_TIMEZONE=', 'MCP_PUBLIC=false', ''].join('\n');
+const baseEnv = ['# Notestead deploy settings', 'JOPLIN_SERVER_URL=http://192.0.2.10:22300', 'JOPLIN_SERVER_PUBLIC_URL=https://joplin.example.test', 'JOPLIN_USERNAME=you@example.com', '# The headless time zone (TZ) and the MCP due-date zone (MCP_TIMEZONE), IANA names', 'TZ=', 'MCP_TIMEZONE=', 'MCP_PUBLIC=false', '# Fixed addresses (alternative G); change them if they collide with a network you have', '# BACKEND_SUBNET=172.30.241.0/24', '# WEB_BACKEND_ADDRESS=172.30.241.5', '# FRONTEND_SUBNET=172.30.240.0/24', '# WEB_FRONTEND_ADDRESS=172.30.240.5', '# CLOUDFLARED_ADDRESS=172.30.240.10', ''].join('\n');
 
 const svc = (d: Obj, name: string): Obj => (d.services as Obj)[name] as Obj;
+const webNets = (d: Obj): Obj => svc(d, 'web').networks as Obj;
+const setBackend = (d: Obj, subnet: string, webAddress: string): void => {
+	(d.networks as Obj).backend = { internal: true, ipam: { config: [{ subnet: `\${BACKEND_SUBNET:-${subnet}}` }] } };
+	webNets(d).backend = { ipv4_address: `\${WEB_BACKEND_ADDRESS:-${webAddress}}` };
+	(svc(d, 'headless').environment as Obj).JOPLIN_SERVER_URL = `http://\${WEB_BACKEND_ADDRESS:-${webAddress}}:8089/joplin-server`;
+};
 const findings = (d: Obj): string[] => deployFindings(parseCompose(stringify(d)), raw());
 const rules = (f: string[]): string[] => [...new Set(f.map(x => x.slice(0, x.indexOf(':'))))].sort();
 
@@ -82,7 +95,7 @@ const negs: [string, (d: Obj) => void, string, RegExp][] = [
 	['dc-n8 headless\'s /data not mounted', d => { svc(d, 'headless').volumes = []; }, 'D3', /\/data/],
 	['dc-n9 headless without init', d => { delete svc(d, 'headless').init; }, 'D3', /init/],
 	['dc-n10 a hard-coded headless image', d => { svc(d, 'headless').image = 'ghcr.io/thescriptingguy/notestead-headless:0.1.0'; }, 'D4', /NOTESTEAD_HEADLESS_IMAGE/],
-	['dc-n11 NEG cloudflared attached to backend', d => { svc(d, 'cloudflared').networks = { frontend: { ipv4_address: '172.30.240.10' }, backend: {} }; }, 'D5', /cloudflared is on/],
+	['dc-n11 NEG cloudflared attached to backend', d => { svc(d, 'cloudflared').networks = { frontend: { ipv4_address: '${CLOUDFLARED_ADDRESS:-172.30.240.10}' }, backend: {} }; }, 'D5', /cloudflared is on/],
 	['dc-n12 NEG the tunnel token as an environment value', d => { svc(d, 'cloudflared').environment = { TUNNEL_TOKEN: 'nst-fixture-token' }; svc(d, 'cloudflared').secrets = ['cf_tunnel_token']; }, 'D5', /TUNNEL_TOKEN/],
 	['dc-n13 cloudflared by tag only', d => { svc(d, 'cloudflared').image = 'docker.io/cloudflare/cloudflared:2026.9.3'; }, 'D5', /pinned by digest/],
 	['dc-n14 cloudflared outside the tunnel profile', d => { delete svc(d, 'cloudflared').profiles; }, 'D5', /tunnel. profile/],
@@ -93,7 +106,20 @@ const negs: [string, (d: Obj) => void, string, RegExp][] = [
 	['dc-n19 an autoheal label', d => { svc(d, 'headless').labels = { autoheal: 'true' }; }, 'D6', /restart-on-unhealthy/],
 	['dc-n20 NEG no TZ passthrough', d => { delete (svc(d, 'headless').environment as Obj).TZ; }, 'D7', /TZ/],
 	['dc-n21 MCP_TIMEZONE as a literal', d => { (svc(d, 'headless').environment as Obj).MCP_TIMEZONE = 'Europe/Amsterdam'; }, 'D7', /MCP_TIMEZONE/],
+	['dc-n22 web without a fixed backend address', d => { webNets(d).backend = {}; }, 'D1', /fixed ipv4_address on backend/],
+	['dc-n23 web\'s frontend address hard-coded', d => { webNets(d).frontend = { ipv4_address: '172.30.240.5' }; }, 'D1', /WEB_FRONTEND_ADDRESS/],
+	['dc-n24 backend without an ipam subnet', d => { (d.networks as Obj).backend = { internal: true }; }, 'D1', /backend has no ipam subnet/],
+	['dc-n25 a default subnet in podman\'s default allocation', d => { setBackend(d, '10.89.7.0/24', '10.89.7.5'); }, 'D1', /podman's default allocation/],
+	['dc-n26 web\'s default backend address outside the default subnet', d => { setBackend(d, '172.30.241.0/24', '172.30.242.5'); }, 'D1', /not in the default subnet/],
+	['dc-n27 headless reaches web by name', d => { (svc(d, 'headless').environment as Obj).JOPLIN_SERVER_URL = 'http://web:8089/joplin-server'; }, 'D1', /headless's JOPLIN_SERVER_URL/],
+	['dc-n28 cloudflared\'s address hard-coded', d => { svc(d, 'cloudflared').networks = { frontend: { ipv4_address: '172.30.240.10' } }; (svc(d, 'web').environment as Obj).TRUSTED_PROXIES = '172.30.240.10'; }, 'D5', /CLOUDFLARED_ADDRESS/],
+	['dc-n29 cloudflared\'s default address is web\'s frontend address', d => { svc(d, 'cloudflared').networks = { frontend: { ipv4_address: '${CLOUDFLARED_ADDRESS:-172.30.240.5}' } }; (svc(d, 'web').environment as Obj).TRUSTED_PROXIES = '${CLOUDFLARED_ADDRESS:-172.30.240.5}'; }, 'D5', /web's frontend address/],
 ];
+
+// `compose config` resolves `${NAME:-default}` from .env; `values` stands in for that .env (missing names take the default).
+const render = (d: Obj, values: Record<string, string>): Obj => parseCompose(stringify(d).replace(/\$\{([A-Z_]+):-([^}]*)\}/g, (_m, k: string, def: string) => values[k] ?? def).replace(/\$\{([A-Z_]+)\}/g, (_m, k: string) => values[k] ?? ''));
+const collision = { BACKEND_SUBNET: '192.168.231.0/24', WEB_BACKEND_ADDRESS: '192.168.231.20', FRONTEND_SUBNET: '192.168.230.0/24', WEB_FRONTEND_ADDRESS: '192.168.230.20', CLOUDFLARED_ADDRESS: '192.168.230.30' };
+const config = (): DeployOptions => ({ mode: 'config', writable: writable(), tunnel: true });
 
 describe('M5-S4 deploy files: the static rules (unit)', () => {
 	test('dc00 the base compose passes every rule', () => {
@@ -107,13 +133,25 @@ describe('M5-S4 deploy files: the static rules (unit)', () => {
 		expect({ rules: rules(f), named: f.some(x => names.test(x)), f: f.some(x => names.test(x)) ? [] : f }).toEqual({ rules: [rule], named: true, f: [] });
 	});
 
-	test('dc00b the base .env.example passes; env-n1 NEG MCP_PUBLIC=true, env-n2 no TZ, env-n3 a password value fail E1', () => {
+	test('dc00d the collision row: the base rendered with other subnets and addresses passes; dc-n30 NEG the subnet alone overridden fails D1', () => {
+		const ok = render(base(), collision);
+		const partial = render(base(), { BACKEND_SUBNET: collision.BACKEND_SUBNET });
+		const f = deployFindings(partial, config());
+		expect({
+			ok: deployFindings(ok, config()),
+			addresses: { web: (((svc(ok, 'web').networks as Obj).backend as Obj).ipv4_address), headless: (svc(ok, 'headless').environment as Obj).JOPLIN_SERVER_URL },
+			partial: { rules: rules(f), named: f.some(x => /web's backend address 172\.30\.241\.5 is not in backend's subnet 192\.168\.231\.0\/24/.test(x)) },
+		}).toEqual({ ok: [], addresses: { web: '192.168.231.20', headless: 'http://192.168.231.20:8089/joplin-server' }, partial: { rules: ['D1'], named: true } });
+	});
+
+	test('dc00b the base .env.example passes; env-n1 NEG MCP_PUBLIC=true, env-n2 no TZ, env-n3 a password value, env-n4 an undocumented address name fail E1', () => {
 		expect({
 			base: envExampleFindings(baseEnv),
 			mcpPublic: envExampleFindings(baseEnv.replace('MCP_PUBLIC=false', 'MCP_PUBLIC=true')).filter(x => /MCP_PUBLIC/.test(x)).length,
 			noTz: envExampleFindings(baseEnv.replace(/^TZ=\n/m, '')).filter(x => /E1: TZ /.test(x)).length,
 			password: envExampleFindings(`${baseEnv}JOPLIN_PASSWORD=nst-fixture\n`).filter(x => /JOPLIN_PASSWORD/.test(x)).length,
-		}).toEqual({ base: [], mcpPublic: 1, noTz: 1, password: 1 });
+			noAddress: envExampleFindings(baseEnv.replace(/^# WEB_BACKEND_ADDRESS=.*\n/m, '')),
+		}).toEqual({ base: [], mcpPublic: 1, noTz: 1, password: 1, noAddress: ['E1: WEB_BACKEND_ADDRESS is not documented'] });
 	});
 
 	test('ov-n1 NEG an override that redefines backend fails O1; ov-n2 one that redefines headless fails O1', () => {

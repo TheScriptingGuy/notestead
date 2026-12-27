@@ -12,8 +12,11 @@
 //            nothing; control: the CLI's log has `Cannot download image at <url>` for both.
 //   ac10-c6  sensitivity: headless connected to frontend too (`<engine> network connect`, at run time: the override never touches
 //            headless): the same POST makes the listener log connections from it, and the note gets a resource.
-//   tm01  M1-AC11 tunnel mode on the deploy file: a fixture peer at NOTESTEAD_CLOUDFLARED_IP sending CF-Connecting-IP 203.0.113.7 is
+//   tm01  M1-AC11 tunnel mode on the deploy file: a fixture peer at CLOUDFLARED_ADDRESS sending CF-Connecting-IP 203.0.113.7 is
 //         logged by web with that client_ip; the same header from another frontend address is logged with the peer's own address.
+//   g01   alternative G (ADR-0006 R-M5-S4 §1): headless's JOPLIN_SERVER_URL is web's backend address from .env (WEB_BACKEND_ADDRESS),
+//         and inside headless that address answers /joplin-server/api/ping 200 {"status":"ok"}: the sync path needs no name lookup.
+//   g02   alternative G: a peer on frontend reaches the tunnel's service URL http://<WEB_FRONTEND_ADDRESS>:8080/ (200).
 //   ds02  docker compose (CI): the same file comes up the same way (web 200, headless ready); the images move from podman to docker
 //         with `podman save | docker load`.
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
@@ -150,6 +153,19 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 		test('ac10-c3 positive control: inside headless, web:8089/joplin-server/api/ping is 200 {"status":"ok"}', () => {
 			const ping = fetchIn('podman', s.headless, 'http://web:8089/joplin-server/api/ping');
 			expect({ ok: ping.ok, status: ping.status, statusOk: /"status"\s*:\s*"ok"/.test(ping.text ?? '') }).toEqual({ ok: true, status: 200, statusOk: true });
+		});
+
+		test('g01 alternative G: headless syncs through web\'s fixed backend address', () => {
+			const r = run as DeployRun;
+			const env = sh('podman', ['exec', s.headless, 'printenv', 'JOPLIN_SERVER_URL']).stdout.trim();
+			const ping = fetchIn('podman', s.headless, `http://${r.webBackendIp}:8089/joplin-server/api/ping`);
+			expect({ env, status: ping.status, statusOk: /"status"\s*:\s*"ok"/.test(ping.text ?? '') }).toEqual({ env: `http://${r.webBackendIp}:8089/joplin-server`, status: 200, statusOk: true });
+		});
+
+		test('g02 alternative G: the tunnel\'s service URL http://<WEB_FRONTEND_ADDRESS>:8080/ answers on frontend', () => {
+			const r = run as DeployRun;
+			const out = podman(['run', '--rm', '--network', frontend, nodeImage, 'node', '-e', 'fetch(process.argv[1],{signal:AbortSignal.timeout(10000)}).then(r=>console.log(r.status)).catch(e=>console.log(String(e.cause?.code??e.name)))', `http://${r.webFrontendIp}:8080/`], { timeoutMs: 2 * minute });
+			expect(out.stdout.trim()).toBe('200');
 		});
 
 		test('ac10-c4 the un-guarded POST /notes with http(s) images reaches nothing; control: a failed download logged for each URL', async () => {

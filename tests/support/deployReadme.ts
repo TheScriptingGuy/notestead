@@ -1,7 +1,8 @@
 // M5-S4 (docs/test-plans/M5-S4.md): QA's static floor for `deploy/README.md` (M5-AC8 C-M1, AC9, AC14, AC15, AC16). Each rule asks
 // for the facts a criterion names, so a missing fact fails with its rule tag; whether the prose is right stays the lead's review.
 // Sections are found by their heading text; a rule that names a section looks only inside it (to the next heading of its level).
-//   R1 TLS options: Cloudflare Tunnel (the `tunnel` profile, the zone checklist, L16's 100 MB / 74 MB, L17), the existing reverse
+//   R1 TLS options: Cloudflare Tunnel (the `tunnel` profile, the zone checklist, L16's 100 MB / 74 MB, L17, and R-M5-S4 §1's public
+//      hostname service `http://<WEB_FRONTEND_ADDRESS>:8080`), the existing reverse
 //      proxy (body size, client-IP header, >= 125 s timeout), Caddy ACME.
 //   R2 JOPLIN_SERVER_URL is a direct address, not a Cloudflare-proxied hostname.
 //   R3 backup and restore of headless-data, with C-M2's plaintext warning (sync and master password, /data/snapshots/, encrypted or
@@ -10,9 +11,13 @@
 //   R5 a "Known limitations" section.
 //   R6 first login: the welcome notebook (L14) and the master password (L18), or a link to deploy/web/README.md "First login".
 //   R7 one tab at a time (L3): the two clicks, and that text typed just before the switch can be lost.
-//   R8 L23 (M5-AC15): the affected versions in one line, the recommended versions, the IP-address workaround and the names it misses.
+//   R8 L23 (M5-AC15, as R-M5-S4 §1 changed it): the affected versions in one line, the recommended versions, the IP-address workaround
+//      for JOPLIN_SERVER_URL as the one thing still needed on podman 4.x, and that the fixed `web` addresses (WEB_BACKEND_ADDRESS,
+//      WEB_FRONTEND_ADDRESS) cover `web` and the tunnel route. The pre-G text ("does not cover the names `web` and `cloudflared`")
+//      fails: with alternative G it is no longer true.
 //   R9 C-M1: every front proxy in front of web is listed in TRUSTED_PROXIES.
-//   R10 M5-AC14: "Publish MCP through the tunnel", L17 in full before the steps.
+//   R10 M5-AC14: "Publish MCP through the tunnel", L17 in full before the steps; R-M5-S4 §4: the Access application on `<host>/mcp`
+//      has a Service Auth policy and a service token, and claude.ai connectors are pending O4.
 //   R11 M5-AC16: what `unhealthy` means, and the advice against restart-on-unhealthy.
 
 export interface Section {
@@ -60,6 +65,7 @@ export const readmeFindings = (text: string): string[] => {
 		['L16 (100 MB)', /100 MB/],
 		['L16 (74 MB with E2EE)', /74 MB/],
 		['L17', new RegExp(l17Opening)],
+		['the public hostname service http://<WEB_FRONTEND_ADDRESS>:8080 (R-M5-S4 §1)', /http:\/\/(<WEB_FRONTEND_ADDRESS>|\$\{?WEB_FRONTEND_ADDRESS\}?):8080\b/],
 	]);
 	need('R1', section(/reverse proxy/i), '"reverse proxy"', [
 		['the body size', /body size|request body|client_max_body_size/i],
@@ -100,7 +106,8 @@ export const readmeFindings = (text: string): string[] => {
 	else {
 		const versionLine = text.split(/\r?\n/).some(l => /podman 4/i.test(l) && /aardvark-dns 1\.4\.0/.test(l) && /Ubuntu 24\.04/.test(l) && /Debian 12/.test(l));
 		if (!versionLine) f.push('R8: no line names the affected versions (podman 4.x, aardvark-dns 1.4.0, Ubuntu 24.04, Debian 12)');
-		for (const [name, re] of [['podman >= 5.4', /podman (≥|>=)\s?5\.4/i], ['aardvark-dns >= 1.14', /aardvark-dns (≥|>=)\s?1\.14/], ['Docker', /\bDocker\b/], ['the IP-address workaround', /IP address[^.]*JOPLIN_SERVER_URL|JOPLIN_SERVER_URL[^.]*IP address/], ['the names it does not cover (`web`, `cloudflared`)', /`web`[^.]*`cloudflared`|`cloudflared`[^.]*`web`/]] as const) if (!re.test(l23)) f.push(`R8: the L23 section does not name ${name}`);
+		for (const [name, re] of [['podman >= 5.4', /podman (≥|>=)\s?5\.4/i], ['aardvark-dns >= 1.14', /aardvark-dns (≥|>=)\s?1\.14/], ['Docker', /\bDocker\b/], ['the IP-address workaround for JOPLIN_SERVER_URL', /IP address[^.]*JOPLIN_SERVER_URL|JOPLIN_SERVER_URL[^.]*IP address/], ['that only JOPLIN_SERVER_URL still needs it (R-M5-S4 §1)', /\bonly\b[^.]*JOPLIN_SERVER_URL|JOPLIN_SERVER_URL[^.]*\bonly\b/i], ['the fixed web addresses that cover `web` and the tunnel route (WEB_BACKEND_ADDRESS, WEB_FRONTEND_ADDRESS)', /WEB_BACKEND_ADDRESS[\s\S]*WEB_FRONTEND_ADDRESS|WEB_FRONTEND_ADDRESS[\s\S]*WEB_BACKEND_ADDRESS/]] as const) if (!re.test(l23)) f.push(`R8: the L23 section does not name ${name}`);
+		if (/(does not|doesn't|do not|don't|not) cover[^.]*`web`|`web`[^.]*(are|is) not covered/i.test(l23)) f.push('R8: the L23 section still says the names `web` and `cloudflared` are not covered (pre-G text; R-M5-S4 §1)');
 	}
 	// R9
 	if (!/TRUSTED_PROXIES/.test(all) || !/(every|each|all)[^.]*(front|reverse) proxy[^.]*TRUSTED_PROXIES|TRUSTED_PROXIES[^.]*(every|each|all)[^.]*(front|reverse) proxy/i.test(all)) f.push('R9: the README does not say every front proxy must be listed in TRUSTED_PROXIES');
@@ -108,7 +115,7 @@ export const readmeFindings = (text: string): string[] => {
 	const mcp = section(/Publish MCP through the tunnel/i);
 	if (mcp === undefined) f.push('R10: no section "Publish MCP through the tunnel"');
 	else {
-		for (const [name, re] of [['MCP_PUBLIC=true', /MCP_PUBLIC=true/], ['a Cloudflare Access application', /Cloudflare Access/], ['/mcp', /\/mcp\b/], ['access.required', /access\.required/], ['MCP_ALLOWED_ORIGINS', /MCP_ALLOWED_ORIGINS/]] as const) if (!re.test(mcp)) f.push(`R10: "Publish MCP through the tunnel" does not name ${name}`);
+		for (const [name, re] of [['MCP_PUBLIC=true', /MCP_PUBLIC=true/], ['a Cloudflare Access application', /Cloudflare Access/], ['/mcp', /\/mcp\b/], ['access.required', /access\.required/], ['MCP_ALLOWED_ORIGINS', /MCP_ALLOWED_ORIGINS/], ['a Service Auth policy (R-M5-S4 §4)', /Service Auth/], ['a service token (R-M5-S4 §4)', /service token/i], ['claude.ai connectors pending O4 (R-M5-S4 §4)', /claude\.ai[^.]*\bO4\b|\bO4\b[^.]*claude\.ai/]] as const) if (!re.test(mcp)) f.push(`R10: "Publish MCP through the tunnel" does not name ${name}`);
 		const l17At = mcp.indexOf(l17Opening);
 		const stepsAt = mcp.indexOf('MCP_PUBLIC=true');
 		if (l17At < 0 || (stepsAt >= 0 && l17At > stepsAt)) f.push('R10: L17 is not stated before the steps of "Publish MCP through the tunnel"');

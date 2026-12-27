@@ -6,6 +6,11 @@
 //   rd-n4 the TRUSTED_PROXIES sentence removed (C-M1): R9.   rd-n5 the 125 s timeout removed: R1.
 //   rd-n6 "clear site data" removed: R4.   rd-n7 the autoheal advice removed: R11.   rd-n8 the one-tab clicks removed: R7.
 //   rd-n9 the direct-address rule removed: R2.   rd-n10 the first-login link and text removed: R6.
+//   R-M5-S4 (ADR-0006, alternative G and Q4):
+//   rd-n11 NEG the pre-G L23 text ("does not cover the names `web` and `cloudflared`"): R8.
+//   rd-n12 the "only JOPLIN_SERVER_URL" sentence removed: R8.   rd-n13 the fixed web addresses not named in L23: R8.
+//   rd-n14 no Service Auth policy: R10.   rd-n15 no service token: R10.   rd-n16 no claude.ai/O4 line: R10.
+//   rd-n17 no public-hostname service http://<WEB_FRONTEND_ADDRESS>:8080: R1.
 //   rd-real deploy/README.md passes every rule. RED: the file doesn't exist.
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, readFileSync } from 'node:fs';
@@ -25,6 +30,7 @@ const base = [
 	'## TLS',
 	'### Cloudflare Tunnel (default)',
 	'Start with `podman compose --profile tunnel up -d`. Zone checklist: Rocket Loader off, Bot Fight Mode off.',
+	'Set the public hostname\'s service to `http://<WEB_FRONTEND_ADDRESS>:8080`.',
 	'Request bodies are capped at 100 MB (Free/Pro), so attachments up to about 74 MB sync with E2EE (L16).',
 	`${l17} (L17)`,
 	'### Your existing reverse proxy',
@@ -45,12 +51,14 @@ const base = [
 	'Do not restart on unhealthy: no podman `--health-on-failure=restart`, no quadlet `HealthOnFailure=`, no docker autoheal.',
 	'## Publish MCP through the tunnel',
 	`${l17}`,
-	'1. Set `MCP_PUBLIC=true`. 2. Create a Cloudflare Access application on `<host>/mcp`. 3. Set `access.required` on the `/mcp` ingress. 4. Add the tunnel hostname to `MCP_ALLOWED_ORIGINS` where needed.',
+	'1. Set `MCP_PUBLIC=true`. 2. Create a Cloudflare Access application on `<host>/mcp` with a Service Auth policy, and a service token for Claude Code or Claude Desktop. 3. Set `access.required` on the `/mcp` ingress. 4. Add the tunnel hostname to `MCP_ALLOWED_ORIGINS` where needed.',
+	'claude.ai connectors: pending, see O4; not yet supported through the tunnel.',
 	'## Known limitations',
 	'### L23: name lookups on podman 4 (aardvark-dns)',
 	versionLine,
 	'- Recommended: podman ≥ 5.4 with aardvark-dns ≥ 1.14, or Docker.',
-	'- Workaround: an IP address in `JOPLIN_SERVER_URL`. It does not cover the names `web` (for headless) and `cloudflared`.',
+	'- Workaround: the compose file gives `web` fixed addresses (`WEB_BACKEND_ADDRESS`, `WEB_FRONTEND_ADDRESS`), so `headless` and the tunnel route need no lookup.',
+	'- On podman 4.x only `JOPLIN_SERVER_URL` still needs an IP address.',
 	'',
 ].join('\n');
 
@@ -66,6 +74,13 @@ const negs: [string, (t: string) => string, string, RegExp][] = [
 	['rd-n8 the one-tab clicks removed', t => t.replace('In the new tab click "close all other Joplin web client tabs", then "refresh". ', ''), 'R7', /close all other/],
 	['rd-n9 the direct-address rule removed', t => t.replace(/^Set `JOPLIN_SERVER_URL` .*\n/m, ''), 'R2', /direct address/],
 	['rd-n10 the first-login link removed', t => t.replace('See [First login](web/README.md#first-login).', 'See the web guide.'), 'R6', /first-login/],
+	['rd-n11 NEG the pre-G L23 text', t => t.replace('- On podman 4.x only', '- It does not cover the names `web` (for headless) and `cloudflared`.\n- On podman 4.x only'), 'R8', /pre-G/],
+	['rd-n12 the "only JOPLIN_SERVER_URL" sentence removed', t => t.replace('- On podman 4.x only `JOPLIN_SERVER_URL` still needs an IP address.', '- On podman 4.x use an IP address in `JOPLIN_SERVER_URL`.'), 'R8', /only JOPLIN_SERVER_URL/],
+	['rd-n13 the fixed web addresses not named in L23', t => t.replace(' (`WEB_BACKEND_ADDRESS`, `WEB_FRONTEND_ADDRESS`)', ''), 'R8', /WEB_BACKEND_ADDRESS/],
+	['rd-n14 no Service Auth policy', t => t.replace(' with a Service Auth policy,', ','), 'R10', /Service Auth/],
+	['rd-n15 no service token', t => t.replace(' and a service token for Claude Code or Claude Desktop', ' for Claude Code or Claude Desktop'), 'R10', /service token/],
+	['rd-n16 no claude.ai/O4 line', t => t.replace(/^claude\.ai connectors: .*\n/m, ''), 'R10', /O4/],
+	['rd-n17 no public-hostname service address', t => t.replace(/^Set the public hostname's service .*\n/m, ''), 'R1', /WEB_FRONTEND_ADDRESS/],
 ];
 
 describe('M5-S4 deploy/README.md: the static floor (unit)', () => {

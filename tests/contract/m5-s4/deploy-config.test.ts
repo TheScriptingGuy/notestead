@@ -3,17 +3,21 @@
 // deployCompose.ts, config mode) hold on the result. Starts no container. podman rows run on the Pi and CI; docker rows on CI.
 //   cf01  podman compose config (no profile): every rule; cloudflared is absent (the tunnel is opt-in).
 //   cf02  podman compose --profile tunnel config: every rule including D5 (M5-AC13's "config inspection"): cloudflared pinned by
-//         digest, on frontend only at NOTESTEAD_CLOUDFLARED_IP inside NOTESTEAD_FRONTEND_SUBNET, the token by file, web trusting it.
+//         digest, on frontend only at CLOUDFLARED_ADDRESS inside FRONTEND_SUBNET, the token by file, web trusting it.
 //   cf03  docker compose config, both renderings (M5-AC8: both engines read the file the same way).
+//   cf05  the collision row (ADR-0006 R-M5-S4 §1, alternative G): rendered with the harness's .env subnets and addresses (not the
+//         defaults), web sits at WEB_BACKEND_ADDRESS / WEB_FRONTEND_ADDRESS, headless's JOPLIN_SERVER_URL is web's backend address, and
+//         every rule holds; rendered with no address names at all, the shipped defaults hold every rule too.
 //   cf04  the .env values reach the services: headless's TZ is the harness's Europe/Amsterdam (M5-AC19), web's image is the image
 //         under test's NOTESTEAD_WEB_IMAGE (seam I1).
 import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deployFindings, envOf } from '../../support/deployCompose.ts';
+import { parse } from 'yaml';
+import { deployFindings, envOf, gAddressNames } from '../../support/deployCompose.ts';
 import { declaredWritable } from '../../support/m5s2.ts';
 import { repoRoot } from '../support/podman.ts';
-import { renderConfig } from '../support/deployStack.ts';
+import { compose, prepareRun, renderConfig } from '../support/deployStack.ts';
 import type { Engine } from '../support/deployStack.ts';
 
 type Obj = Record<string, unknown>;
@@ -29,6 +33,27 @@ describe('M5-S4 deploy/compose.yaml as the engines read it (contract, config onl
 	test.each(['podman', 'docker'] as Engine[])('cf02/cf03 %s compose --profile tunnel config: every rule including the tunnel topology (M5-AC13)', engine => {
 		const d = renderConfig(engine, `cfgt-${engine}`, { tunnel: true });
 		expect(deployFindings(d, { mode: 'config', writable, tunnel: true })).toEqual([]);
+	});
+
+	test('cf05 the collision row: an .env with other subnets and addresses renders a valid config with them; the defaults alone are valid', () => {
+		const run = prepareRun('podman', 'cfg-g', {}, { images: false });
+		const s = services(parse(compose('podman', ['-p', run.project, '--env-file', run.envFile, '-f', run.composeFile, '--profile', 'tunnel', 'config']).stdout) as Obj);
+		const net = (svc: string, n: string): unknown => ((((s[svc] ?? {}) as Obj).networks ?? {}) as Record<string, Obj>)[n]?.ipv4_address;
+		const defaults = renderConfig('podman', 'cfg-gdef', { tunnel: true, env: Object.fromEntries(gAddressNames.map(k => [k, ''])) });
+		const rendered = renderConfig('podman', 'cfg-gall', { tunnel: true });
+		expect({
+			web: [net('web', 'backend'), net('web', 'frontend')],
+			cloudflared: net('cloudflared', 'frontend'),
+			headlessUrl: envOf((s.headless ?? {}) as Obj).JOPLIN_SERVER_URL,
+			overridden: deployFindings(rendered, { mode: 'config', writable, tunnel: true }),
+			defaults: deployFindings(defaults, { mode: 'config', writable, tunnel: true }),
+		}).toEqual({
+			web: [run.webBackendIp, run.webFrontendIp],
+			cloudflared: run.cloudflaredIp,
+			headlessUrl: `http://${run.webBackendIp}:8089/joplin-server`,
+			overridden: [],
+			defaults: [],
+		});
 	});
 
 	test('cf04 the .env values reach the services: headless TZ, web image', () => {

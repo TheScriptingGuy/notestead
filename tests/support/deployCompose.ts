@@ -3,19 +3,25 @@
 // finding starts with its rule tag, so a NEG fixture can require exactly its rule. Pure functions: no engine, no network.
 //   D1 topology (ADR-0006): `frontend` (not internal) and `backend` (internal: true); web on both, headless on backend only; only web
 //      publishes a port, and only :8080 on 127.0.0.1; no pod.
+//      Alternative G (ADR-0006 R-M5-S4 §1, ADR-0012): both networks have an `ipam` subnet and web a fixed `ipv4_address` on each,
+//      from .env with defaults (raw: `${BACKEND_SUBNET:-…}`, `${FRONTEND_SUBNET:-…}`, `${WEB_BACKEND_ADDRESS:-…}`,
+//      `${WEB_FRONTEND_ADDRESS:-…}`); each address inside its subnet; the default subnets disjoint and outside podman's default
+//      allocation (10.88.0.0/16 and the pool 10.89.0.0–10.255.255.255); headless reaches web by its backend address
+//      (JOPLIN_SERVER_URL `http://<WEB_BACKEND_ADDRESS>:8089/joplin-server`).
 //   D2 secrets (ADR-0006): joplin_password and e2ee_master_password are compose secrets of headless; no environment value of any
 //      service is a password, token or secret (a `*_FILE` path is allowed).
 //   D3 hardening (ADR-0006, R-M5-S2 §9): web and headless read_only, cap_drop ALL, no-new-privileges, a memory limit; headless init;
 //      every writable path the image's Containerfile declares is a tmpfs or a volume of that service.
 //   D4 images (seam I1): web and headless images are `${NOTESTEAD_<KIND>_IMAGE:-ghcr.io/thescriptingguy/notestead-<kind>:<tag>}`.
 //   D5 tunnel (M5-AC13): a `tunnel`-profile cloudflared, image pinned by digest, only on frontend at a fixed ipv4_address inside
-//      frontend's subnet, the token from the secret cf_tunnel_token through TUNNEL_TOKEN_FILE (never TUNNEL_TOKEN); web trusts that
+//      frontend's subnet (raw: `${CLOUDFLARED_ADDRESS:-…}`, not web's frontend address), the token from the secret cf_tunnel_token through TUNNEL_TOKEN_FILE (never TUNNEL_TOKEN); web trusts that
 //      address (TRUSTED_PROXIES) with CLIENT_IP_HEADER CF-Connecting-IP.
 //   D6 healthcheck (M5-AC16): headless GET /healthz 200, interval 30s, timeout 10s, retries 3, start_period 30m, no start_interval;
 //      nothing depends on headless being healthy; no restart-on-unhealthy.
 //   D7 time zone (M5-AC19): headless passes TZ and MCP_TIMEZONE from .env.
 //   O1 override (M5-AC8): the tests/ override defines neither `headless` nor `backend`.
-//   E1 .env.example (M5-AC14, M5-AC19): MCP_PUBLIC=false; TZ and MCP_TIMEZONE documented; no secret value.
+//   E1 .env.example (M5-AC14, M5-AC19, R-M5-S4 §1): MCP_PUBLIC=false; TZ, MCP_TIMEZONE and alternative G's five address names
+//      documented; no secret value.
 import { parse } from 'yaml';
 
 type Obj = Record<string, unknown>;
@@ -60,6 +66,21 @@ export const inSubnet = (ip: string, cidr: string): boolean => {
 	const mask = n === 0 ? 0 : (0xffffffff << (32 - n)) >>> 0;
 	return ((ipv4ToInt(ip) & mask) >>> 0) === ((ipv4ToInt(base) & mask) >>> 0);
 };
+
+// `${NAME:-default}` → the default; undefined when the value is not that form.
+const defaultOf = (v: string | undefined, name: string): string | undefined => (v === undefined ? undefined : new RegExp(`^\\$\\{${name}:-([^}]+)\\}$`).exec(v)?.[1]);
+const range = (cidr: string): [number, number] | undefined => {
+	const [b, bits] = cidr.split('/');
+	const n = Number(bits);
+	if (!/^\d+\.\d+\.\d+\.\d+$/.test(b ?? '') || !(n >= 0 && n <= 32)) return undefined;
+	const size = 2 ** (32 - n);
+	const start = Math.floor(ipv4ToInt(b) / size) * size;
+	return [start, start + size - 1];
+};
+const overlaps = (a: [number, number], b: [number, number]): boolean => a[0] <= b[1] && b[0] <= a[1];
+// podman's default network (10.88.0.0/16) and its default subnet pool (10.89.0.0/16 up to 10.255.255.0/24).
+const podmanDefault: [number, number] = [ipv4ToInt('10.88.0.0'), ipv4ToInt('10.255.255.255')];
+const subnetOf = (net: Obj): string | undefined => str(obj(list(obj(net.ipam).config)[0]).subnet);
 
 const secretish = /(PASSWORD|PASSWD|TOKEN|SECRET|PASSPHRASE)/i;
 
@@ -114,6 +135,41 @@ export const deployFindings = (doc: Obj, o: DeployOptions): string[] => {
 			}
 		}
 	}
+	// D1, alternative G.
+	const webAddr: Record<'backend' | 'frontend', string | undefined> = { backend: undefined, frontend: undefined };
+	const subnetDefault: Record<'backend' | 'frontend', string | undefined> = { backend: undefined, frontend: undefined };
+	for (const net of ['backend', 'frontend'] as const) {
+		const upper = net.toUpperCase();
+		const subnet = subnetOf(obj(networks[net]));
+		const address = str(networksOf(web)[net]?.ipv4_address);
+		if (subnet === undefined) f.push(`D1: ${net} has no ipam subnet (alternative G)`);
+		if (address === undefined) f.push(`D1: web has no fixed ipv4_address on ${net} (alternative G)`);
+		if (o.mode === 'raw') {
+			const sd = defaultOf(subnet, `${upper}_SUBNET`);
+			const ad = defaultOf(address, `WEB_${upper}_ADDRESS`);
+			if (subnet !== undefined && sd === undefined) f.push(`D1: ${net}'s subnet is ${JSON.stringify(subnet)}, not \${${upper}_SUBNET:-<cidr>}`);
+			if (address !== undefined && ad === undefined) f.push(`D1: web's ${net} address is ${JSON.stringify(address)}, not \${WEB_${upper}_ADDRESS:-<ip>}`);
+			const r = sd === undefined ? undefined : range(sd);
+			if (sd !== undefined && r === undefined) f.push(`D1: ${net}'s default subnet ${sd} is not a CIDR`);
+			if (r && overlaps(r, podmanDefault)) f.push(`D1: ${net}'s default subnet ${sd} is in podman's default allocation (10.88.0.0/16, 10.89.0.0–10.255.255.255)`);
+			if (sd !== undefined && ad !== undefined && !inSubnet(ad, sd)) f.push(`D1: web's default ${net} address ${ad} is not in the default subnet ${sd}`);
+			subnetDefault[net] = sd;
+			webAddr[net] = ad;
+		} else {
+			if (subnet !== undefined && address !== undefined && !inSubnet(address, subnet)) f.push(`D1: web's ${net} address ${address} is not in ${net}'s subnet ${subnet}`);
+			webAddr[net] = address;
+		}
+	}
+	const rb = subnetDefault.backend === undefined ? undefined : range(subnetDefault.backend);
+	const rf = subnetDefault.frontend === undefined ? undefined : range(subnetDefault.frontend);
+	if (rb && rf && overlaps(rb, rf)) f.push(`D1: the default subnets of backend (${subnetDefault.backend}) and frontend (${subnetDefault.frontend}) overlap`);
+	const hUrl = envOf(headless).JOPLIN_SERVER_URL ?? '';
+	if (o.mode === 'raw') {
+		const m = /^http:\/\/\$\{WEB_BACKEND_ADDRESS(?::-([^}]+))?\}:8089\/joplin-server\/?$/.exec(hUrl);
+		if (!m) f.push(`D1: headless's JOPLIN_SERVER_URL is ${JSON.stringify(hUrl)}, not http://\${WEB_BACKEND_ADDRESS}:8089/joplin-server (web by its backend address)`);
+		else if (m[1] !== undefined && webAddr.backend !== undefined && m[1] !== webAddr.backend) f.push(`D1: headless's JOPLIN_SERVER_URL default ${m[1]} is not web's default backend address ${webAddr.backend}`);
+	} else if (webAddr.backend !== undefined && !new RegExp(`^http://${webAddr.backend.replace(/\./g, '\\.')}:8089/joplin-server/?$`).test(hUrl)) f.push(`D1: headless's JOPLIN_SERVER_URL is ${JSON.stringify(hUrl)}, not http://${webAddr.backend}:8089/joplin-server`);
+
 	if (obj(doc['x-podman']).in_pod !== false) f.push('D1: x-podman in_pod is not false (in a pod, web would reach the Data API on 127.0.0.1)');
 
 	// D2 secrets.
@@ -163,6 +219,13 @@ export const deployFindings = (doc: Obj, o: DeployOptions): string[] => {
 			const subnets = list(obj(obj(networks.frontend).ipam).config).map(c => str(obj(c).subnet) ?? '');
 			if (address && o.mode === 'config' && !subnets.some(s => inSubnet(address, s))) f.push(`D5: cloudflared's address ${address} is in no subnet of frontend [${subnets.join(', ')}]`);
 			if (address && o.mode === 'raw' && subnets.length === 0) f.push('D5: frontend has no ipam subnet for cloudflared\'s fixed address');
+			if (address && o.mode === 'raw') {
+				const cd = defaultOf(address, 'CLOUDFLARED_ADDRESS');
+				if (cd === undefined) f.push(`D5: cloudflared's address is ${JSON.stringify(address)}, not \${CLOUDFLARED_ADDRESS:-<ip>}`);
+				else if (subnetDefault.frontend !== undefined && !inSubnet(cd, subnetDefault.frontend)) f.push(`D5: cloudflared's default address ${cd} is not in frontend's default subnet ${subnetDefault.frontend}`);
+				if (cd !== undefined && cd === webAddr.frontend) f.push(`D5: cloudflared's default address ${cd} is web's frontend address`);
+			}
+			if (address && o.mode === 'config' && address === webAddr.frontend) f.push(`D5: cloudflared's address ${address} is web's frontend address`);
 			if (!secretNames(cf).includes('cf_tunnel_token')) f.push('D5: cloudflared does not mount the secret cf_tunnel_token');
 			if (!isObj(topSecrets.cf_tunnel_token)) f.push('D5: no top-level secret cf_tunnel_token');
 			const env = envOf(cf);
@@ -211,6 +274,9 @@ export const overrideFindings = (doc: Obj): string[] => {
 	return f;
 };
 
+// Alternative G's .env names (R-M5-S4 §1): documented, with their defaults, in .env.example.
+export const gAddressNames = ['BACKEND_SUBNET', 'WEB_BACKEND_ADDRESS', 'FRONTEND_SUBNET', 'WEB_FRONTEND_ADDRESS', 'CLOUDFLARED_ADDRESS'];
+
 // E1: `.env.example` lines `KEY=value` (a `# KEY=value` line documents an optional setting).
 export const envExampleFindings = (text: string): string[] => {
 	const f: string[] = [];
@@ -221,7 +287,7 @@ export const envExampleFindings = (text: string): string[] => {
 	};
 	const documented = (k: string): boolean => lines.some(x => new RegExp(`^\\s*#?\\s*${k}=`).test(x));
 	if (set('MCP_PUBLIC') !== 'false') f.push(`E1: MCP_PUBLIC is ${JSON.stringify(set('MCP_PUBLIC'))}, not false`);
-	for (const k of ['TZ', 'MCP_TIMEZONE']) if (!documented(k)) f.push(`E1: ${k} is not documented`);
+	for (const k of ['TZ', 'MCP_TIMEZONE', ...gAddressNames]) if (!documented(k)) f.push(`E1: ${k} is not documented`);
 	for (const l of lines) {
 		const m = /^\s*([A-Z0-9_]+)=(.*)$/.exec(l);
 		if (m && secretish.test(m[1]) && !/_FILE$/.test(m[1]) && m[2].replace(/\s+#.*$/, '').trim() !== '') f.push(`E1: ${m[1]} has a value (secrets are compose secrets, never .env values)`);
