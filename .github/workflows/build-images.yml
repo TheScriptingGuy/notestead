@@ -1,0 +1,24 @@
+# Builds both images on every push (M5-S2, M5-AC4; ADR-0006 R-M5-S2 §4): the push-triggered caller of the reusable images.yml, so each
+# branch push proves the images build natively on both arches and pass the image checks (the production-resolution check of the
+# test strategy §5). It only builds: nothing is pushed to a registry, signed or attested (the publish job of M5-S3's release.yml does that).
+name: build-images
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    name: images
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read

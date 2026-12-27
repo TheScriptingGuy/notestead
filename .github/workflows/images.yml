@@ -1,0 +1,269 @@
+# The images (M5-S2; M5-AC4, M5-AC5, M5-AC20; ADR-0006 R-M5-S2 §3, §4; docs/delivery/ci-images.md). A reusable workflow: build-images.yml
+# calls it on every push, and M5-S3's release.yml will call it for a release. It builds both images natively, one job per arch and kind
+# (no emulation: a build never crosses architectures), with BuildKit's SPDX SBOM (scanner pinned by digest) and max-mode provenance in
+# a local OCI archive per arch, checks each (`check:image inspect`, `sbom`, `containerfile`, `index`), merges the two arches into one
+# multi-arch OCI archive without a registry and checks that (`check:image index`).
+# It pushes nothing: no registry login, no push, no signing, no attestation upload, and no job holds a write permission (A9, R-M5-S2 §7).
+# Signing, the attestation upload and the push live in release.yml's `publish` job (environment `release`); M5-S5 verifies them.
+name: images
+
+on:
+  workflow_call:
+
+permissions: {}
+
+env:
+  FORCE_COLOR: '0'
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  # The web image needs the web bundle of this commit: the same cache entry, build and checks as e2e.yml's `bundle` job (and
+  # web-bundle.yml's key; guard M1-S8-E06), so a push that also runs e2e.yml builds the bundle once and the other run restores it.
+  bundle:
+    name: bundle (x64 build, ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pin
+        id: pin
+        run: |
+          tag=$(node -p "JSON.parse(require('node:fs').readFileSync('upstream/joplin-version.json', 'utf8')).web.tag")
+          echo "web.tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the bundle cached by web-bundle.yml (ADR-0001)
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/web-bundle-out
+          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}-${{ github.sha }}
+
+      - name: Disk space for the upstream build (~13 GB under the work dir)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          df -h / "$RUNNER_TEMP"
+          avail_kib=$(df --output=avail -k "$RUNNER_TEMP" | tail -n 1)
+          if [ "$avail_kib" -lt $((25 * 1024 * 1024)) ]; then
+            echo "Less than 25 GiB free: removing preinstalled toolchains this job does not use"
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+            df -h / "$RUNNER_TEMP"
+          fi
+
+      - name: Set up Node and install
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+
+      - name: T90, the full build on a cache miss (M1-AC5 / M1-AC27, as web-bundle.yml)
+        id: t90
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p test-results/junit
+          NOTESTEAD_BUILD_OUT="$RUNNER_TEMP/web-bundle-out" NOTESTEAD_BUILD_WORK="$RUNNER_TEMP/web-build-work" \
+            node --test --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=junit --test-reporter-destination=test-results/junit/m1-s2-t90.xml \
+              tests/acceptance/m1-s2/optin/ac5-build.optin.mts
+
+      - name: Check the bundle
+        working-directory: ${{ runner.temp }}/web-bundle-out
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          ls -l
+          expected=$(printf '%s\n' SHA256SUMS bundle-manifest.json "web-bundle-${TAG}.tar.zst" | sort)
+          actual=$(find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::the bundle must hold exactly SHA256SUMS, bundle-manifest.json and web-bundle-${TAG}.tar.zst"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
+
+      - name: Upload the bundle artifact for the web image builds
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-web-bundle
+          path: |
+            ${{ runner.temp }}/web-bundle-out/
+            !**/*.jpl
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Cache the bundle T90 built (same key as web-bundle.yml)
+        if: steps.cache.outputs.cache-hit != 'true' && steps.t90.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/web-bundle-out
+          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}-${{ github.sha }}
+
+  # One native build per runner arch and image kind: x64 on ubuntu-26.04, arm64 on ubuntu-26.04-arm. Each writes one OCI archive with
+  # BuildKit's SBOM and provenance attestations for its own platform (build-image.ts --oci-out, a single `--platform`), then runs the
+  # per-arch image checks on it.
+  build:
+    name: build ${{ matrix.kind }} (${{ matrix.runner }})
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+        kind: [web, headless]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node and install
+        uses: ./.github/actions/setup
+
+      - name: Docker, buildx and skopeo on this runner
+        run: |
+          docker version --format '{{.Client.Version}} / server {{.Server.Version}}'
+          docker buildx version
+          skopeo --version
+          uname -m
+
+      - name: Download the web bundle
+        if: matrix.kind == 'web'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-web-bundle
+          path: ${{ runner.temp }}/web-bundle
+
+      # The recipe (one source of the label values, M5-S1) builds one platform natively with `docker buildx build` into a local OCI
+      # archive: --attest type=sbom (generator pinned by digest), --attest type=provenance,mode=max, --output type=oci. No push.
+      - name: Build the ${{ matrix.kind }} image (native, OCI archive with SBOM and provenance)
+        env:
+          KIND: ${{ matrix.kind }}
+          BUNDLE: ${{ runner.temp }}/web-bundle
+        run: |
+          set -euo pipefail
+          arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+          mkdir -p "$RUNNER_TEMP/images"
+          extra=()
+          if [ "$KIND" = web ]; then extra=(--bundle "$BUNDLE"); fi
+          node packaging/images/build-image.ts "$KIND" --tag "localhost/notestead-${KIND}:ci" --oci-out "$RUNNER_TEMP/images/${KIND}-${arch}.oci.tar" --skip-local "${extra[@]}" 2>&1 | tee "$RUNNER_TEMP/images/build-${KIND}-${arch}.log"
+          ls -l "$RUNNER_TEMP/images"
+
+      - name: The pinned base image, saved as an OCI archive (for the base-label check)
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          base=$(node packaging/images/base-image.ts "$KIND")
+          echo "base image: $base"
+          skopeo copy "docker://${base}" "oci-archive:${RUNNER_TEMP}/images/base-${KIND}.oci.tar"
+
+      - name: check:image index (this arch, SBOM and provenance attestations bound to the image)
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+          corepack yarn check:image index "$RUNNER_TEMP/images/${KIND}-${arch}.oci.tar" --platforms "linux/${arch}"
+
+      - name: check:image inspect (non-root, no secrets, our labels over the base image's)
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+          corepack yarn check:image inspect ${{ matrix.kind }} "$RUNNER_TEMP/images/${KIND}-${arch}.oci.tar" --base "$RUNNER_TEMP/images/base-${KIND}.oci.tar"
+
+      - name: check:image sbom (the SBOM lists the whole production closure from yarn.lock)
+        if: matrix.kind == 'headless'
+        run: |
+          arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+          corepack yarn check:image sbom "$RUNNER_TEMP/images/headless-${arch}.oci.tar" --workspace headless --platform "linux/${arch}"
+
+      - name: check:image containerfile (sqlite3 built from source, toolchain in the build stage only)
+        if: matrix.kind == 'headless'
+        run: corepack yarn check:image containerfile headless packages/headless/Containerfile
+
+      - name: Upload the per-arch archive
+        if: success()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-${{ matrix.kind }}-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/images/${{ matrix.kind }}-*.oci.tar
+            ${{ runner.temp }}/images/build-${{ matrix.kind }}-*.log
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload the build log of a failed build
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-${{ matrix.kind }}-${{ matrix.runner }}-failed-log
+          path: ${{ runner.temp }}/images/build-${{ matrix.kind }}-*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # One multi-arch image per kind, merged into a local OCI archive (no registry): the two per-arch archives become one index that lists
+  # both platforms and all four attestation manifests.
+  merge:
+    name: merge ${{ matrix.kind }} (multi-arch index)
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [web, headless]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node and install
+        uses: ./.github/actions/setup
+
+      - name: Download the x64 archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-${{ matrix.kind }}-ubuntu-26.04
+          path: ${{ runner.temp }}/merge/x64
+
+      - name: Download the arm64 archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-${{ matrix.kind }}-ubuntu-26.04-arm
+          path: ${{ runner.temp }}/merge/arm64
+
+      - name: Merge the per-arch archives into one multi-arch OCI archive
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          node packaging/images/merge-oci.ts --out "$RUNNER_TEMP/merged/${KIND}.index.oci.tar" \
+            "$RUNNER_TEMP/merge/x64/${KIND}-amd64.oci.tar" "$RUNNER_TEMP/merge/arm64/${KIND}-arm64.oci.tar"
+          ls -l "$RUNNER_TEMP/merged"
+
+      - name: check:image index (both platforms, native, one build, both attested)
+        env:
+          KIND: ${{ matrix.kind }}
+        run: corepack yarn check:image index "$RUNNER_TEMP/merged/${KIND}.index.oci.tar"
+
+      - name: Upload the multi-arch archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-${{ matrix.kind }}-index
+          path: ${{ runner.temp }}/merged/${{ matrix.kind }}.index.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
