@@ -5,6 +5,11 @@
 // gw-caddy03 (ADR-0003 A14 §1, §5): the `/api` upstream is the fixed `headless:8090`; its reverse_proxy sets
 // `transport http { dial_timeout 10s }` (as the Joplin Server proxy, ADR-0012), strips Cookie and the Cf-Access-* headers before
 // headless (ADR-0002 rule 3) and passes Authorization through (no `header_up -Authorization`).
+//   M5-S4 (docs/test-plans/M5-S4.md, gw-caddy03 snippet resolution): the block is read with its `import <snippet>` lines expanded from
+//   the `(name) { … }` snippets of the same files, recursively, so stripping can live in one shared snippet (strip_access_headers, M5-AC18,
+//   which also drops Cf-Access-Client-Id). An undefined snippet or a cycle is an error, never a pass. gw-caddy03-sn00 and
+//   gw-caddy03-n1..n5 prove the resolution on inline files: inlined and imported pass; NEG the import removed, a header missing from
+//   the snippet, an undefined snippet, a cycle, Authorization stripped through a snippet.
 // gw-caddy04 (ADR-0003 A14 §9; the lead's M3-S6a r1 finding C5): every `request>uri` log filter of every Caddy file drops the query
 // of /api and /mcp whatever the spelling of the path: Caddy's `path` matcher compares case-insensitively and on the unescaped path
 // (so `/API/…` and `/%61pi/…` reach the gateway with the gateway token), and the token can be in the query under any route. The
@@ -30,6 +35,54 @@ const blockAt = (body: string, open: number): string => {
 	throw new Error('unbalanced braces');
 };
 
+// `(name) { … }` snippets at the top level of the given files.
+const snippetsOf = (texts: string[]): Map<string, string> => {
+	const m = new Map<string, string>();
+	for (const t of texts) {
+		for (const s of t.matchAll(/^\(([A-Za-z0-9_-]+)\)[ \t]*\{[ \t]*$/gm)) m.set(s[1], blockAt(t, (s.index ?? 0) + s[0].lastIndexOf('{')));
+	}
+	return m;
+};
+
+// A block with every `import <snippet>` line replaced by the snippet's body, recursively. File imports (`import x.caddy`) are not snippets
+// and stay as they are; a bare name that is no snippet, or a cycle, throws.
+const expandImports = (block: string, snippets: Map<string, string>, seen: string[] = []): string => block.replace(/^[ \t]*import[ \t]+([A-Za-z0-9_-]+)[ \t]*$/gm, (_line, name: string) => {
+	const body = snippets.get(name);
+	if (body === undefined) throw new Error(`import of an undefined snippet ${JSON.stringify(name)}`);
+	if (seen.includes(name)) throw new Error(`snippet import cycle ${[...seen, name].join(' -> ')}`);
+	return expandImports(body, snippets, [...seen, name]);
+});
+
+const stripped = ['Cookie', 'Cf-Access-Jwt-Assertion', 'Cf-Access-Authenticated-User-Email', 'Cf-Access-Client-Id', 'Cf-Access-Client-Secret'];
+
+// gw-caddy03 over {f, text} pairs: one finding per broken rule of each `reverse_proxy headless:8090 { … }`.
+const headlessProxyFindings = (sources: { f: string; t: string }[]): string[] => {
+	const snippets = snippetsOf(sources.map(s => s.t));
+	const out: string[] = [];
+	let proxies = 0;
+	for (const { f, t } of sources) {
+		for (const m of t.matchAll(/^[ \t]*reverse_proxy[ \t]+(?:http:\/\/)?headless:8090[ \t]*\{[ \t]*$/gm)) {
+			proxies++;
+			let block: string;
+			try {
+				block = expandImports(blockAt(t, (m.index ?? 0) + m[0].lastIndexOf('{')), snippets);
+			} catch (e) {
+				out.push(`${f}: ${(e as Error).message}`);
+				continue;
+			}
+			const transport = /^[ \t]*transport[ \t]+http[ \t]*\{[ \t]*$/m.exec(block);
+			const tBlock = transport ? blockAt(block, transport.index + transport[0].lastIndexOf('{')) : '';
+			if (!transport) out.push(`${f}: no transport http block`);
+			const dial = /^[ \t]*dial_timeout[ \t]+(\S+)[ \t]*$/m.exec(tBlock)?.[1];
+			if (dial !== '10s') out.push(`${f}: dial_timeout ${String(dial)}, not 10s`);
+			for (const h of stripped) if (!new RegExp(`^[ \\t]*header_up[ \\t]+-${h}[ \\t]*$`, 'mi').test(block)) out.push(`${f}: ${h} not stripped`);
+			if (/^[ \t]*header_up[ \t]+-Authorization\b/mi.test(block)) out.push(`${f}: Authorization stripped`);
+		}
+	}
+	if (proxies === 0) out.push('Missing feature (M3-AC11, ADR-0003 A14 §1): no Caddy file has a `reverse_proxy headless:8090 { … }` for /api');
+	return out;
+};
+
 const seconds = (value: string): number => {
 	const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(value);
 	if (!m) throw new Error(`unsupported duration ${JSON.stringify(value)}`);
@@ -49,22 +102,30 @@ describe('deploy/web Caddy files: the headless upstream (ADR-0003 A6 §4)', () =
 	});
 
 	test('gw-caddy03 the /api upstream: reverse_proxy headless:8090 with dial_timeout 10s, Cookie and Cf-Access-* stripped, Authorization kept', () => {
-		const proxies: { f: string; block: string }[] = [];
-		for (const f of files) {
-			const t = text(f);
-			for (const m of t.matchAll(/^[ \t]*reverse_proxy[ \t]+(?:http:\/\/)?headless:8090[ \t]*\{[ \t]*$/gm)) proxies.push({ f, block: blockAt(t, (m.index ?? 0) + m[0].lastIndexOf('{')) });
-		}
-		if (proxies.length === 0) throw new Error('Missing feature (M3-AC11, ADR-0003 A14 §1): no Caddy file has a `reverse_proxy headless:8090 { … }` for /api');
-		for (const { f, block } of proxies) {
-			const transport = /^[ \t]*transport[ \t]+http[ \t]*\{[ \t]*$/m.exec(block);
-			expect({ f, transport: Boolean(transport) }).toEqual({ f, transport: true });
-			const tBlock = transport ? blockAt(block, transport.index + transport[0].lastIndexOf('{')) : '';
-			expect({ f, dial: /^[ \t]*dial_timeout[ \t]+(\S+)[ \t]*$/m.exec(tBlock)?.[1] }).toEqual({ f, dial: '10s' });
-			for (const h of ['Cookie', 'Cf-Access-Jwt-Assertion', 'Cf-Access-Authenticated-User-Email', 'Cf-Access-Client-Secret']) {
-				expect({ f, h, stripped: new RegExp(`^[ \\t]*header_up[ \\t]+-${h}[ \\t]*$`, 'mi').test(block) }).toEqual({ f, h, stripped: true });
-			}
-			expect({ f, authorizationStripped: /^[ \t]*header_up[ \t]+-Authorization\b/mi.test(block) }).toEqual({ f, authorizationStripped: false });
-		}
+		expect(headlessProxyFindings(files.map(f => ({ f, t: text(f) })))).toEqual([]);
+	});
+
+	const snippet = (lines: string[]): string => ['(strip) {', ...lines.map(l => `\t${l}`), '}'].join('\n');
+	const proxy = (inner: string[]): string => [':8080 {', '\treverse_proxy headless:8090 {', ...inner.map(l => `\t\t${l}`), '\t\ttransport http {', '\t\t\tdial_timeout 10s', '\t\t}', '\t}', '}'].join('\n');
+	const strips = stripped.map(h => `header_up -${h}`);
+
+	test('gw-caddy03-sn00 the stripping inlined, or imported from a snippet (also nested), passes', () => {
+		expect({
+			inlined: headlessProxyFindings([{ f: 'C', t: proxy(strips) }]),
+			imported: headlessProxyFindings([{ f: 'C', t: `${snippet(strips)}\n${proxy(['import strip'])}` }]),
+			nested: headlessProxyFindings([{ f: 'C', t: `(inner) {\n\t${strips.join('\n\t')}\n}\n${snippet(['import inner'])}\n${proxy(['import strip'])}` }]),
+		}).toEqual({ inlined: [], imported: [], nested: [] });
+	});
+
+	test.each([
+		['gw-caddy03-n1 NEG the /api block no longer imports the snippet', `${snippet(strips)}\n${proxy([])}`, /Cookie not stripped/],
+		['gw-caddy03-n2 NEG the snippet lost a header', `${snippet(strips.filter(l => !l.endsWith('Client-Id')))}\n${proxy(['import strip'])}`, /Cf-Access-Client-Id not stripped/],
+		['gw-caddy03-n3 NEG an import of an undefined snippet', proxy(['import nosuch', ...strips]), /undefined snippet "nosuch"/],
+		['gw-caddy03-n4 NEG a snippet import cycle', `(a) {\n\timport b\n}\n(b) {\n\timport a\n}\n${proxy(['import a', ...strips])}`, /cycle a -> b -> a/],
+		['gw-caddy03-n5 NEG Authorization stripped through a snippet', `${snippet([...strips, 'header_up -Authorization'])}\n${proxy(['import strip'])}`, /Authorization stripped/],
+	] as [string, string, RegExp][])('%s', (_what, caddy, finding) => {
+		const f = headlessProxyFindings([{ f: 'C', t: caddy }]);
+		expect({ found: f.some(x => finding.test(x)), f }).toEqual({ found: true, f: expect.any(Array) });
 	});
 
 	test('gw-caddy04 C5 every request>uri log filter drops the query of /api and /mcp in any case or percent-escaped spelling; control', () => {
