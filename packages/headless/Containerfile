@@ -40,11 +40,29 @@ RUN cp yarn.lock /tmp/yarn.lock.committed \
 	&& rm -rf .yarn
 
 FROM ${NODE_IMAGE}
+
+# Release labels (ADR-0006 R-M5-S1 §4, addendum Q11). Every value comes from the one CI recipe (packaging/images/) as a build argument;
+# no ARG has a default, so a build without the recipe leaves a label empty and the pre-publish gate fails it. They come after FROM, so
+# they override the base image's labels.
+ARG IMAGE_SOURCE IMAGE_REVISION IMAGE_LICENSES IMAGE_VERSION IMAGE_DESCRIPTION JOPLIN_WEB_REF JOPLIN_WEB_TAG JOPLIN_CLI_VERSION JOPLIN_MINOR JOPLIN_SERVER_TESTED JOPLIN_SYNC_VERSION
+LABEL "org.opencontainers.image.source"="${IMAGE_SOURCE}" \
+	"org.opencontainers.image.revision"="${IMAGE_REVISION}" \
+	"org.opencontainers.image.licenses"="${IMAGE_LICENSES}" \
+	"org.opencontainers.image.version"="${IMAGE_VERSION}" \
+	"org.opencontainers.image.description"="${IMAGE_DESCRIPTION}" \
+	"io.github.thescriptingguy.notestead.joplin.web-ref"="${JOPLIN_WEB_REF}" \
+	"io.github.thescriptingguy.notestead.joplin.web-tag"="${JOPLIN_WEB_TAG}" \
+	"io.github.thescriptingguy.notestead.joplin.cli-version"="${JOPLIN_CLI_VERSION}" \
+	"io.github.thescriptingguy.notestead.joplin.minor"="${JOPLIN_MINOR}" \
+	"io.github.thescriptingguy.notestead.joplin.server-tested"="${JOPLIN_SERVER_TESTED}" \
+	"io.github.thescriptingguy.notestead.joplin.sync-version"="${JOPLIN_SYNC_VERSION}"
 # zstd for the pre-upgrade profile snapshot and its documented restore (ADR-0005 R-S7 §1): BSD-licensed, run as a separate program.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends zstd \
 	&& rm -rf /var/lib/apt/lists/*
 COPY --from=install /app /app
+# The AGPL-3.0-or-later text (R-M5-S1 §5), the repository's own.
+COPY --chown=0:0 --chmod=0444 LICENSE /licenses/LICENSE
 # The pin, for the syncVersion guard (ADR-0003 A13 §1; the supervisor refuses to start, exit 3, when the CLI's value differs).
 COPY upstream/joplin-version.json /app/upstream/joplin-version.json
 # The profile volume: owned by the runtime user, so a fresh named volume mounted here inherits that owner.
