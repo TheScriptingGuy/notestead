@@ -64,6 +64,8 @@ for (const id of plan.read ?? []) {
 	if (!/^[0-9a-f]{32}$/.test(id)) throw new Error(`not a note id: ${JSON.stringify(id)}`);
 }
 
+// The harness default (M5-H1 C-H1-1): no geolocation lookup from mknote/mktodo; this container mounts only its own directory.
+const cliSettingDefaults = { trackLocation: false }; // mirrors tests/support/cliDefaults.ts
 mkdirSync(profile, { recursive: true, mode: 0o700 });
 const e2ee = typeof plan.masterPassword === 'string';
 await joplin(['config', '--import'], JSON.stringify({
@@ -73,6 +75,7 @@ await joplin(['config', '--import'], JSON.stringify({
 	'sync.9.password': plan.password,
 	...(e2ee ? { 'encryption.masterPassword': plan.masterPassword } : {}),
 	'locale': 'en_GB',
+	...cliSettingDefaults,
 }));
 
 // Join: fetch info.json, the master key and the items; then decrypt (exit 0 proves the master password loads the key).

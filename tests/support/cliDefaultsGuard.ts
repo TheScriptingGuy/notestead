@@ -3,7 +3,7 @@
 //   G1 a TS/MTS file that makes notes (`mknote`/`mktodo` in a string) and drives a CLI (spawn, `.cli(`, `cliOk(`, `batch(`,
 //      `realBatch(`) imports tests/support/cliDefaults.ts, or imports a relative module that does.
 //   G2 an in-container fixture (.mjs under tests/fixtures/) that makes notes is itself a launcher, or is imported by one in its directory;
-//      each such launcher has the mirror line `const cliSettingDefaults = <JSON>; // mirrors tests/support/cliDefaults.ts` equal to
+//      each such launcher has the mirror line `const cliSettingDefaults = <object literal>; // mirrors tests/support/cliDefaults.ts` equal to
 //      cliSettingDefaults, and spreads it (`...cliSettingDefaults`) into what it imports into the profile.
 import { dirname, join, normalize } from 'node:path';
 import { cliSettingDefaults } from './cliDefaults.ts';
@@ -41,7 +41,8 @@ export const cliDefaultFindings = (files: SourceFile[]): string[] => {
 				}
 				let value: unknown;
 				try {
-					value = JSON.parse(m[1]);
+					// The mirror is an object literal in the fixtures' lint style ({ trackLocation: false }); quote its keys to read it as JSON.
+					value = JSON.parse(m[1].replace(/'/g, '"').replace(/([{,]\s*)([A-Za-z_][\w.]*)\s*:/g, '$1"$2":'));
 				} catch {
 					value = undefined;
 				}

@@ -58,6 +58,8 @@ for (const value of [plan.folder, plan.note.title, plan.note.body]) {
 	if (/["\\\n\r]/.test(value)) throw new Error('unsafe batch value');
 }
 
+// The harness default (M5-H1 C-H1-1): no geolocation lookup from mknote/mktodo; this container mounts only its own directory.
+const cliSettingDefaults = { trackLocation: false }; // mirrors tests/support/cliDefaults.ts
 mkdirSync(profile, { recursive: true, mode: 0o700 });
 await joplin(['config', '--import'], JSON.stringify({
 	'sync.target': 9,
@@ -66,6 +68,7 @@ await joplin(['config', '--import'], JSON.stringify({
 	'sync.9.password': plan.password,
 	'encryption.masterPassword': plan.masterPassword,
 	'locale': 'en_GB',
+	...cliSettingDefaults,
 }));
 
 // Join with the old password: info.json, the master key, the items; decrypt (exit 0 proves the old password loads the key).

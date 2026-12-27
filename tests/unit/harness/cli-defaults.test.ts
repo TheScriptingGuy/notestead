@@ -15,7 +15,8 @@ import type { SourceFile } from '../../support/cliDefaultsGuard.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 
 const root = findRepoRoot();
-const mirrorLine = `const cliSettingDefaults = ${JSON.stringify(cliSettingDefaults)}; // mirrors tests/support/cliDefaults.ts`;
+const literal = `{ ${Object.entries(cliSettingDefaults).map(([k, v]) => `${k}: ${String(v)}`).join(', ')} }`;
+const mirrorLine = `const cliSettingDefaults = ${literal}; // mirrors tests/support/cliDefaults.ts`;
 const launcher = (mirror: string | null, spread = true): string => [
 	"import { spawn } from 'node:child_process';",
 	"import { deviceBatch } from './batch.mjs';",

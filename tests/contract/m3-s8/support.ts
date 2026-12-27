@@ -16,6 +16,7 @@ import type { HeadlessStack, Secret, User } from '../support/headless.ts';
 import { repoRoot, waitFor } from '../support/podman.ts';
 import { realCli } from '../m3-s3/support.ts';
 import type { Api } from '../m3-s3/support.ts';
+import { seedCliProfile } from '../../support/cliDefaults.ts';
 
 interface Sqlite3Database {
 	all: (sql: string, params: unknown[], cb: (error: Error | null, rows: Record<string, unknown>[]) => void) => void;
@@ -100,6 +101,8 @@ export const hostProfile = (label: string, secrets: Secret[]): HostProfile => {
 	const dir = mkdtempSync(join(tmpdir(), `m3s8-${label}-`));
 	const profileDir = join(dir, 'profile');
 	for (const d of ['home', 'tmp', 'profile']) mkdirSync(join(dir, d), { recursive: true, mode: 0o700 });
+	// The harness default (M5-H1 C-H1-1): no geolocation lookup when the test makes notes on this profile.
+	seedCliProfile(profileDir);
 	const env = { PATH: process.env.PATH, HOME: join(dir, 'home'), TMPDIR: join(dir, 'tmp'), LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' };
 	const log: string[] = [];
 	const cli = (args: string[], input?: string): CliRun => {

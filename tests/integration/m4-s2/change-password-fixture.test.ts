@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { seedCliProfile } from '../../support/cliDefaults.ts';
 
 jest.setTimeout(300_000);
 
@@ -38,6 +39,8 @@ describe('M4-S2 R-S2 §7 the AC22 password changer checks itself (integration, r
 
 	test('fx02 the changer reports its effect as data; the old password no longer decrypts, the new one does', () => {
 		const [a, b, target] = ['a', 'b', 'target'].map(d => join(work, d));
+		// The harness default (M5-H1 C-H1-1): no geolocation lookup from mknote on either device.
+		for (const p of [a, b]) seedCliProfile(p);
 		const sync = [`config sync.target 2`, `config sync.2.path ${target}`];
 		const setupA = batch(a, [...sync, 'e2ee enable --password nst-old-pw', 'mkbook fx02', 'mknote "fx02 title"', 'sync', 'e2ee decrypt', 'sync']);
 		const change = run([changer, dirname(cli), a], JSON.stringify({ old: 'nst-old-pw', new: 'nst-new-pw' }));
