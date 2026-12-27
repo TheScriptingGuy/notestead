@@ -346,6 +346,30 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		expect({ fresh: kept.filter(n => snapshotName('3.7.1').test(n)).length, keptFuture: kept.filter(n => future.includes(n)), count: kept.length }).toEqual({ fresh: 1, keptFuture: future.slice(1), count: 3 });
 	});
 
+	// The items on a filesystem sync target, as the pinned CLI serializes them (title on the first line, `key: value` metadata at the
+	// end): what another device's first sync can fetch from it. Sorted by type, then title.
+	const targetItems = (target: string): { type: string; title: string; parentIsFolder?: boolean }[] => {
+		const items = readdirSync(target).filter(n => /^[0-9a-f]{32}\.md$/.test(n)).map(n => {
+			const text = readFileSync(join(target, n), 'utf8');
+			const meta = Object.fromEntries(text.split('\n').map(l => /^([a-z_]+): (.*)$/.exec(l)).filter((m): m is RegExpExecArray => m !== null).map(m => [m[1], m[2]]));
+			return { id: meta.id ?? '', type: meta.type_ ?? '?', title: text.split('\n')[0], parent: meta.parent_id ?? '' };
+		});
+		const folders = new Set(items.filter(i => i.type === '2').map(i => i.id));
+		return items.map(i => ({ type: i.type, title: i.title, ...(i.type === '1' ? { parentIsFolder: folders.has(i.parent) } : {}) }))
+			.sort((a, b) => a.type.localeCompare(b.type) || a.title.localeCompare(b.title));
+	};
+
+	// The pinned CLI's `mknote` starts an un-awaited geolocation lookup (upstream Note.updateGeolocation: https://ipwho.is/ when
+	// `trackLocation` is on, its default) and saves the note again when the answer comes. If that lands while the same batch's `sync`
+	// uploads, upstream's upload loop meets the note twice and ends the sync silently (`changedDuringSync`: an info line, no report
+	// error, exit 0) before it uploads the notebook (notes go first). The rows below must never call out, and must not race. Returns the
+	// profile log's geolocation lines; the log must exist, so an empty answer is not vacuous.
+	const geolocationLines = (profile: string): string[] | 'no log.txt' => {
+		const log = join(profile, 'log.txt');
+		if (!existsSync(log)) return 'no log.txt';
+		return readFileSync(log, 'utf8').split('\n').filter(l => /geolocation|lat\/long/i.test(l)).map(l => l.replace(/^[\d-]+ [\d:]+: /, ''));
+	};
+
 	test('ac14-i05 the documented restore gives a profile the old (pinned, real) CLI opens and syncs both ways; NEG: the upgraded profile does not open', async () => {
 		const target = join(dir, 'sync-target');
 		mkdirSync(target);
@@ -354,6 +378,11 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		// The old image's profile, made by the pinned CLI: a notebook, note A, synced.
 		const made = realBatch(profileDir, [...syncConfig, 'mkbook nstm3s7', 'use nstm3s7', 'mknote "nstm3s7 note A"', 'sync']);
 		expectBatchOk('ac14-i05 the old image makes its profile', made, []);
+		expect({ madeGeolocation: geolocationLines(profileDir) }).toEqual({ madeGeolocation: [] });
+		// The precondition of "syncs both ways" (data level): the target holds the notebook and note A in it. The CLI exits 0 even when
+		// its sync recorded an error (upstream's report keeps it as `Last error:`), so the exit code alone does not prove the upload.
+		expect({ target: targetItems(target), report: made.out.split('\n').filter(l => /Completed:|Last error/.test(l)).map(l => l.replace(/\d{2}\/\d{2}\/\d{4} \d{2}:\d{2} \(\d+ms\)/, '<time>')) })
+			.toEqual({ target: [{ type: '1', title: 'nstm3s7 note A', parentIsFolder: true }, { type: '2', title: 'nstm3s7' }], report: ['Created remote items: 2. Fetched items: 2/2. Completed: <time>'] });
 		await runImage('3.7.1');
 		const preUpgrade = { db: shaTree(profileDir)['database.sqlite'], resources: shaTree(join(profileDir, 'resources')) };
 		expect(typeof preUpgrade.db).toBe('string');
@@ -383,8 +412,11 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		// …and syncs both ways with a second device on the same target.
 		const other = join(dir, 'other-device');
 		mkdirSync(other, { mode: 0o700 });
+		// Still there when the other device syncs (nothing between made and here may touch the target).
+		expect({ beforeOtherDevice: targetItems(target) }).toEqual({ beforeOtherDevice: [{ type: '1', title: 'nstm3s7 note A', parentIsFolder: true }, { type: '2', title: 'nstm3s7' }] });
 		const b = realBatch(other, [...syncConfig, 'sync', 'use nstm3s7', 'mknote "nstm3s7 note B"', 'sync']);
 		expectBatchOk('ac14-i05 the other device syncs and adds note B', b, []);
+		expect({ otherGeolocation: geolocationLines(other) }).toEqual({ otherGeolocation: [] });
 		const pulled = realBatch(profileDir, ['sync', 'use nstm3s7', 'ls', 'mknote "nstm3s7 note C"', 'sync']);
 		expectBatchOk('ac14-i05 the restored profile pulls note B and adds note C', pulled, []);
 		expect({ noteB: pulled.out.includes('nstm3s7 note B') }).toEqual({ noteB: true });
