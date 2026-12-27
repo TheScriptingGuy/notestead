@@ -8,17 +8,20 @@
 //   wf02  natively on both arches: a build job's matrix runs on an x64 and an arm64 runner (`ubuntu-*-arm`) and covers both kinds
 //         (web, headless); no QEMU (`docker/setup-qemu-action`, `tonistiigi/binfmt`) and no multi-platform `--platform a,b` /
 //         `platforms: a,b` in one build.
-//   wf03  the build writes an OCI archive with BuildKit's attestations: `--sbom=true` (or `sbom: true`) and `--provenance=mode=max`
-//         (or `provenance: mode=max`), output `type=oci`; never `push`.
+//   wf03  the build writes an OCI archive with BuildKit's attestations (R-M5-S2 §4): `--attest type=sbom,generator=<image>@sha256:<64
+//         hex>` (the generator pinned by digest) and `--attest type=provenance,mode=max`, output `type=oci`; never `push`. Read from
+//         images.yml and the recipe under packaging/images/, wherever the build flags live.
+//   gl01  the secret scanner is pinned (R-M5-S2 §3): packaging/checks/ names gitleaks with an exact version, a sha256 (64 hex) for
+//         the linux x64 and the linux arm64 release archive, and runs it with --no-git and --redact.
 //   wf04  a merge job needs the build job and runs `check:image index` on the merged archive.
 //   wf05  the inspect step runs `check:image inspect` (non-root, secrets, base labels) on each per-arch image, with `--base`.
 //   wf06  the closure step runs `check:image sbom … --workspace headless`.
 //   wf07  the static sqlite3 step runs `check:image containerfile headless packages/headless/Containerfile`.
-//   wf08  NEG-shaped (A9): no job grants `packages: write` or `id-token: write`, and no step pushes (`docker push`, `podman push`,
+//   wf08  NEG-shaped (A9; R-M5-S2 §7, M5-AC21): no job grants `packages: write` or `id-token: write`, and no step pushes (`docker push`, `podman push`,
 //         `buildx … --push`, `push: true`, `imagetools create`), logs in to a registry, signs (`cosign sign`) or attests
 //         (`actions/attest*`). wf08-ctl: the scanner's own control, a fixture job with each of these (nine findings) and a clean job
 //         (none).
-//   doc01 the verification commands are documented (docs/delivery/verify-images.md, Q7): `cosign verify` with
+//   doc01 the verification commands are documented (docs/delivery/verify-images.md, R-M5-S2 §7: documented here, signed in M5-S3 as M5-AC21, run in M5-S5): `cosign verify` with
 //         `--certificate-identity-regexp` for release.yml and `--certificate-oidc-issuer https://token.actions.githubusercontent.com`,
 //         and `gh attestation verify oci://ghcr.io/thescriptingguy/notestead-{web,headless}` with `-R TheScriptingGuy/notestead`, for
 //         both images (channels.md §11's commands).
@@ -113,13 +116,30 @@ describe('M5-AC4, M5-AC5, M5-AC20 images.yml builds natively, gates, and publish
 		}).toEqual({ builders: true, x64: true, arm64: true, web: true, headless: true, qemu: false, multiPlatform: false });
 	});
 
-	test('wf03 the build writes an OCI archive with SBOM and provenance attestations, never a push', () => {
-		const text = allText(images());
+	test('wf03 the build writes an OCI archive with a pinned SBOM generator and max-mode provenance, never a push', () => {
+		const recipeDir = join(root, 'packaging', 'images');
+		const recipes = existsSync(recipeDir) ? readdirSync(recipeDir).filter(f => /\.(ts|mjs|sh)$/.test(f)).map(f => readFileSync(join(recipeDir, f), 'utf8')).join('\n') : '';
+		const text = `${allText(images())}\n${recipes}`;
 		expect({
-			sbom: /--sbom(=|\s+)true|"sbom":\s*(true|"true")/.test(text),
-			provenance: /--provenance(=|\s+)mode=max|"provenance":\s*"mode=max"/.test(text),
+			sbom: /type=sbom,generator=[^\s"',@]+@sha256:[0-9a-f]{64}/.test(text),
+			provenance: /type=provenance,mode=max/.test(text),
 			oci: /type=oci/.test(text),
 		}).toEqual({ sbom: true, provenance: true, oci: true });
+	});
+
+	test('gl01 gitleaks is pinned by version and per-arch sha256, run with --no-git --redact', () => {
+		const dir = join(root, 'packaging', 'checks');
+		const text = existsSync(dir) ? readdirSync(dir).filter(f => /\.(ts|json|mjs)$/.test(f)).map(f => readFileSync(join(dir, f), 'utf8')).join('\n') : '';
+		const hashes = new Set(text.match(/\b[0-9a-f]{64}\b/g) ?? []);
+		expect({
+			gitleaks: /gitleaks/.test(text),
+			version: /gitleaks[^\n]{0,80}\b\d+\.\d+\.\d+\b|\bversion\b[^\n]{0,20}\b\d+\.\d+\.\d+\b[^\n]{0,80}gitleaks/i.test(text),
+			x64: /linux[_-](x64|amd64)/.test(text),
+			arm64: /linux[_-]arm64/.test(text),
+			twoHashes: hashes.size >= 2,
+			noGit: /--no-git\b/.test(text),
+			redact: /--redact\b/.test(text),
+		}).toEqual({ gitleaks: true, version: true, x64: true, arm64: true, twoHashes: true, noGit: true, redact: true });
 	});
 
 	test('wf04 a merge job needs the build and runs check:image index', () => {

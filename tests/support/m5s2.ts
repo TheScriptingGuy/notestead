@@ -24,16 +24,16 @@ export const caddyLabels: Record<string, string> = {
 	'org.opencontainers.image.version': 'v2.11.6',
 };
 
-// Our values for every org.opencontainers.image.* key the Caddy base sets (Q2 of the plan, provisional strict reading): the
-// recipe's eleven (R-M5-S1) plus title, url, documentation and vendor.
-export const webLabels = (c: string = commit): Record<string, string> => ({
-	...releaseLabels(c),
-	'org.opencontainers.image.title': 'Notestead web (for Joplin, unofficial)',
+// Our values for the four extra org.opencontainers.image.* keys the Caddy base sets (ADR-0006 R-M5-S2 §2: strict; declared in both
+// Containerfiles through the recipe), on top of the recipe's eleven (R-M5-S1).
+export const strictLabels = (kind: 'web' | 'headless'): Record<string, string> => ({
+	'org.opencontainers.image.title': `Notestead ${kind} for Joplin (unofficial)`,
+	'org.opencontainers.image.vendor': 'TheScriptingGuy',
 	'org.opencontainers.image.url': 'https://github.com/TheScriptingGuy/notestead',
 	'org.opencontainers.image.documentation': 'https://github.com/TheScriptingGuy/notestead#readme',
-	'org.opencontainers.image.vendor': 'Notestead',
 });
-export const headlessLabels = (c: string = commit): Record<string, string> => releaseLabels(c);
+export const webLabels = (c: string = commit): Record<string, string> => ({ ...releaseLabels(c), ...strictLabels('web') });
+export const headlessLabels = (c: string = commit): Record<string, string> => ({ ...releaseLabels(c), ...strictLabels('headless') });
 
 export const webLayers = (): Layer[] => [
 	{ files: { 'usr/bin/caddy': '#!/bin/sh\n# M5-S2 fixture: not caddy\n', 'etc/caddy/Caddyfile': ':8080 {\n\troot * /srv/www\n\tfile_server\n}\n' } },
@@ -77,3 +77,45 @@ export const nodeBase = (s: Scratch): string => makeOciArchive(s, {
 
 // Both attestations BuildKit adds with --sbom=true --provenance=mode=max.
 export const attested = (sbom: SpdxDocument = spdxDocument([])): NonNullable<PlatformImage['attestations']> => ({ sbom, provenance: provenancePredicate() });
+
+// ---- Writable paths (ADR-0006 R-M5-S2 §9) ----
+
+// The writable paths a Containerfile declares in its final stage: its VOLUME paths (JSON array or words) and the paths of a
+// `# notestead:writable <path> …` comment (the "documented tmpfs list"), with ${VAR}/$VAR expanded from the final stage's ENV.
+export const declaredWritable = (text: string): string[] => {
+	const lines = text.replace(/\\\n/g, ' ').split('\n');
+	const lastFrom = lines.map((l, n) => (/^\s*FROM\s/i.test(l) ? n : -1)).filter(n => n >= 0).pop() ?? 0;
+	const final = lines.slice(lastFrom + 1);
+	const env = new Map<string, string>();
+	for (const l of final) {
+		const m = /^\s*ENV\s+(.*)$/i.exec(l);
+		if (!m) continue;
+		for (const kv of m[1].matchAll(/([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|\S+)/g)) env.set(kv[1], kv[2].replace(/^"|"$/g, ''));
+	}
+	const expand = (p: string): string => p.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_, n: string) => env.get(n) ?? `$${n}`);
+	const out = new Set<string>();
+	for (const l of final) {
+		const v = /^\s*VOLUME\s+(.*)$/i.exec(l);
+		if (v) {
+			const raw = v[1].trim();
+			const paths = raw.startsWith('[') ? (JSON.parse(raw) as string[]) : raw.split(/\s+/);
+			for (const p of paths) out.add(expand(p));
+		}
+		const c = /^\s*#\s*notestead:writable\s+(.*)$/i.exec(l);
+		if (c) for (const p of c[1].trim().split(/\s+/)) out.add(expand(p));
+	}
+	return [...out].sort();
+};
+
+// The final stage's ENV value of `name` (for web's XDG_DATA_HOME and XDG_CONFIG_HOME).
+export const finalEnv = (text: string, name: string): string | undefined => {
+	const lines = text.replace(/\\\n/g, ' ').split('\n');
+	const lastFrom = lines.map((l, n) => (/^\s*FROM\s/i.test(l) ? n : -1)).filter(n => n >= 0).pop() ?? 0;
+	let value: string | undefined;
+	for (const l of lines.slice(lastFrom + 1)) {
+		const m = /^\s*ENV\s+(.*)$/i.exec(l);
+		if (!m) continue;
+		for (const kv of m[1].matchAll(/([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|\S+)/g)) if (kv[1] === name) value = kv[2].replace(/^"|"$/g, '');
+	}
+	return value;
+};

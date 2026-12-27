@@ -12,13 +12,16 @@
 //   ix-s2 NEG the amd64 image has no provenance attestation: (provenance), naming linux/amd64.
 //   ix-s3 NEG the arm64 attestations name another manifest as their subject: (sbom-attestation) and (provenance), naming linux/arm64.
 //   ix-64 usage: a path that does not exist exits 64.
+//   ix-pp `--platforms <list>` (seam I1, for a per-arch archive before the merge; sr02 on the real archive): a lone attested amd64
+//         image passes with `--platforms linux/amd64`; without its SBOM it fails (sbom-attestation); with `--platforms linux/arm64`
+//         it fails (platforms), naming linux/arm64.
 import { afterAll, describe, expect, jest, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findings, makeOciArchive, platforms, runCheck, verdict } from '../../support/ociImages.ts';
 import type { ArchiveSpec, CheckRun, PlatformImage } from '../../support/ociImages.ts';
-import { attested, headlessImage, headlessLabels, webImage, webRef } from '../../support/m5s2.ts';
+import { attested, headlessImage, headlessLabels, headlessRef, webImage, webRef } from '../../support/m5s2.ts';
 import { fakeCommit, scratch } from '../../support/prepublish.ts';
 
 jest.setTimeout(10 * 60_000);
@@ -103,5 +106,13 @@ describe('M5-AC4, M5-AC5 check:image index on the merged multi-arch image (integ
 
 	test('ix-64 usage: a path that does not exist exits 64', () => {
 		expect(runCheck(['index', join(s.root, 'no-such.oci.tar')]).status).toBe(64);
+	});
+
+	test('ix-pp --platforms checks a per-arch archive: control passes, missing SBOM and wrong platform fail', () => {
+		const lone = (sbom: boolean): string => makeOciArchive(s, { ref: headlessRef, images: [headlessImage({ platform: platforms.amd64, attestations: sbom ? attested() : { ...attested(), sbom: null } })] });
+		const ok = runCheck(['index', lone(true), '--platforms', 'linux/amd64']);
+		expect({ ...verdict(ok), output: ok.status === 0 ? '' : ok.output }).toEqual({ status: 0, rules: [], output: '' });
+		expectRules(runCheck(['index', lone(false), '--platforms', 'linux/amd64']), ['M5-AC5 (sbom-attestation)'], ['linux/amd64']);
+		expectRules(runCheck(['index', lone(true), '--platforms', 'linux/arm64']), ['M5-AC4 (platforms)'], ['linux/arm64']);
 	});
 });
