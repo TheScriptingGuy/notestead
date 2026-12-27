@@ -1,0 +1,230 @@
+// M5-S4 (docs/test-plans/M5-S4.md): QA's static checks of the shipped deployment files. Rules for `deploy/compose.yaml` (raw text,
+// or a `compose config` rendering), the compose override the contract harness adds under tests/, and `deploy/.env.example`. Every
+// finding starts with its rule tag, so a NEG fixture can require exactly its rule. Pure functions: no engine, no network.
+//   D1 topology (ADR-0006): `frontend` (not internal) and `backend` (internal: true); web on both, headless on backend only; only web
+//      publishes a port, and only :8080 on 127.0.0.1; no pod.
+//   D2 secrets (ADR-0006): joplin_password and e2ee_master_password are compose secrets of headless; no environment value of any
+//      service is a password, token or secret (a `*_FILE` path is allowed).
+//   D3 hardening (ADR-0006, R-M5-S2 §9): web and headless read_only, cap_drop ALL, no-new-privileges, a memory limit; headless init;
+//      every writable path the image's Containerfile declares is a tmpfs or a volume of that service.
+//   D4 images (seam I1): web and headless images are `${NOTESTEAD_<KIND>_IMAGE:-ghcr.io/thescriptingguy/notestead-<kind>:<tag>}`.
+//   D5 tunnel (M5-AC13): a `tunnel`-profile cloudflared, image pinned by digest, only on frontend at a fixed ipv4_address inside
+//      frontend's subnet, the token from the secret cf_tunnel_token through TUNNEL_TOKEN_FILE (never TUNNEL_TOKEN); web trusts that
+//      address (TRUSTED_PROXIES) with CLIENT_IP_HEADER CF-Connecting-IP.
+//   D6 healthcheck (M5-AC16): headless GET /healthz 200, interval 30s, timeout 10s, retries 3, start_period 30m, no start_interval;
+//      nothing depends on headless being healthy; no restart-on-unhealthy.
+//   D7 time zone (M5-AC19): headless passes TZ and MCP_TIMEZONE from .env.
+//   O1 override (M5-AC8): the tests/ override defines neither `headless` nor `backend`.
+//   E1 .env.example (M5-AC14, M5-AC19): MCP_PUBLIC=false; TZ and MCP_TIMEZONE documented; no secret value.
+import { parse } from 'yaml';
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const obj = (v: unknown): Obj => (isObj(v) ? v : {});
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined);
+
+export const parseCompose = (text: string): Obj => obj(parse(text));
+
+// A service's environment as a map, from the map or the `KEY=value` list form.
+export const envOf = (service: Obj): Record<string, string | undefined> => {
+	const e = service.environment;
+	if (Array.isArray(e)) return Object.fromEntries(e.map(x => String(x)).map(x => (x.includes('=') ? [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)] : [x, undefined])));
+	return Object.fromEntries(Object.entries(obj(e)).map(([k, v]) => [k, v === null ? undefined : str(v)]));
+};
+
+// A service's networks: name → its options (the list form has none).
+export const networksOf = (service: Obj): Record<string, Obj> => {
+	const n = service.networks;
+	if (Array.isArray(n)) return Object.fromEntries(n.map(x => [String(x), {}]));
+	return Object.fromEntries(Object.entries(obj(n)).map(([k, v]) => [k, obj(v)]));
+};
+
+const secretNames = (service: Obj): string[] => list(service.secrets).map(s => (isObj(s) ? String(s.source) : String(s)));
+
+// "30s", "30m", "1h30m", "10" (seconds) → seconds; undefined when absent or unreadable.
+export const seconds = (v: unknown): number | undefined => {
+	const s = str(v);
+	if (s === undefined) return undefined;
+	if (/^\d+$/.test(s)) return Number(s);
+	const m = /^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+)s)?(?:(\d+)ms)?$/.exec(s);
+	if (!m || s === '') return undefined;
+	return Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) + Number(m[4] ?? 0) / 1000;
+};
+
+const ipv4ToInt = (ip: string): number => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+export const inSubnet = (ip: string, cidr: string): boolean => {
+	const [base, bits] = cidr.split('/');
+	const n = Number(bits);
+	if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip) || !/^\d+\.\d+\.\d+\.\d+$/.test(base) || !(n >= 0 && n <= 32)) return false;
+	const mask = n === 0 ? 0 : (0xffffffff << (32 - n)) >>> 0;
+	return ((ipv4ToInt(ip) & mask) >>> 0) === ((ipv4ToInt(base) & mask) >>> 0);
+};
+
+const secretish = /(PASSWORD|PASSWD|TOKEN|SECRET|PASSPHRASE)/i;
+
+export interface DeployOptions {
+	// 'raw': the file as committed (interpolations unresolved); 'config': a `compose config` rendering (resolved).
+	mode: 'raw' | 'config';
+	// The writable paths each image declares (declaredWritable of its Containerfile), for D3.
+	writable: { web: string[]; headless: string[] };
+	// D5 applies when the rendering includes the tunnel profile (always for 'raw').
+	tunnel?: boolean;
+}
+
+const mounts = (service: Obj): string[] => {
+	const out: string[] = [];
+	for (const t of list(service.tmpfs).length > 0 ? list(service.tmpfs) : str(service.tmpfs) ? [service.tmpfs] : []) out.push(String(t).split(':')[0]);
+	for (const v of list(service.volumes)) {
+		if (isObj(v)) out.push(String(v.target));
+		else {
+			const parts = String(v).split(':');
+			out.push(parts.length >= 2 ? parts[1] : parts[0]);
+		}
+	}
+	return out;
+};
+const covered = (path: string, by: string[]): boolean => by.some(m => path === m || path.startsWith(`${m.replace(/\/$/, '')}/`));
+
+export const deployFindings = (doc: Obj, o: DeployOptions): string[] => {
+	const f: string[] = [];
+	const services = obj(doc.services);
+	const networks = obj(doc.networks);
+	const web = obj(services.web);
+	const headless = obj(services.headless);
+	if (!isObj(services.web)) f.push('D1: no `web` service');
+	if (!isObj(services.headless)) f.push('D1: no `headless` service');
+
+	// D1 topology.
+	if (!isObj(networks.frontend)) f.push('D1: no `frontend` network');
+	else if (obj(networks.frontend).internal === true) f.push('D1: `frontend` is internal (web needs egress to the Joplin Server)');
+	if (!isObj(networks.backend)) f.push('D1: no `backend` network');
+	else if (obj(networks.backend).internal !== true) f.push('D1: `backend` is not `internal: true`');
+	const webNets = Object.keys(networksOf(web)).sort();
+	if (!(webNets.includes('frontend') && webNets.includes('backend'))) f.push(`D1: web is on [${webNets.join(', ')}], not frontend and backend`);
+	const headlessNets = Object.keys(networksOf(headless)).sort();
+	if (headlessNets.join(',') !== 'backend') f.push(`D1: headless is on [${headlessNets.join(', ')}], not backend only`);
+	for (const [name, s] of Object.entries(services)) {
+		const ports = list(obj(s).ports);
+		if (name !== 'web' && ports.length > 0) f.push(`D1: ${name} publishes a port`);
+		if (name === 'web') {
+			for (const p of ports) {
+				const text = isObj(p) ? `${str(p.host_ip) ?? ''}:${str(p.published) ?? ''}:${str(p.target) ?? ''}` : String(p);
+				if (!/^127\.0\.0\.1:[^:]*:8080$/.test(text)) f.push(`D1: web publishes ${text}, not only 127.0.0.1:<port>:8080`);
+			}
+		}
+	}
+	if (obj(doc['x-podman']).in_pod !== false) f.push('D1: x-podman in_pod is not false (in a pod, web would reach the Data API on 127.0.0.1)');
+
+	// D2 secrets.
+	const topSecrets = obj(doc.secrets);
+	for (const s of ['joplin_password', 'e2ee_master_password']) {
+		if (!isObj(topSecrets[s])) f.push(`D2: no top-level secret ${s}`);
+		if (!secretNames(headless).includes(s)) f.push(`D2: headless does not mount the secret ${s}`);
+	}
+	for (const [name, s] of Object.entries(services)) {
+		for (const [k, v] of Object.entries(envOf(obj(s)))) {
+			// TUNNEL_TOKEN is D5's finding (cloudflared's token as an environment value).
+			if (secretish.test(k) && !/_FILE$/.test(k) && k !== 'TUNNEL_TOKEN' && v !== undefined && v !== '') f.push(`D2: ${name} sets ${k} in its environment (a secret belongs in a compose secret)`);
+		}
+	}
+
+	// D3 hardening.
+	for (const [kind, s] of [['web', web], ['headless', headless]] as const) {
+		if (s.read_only !== true) f.push(`D3: ${kind} is not read_only`);
+		if (!list(s.cap_drop).map(String).includes('ALL')) f.push(`D3: ${kind} does not cap_drop ALL`);
+		if (!list(s.security_opt).map(String).some(x => /^no-new-privileges(:true)?$/.test(x))) f.push(`D3: ${kind} lacks no-new-privileges`);
+		if (s.mem_limit === undefined && obj(obj(obj(s.deploy).resources).limits).memory === undefined) f.push(`D3: ${kind} has no memory limit`);
+		const m = mounts(s);
+		for (const p of o.writable[kind]) if (!covered(p, m)) f.push(`D3: ${kind}'s declared writable path ${p} is neither a tmpfs nor a volume`);
+	}
+	if (headless.init !== true) f.push('D3: headless has no `init: true` (a reaping PID 1)');
+
+	// D4 images.
+	for (const kind of ['web', 'headless'] as const) {
+		const image = str(obj(services[kind]).image) ?? '';
+		const variable = `NOTESTEAD_${kind.toUpperCase()}_IMAGE`;
+		if (o.mode === 'raw') {
+			if (!new RegExp(`^\\$\\{${variable}:-ghcr\\.io/thescriptingguy/notestead-${kind}:[^}@\\s]+\\}$`).test(image)) f.push(`D4: ${kind}'s image is ${JSON.stringify(image)}, not \${${variable}:-ghcr.io/thescriptingguy/notestead-${kind}:<tag>}`);
+		} else if (image === '') f.push(`D4: ${kind} has no image`);
+	}
+
+	// D5 tunnel.
+	if (o.mode === 'raw' || o.tunnel) {
+		const cf = obj(services.cloudflared);
+		if (!isObj(services.cloudflared)) f.push('D5: no `cloudflared` service');
+		else {
+			if (o.mode === 'raw' && !list(cf.profiles).map(String).includes('tunnel')) f.push('D5: cloudflared is not in the `tunnel` profile');
+			if (!/^docker\.io\/cloudflare\/cloudflared(:[^@\s]+)?@sha256:[0-9a-f]{64}$/.test(str(cf.image) ?? '')) f.push(`D5: cloudflared's image ${JSON.stringify(str(cf.image))} is not docker.io/cloudflare/cloudflared pinned by digest`);
+			const nets = networksOf(cf);
+			if (Object.keys(nets).join(',') !== 'frontend') f.push(`D5: cloudflared is on [${Object.keys(nets).join(', ')}], not frontend only`);
+			const address = str(obj(nets.frontend).ipv4_address);
+			if (!address) f.push('D5: cloudflared has no fixed ipv4_address on frontend');
+			const subnets = list(obj(obj(networks.frontend).ipam).config).map(c => str(obj(c).subnet) ?? '');
+			if (address && o.mode === 'config' && !subnets.some(s => inSubnet(address, s))) f.push(`D5: cloudflared's address ${address} is in no subnet of frontend [${subnets.join(', ')}]`);
+			if (address && o.mode === 'raw' && subnets.length === 0) f.push('D5: frontend has no ipam subnet for cloudflared\'s fixed address');
+			if (!secretNames(cf).includes('cf_tunnel_token')) f.push('D5: cloudflared does not mount the secret cf_tunnel_token');
+			if (!isObj(topSecrets.cf_tunnel_token)) f.push('D5: no top-level secret cf_tunnel_token');
+			const env = envOf(cf);
+			if (env.TUNNEL_TOKEN_FILE !== '/run/secrets/cf_tunnel_token') f.push(`D5: cloudflared's TUNNEL_TOKEN_FILE is ${JSON.stringify(env.TUNNEL_TOKEN_FILE)}, not /run/secrets/cf_tunnel_token`);
+			if ('TUNNEL_TOKEN' in env) f.push('D5: cloudflared gets TUNNEL_TOKEN as an environment value');
+			const webEnv = envOf(web);
+			if (address && !(webEnv.TRUSTED_PROXIES ?? '').split(/[\s,]+/).some(t => t === address || t === `${address}/32`)) f.push(`D5: web's TRUSTED_PROXIES ${JSON.stringify(webEnv.TRUSTED_PROXIES)} does not name cloudflared's address ${address}`);
+			if (webEnv.CLIENT_IP_HEADER !== 'CF-Connecting-IP') f.push(`D5: web's CLIENT_IP_HEADER is ${JSON.stringify(webEnv.CLIENT_IP_HEADER)}, not CF-Connecting-IP`);
+		}
+	} else if (isObj(services.cloudflared)) f.push('D5: cloudflared is in a rendering without the tunnel profile (it must be opt-in)');
+
+	// D6 healthcheck.
+	const hc = obj(headless.healthcheck);
+	const test = list(hc.test).length > 0 ? list(hc.test).map(String).join(' ') : str(hc.test) ?? '';
+	// 200 explicitly, or a client that fails on any non-2xx answer (/healthz answers 200 or 503).
+	if (!/\/healthz\b/.test(test) || !/\b200\b|\bwget\b|\bcurl\s+(-[a-zA-Z]*f|--fail)\b/.test(test)) f.push(`D6: headless's healthcheck does not require GET /healthz to be 200: ${JSON.stringify(test)}`);
+	for (const [k, want] of [['interval', 30], ['timeout', 10], ['start_period', 1800]] as const) if (seconds(hc[k]) !== want) f.push(`D6: headless healthcheck ${k} is ${JSON.stringify(hc[k])}, not ${want} s`);
+	if (Number(str(hc.retries)) !== 3) f.push(`D6: headless healthcheck retries is ${JSON.stringify(hc.retries)}, not 3`);
+	if (hc.start_interval !== undefined) f.push('D6: headless healthcheck sets start_interval');
+	for (const [name, s] of Object.entries(services)) {
+		const dep = obj(s).depends_on;
+		if (isObj(dep) && obj(dep.headless).condition === 'service_healthy') f.push(`D6: ${name} depends on headless being healthy`);
+	}
+	const restartOnUnhealthy = /health[-_]on[-_]failure|HealthOnFailure|autoheal/i;
+	for (const [name, s] of Object.entries(services)) {
+		const labels = obj(s).labels;
+		const text = JSON.stringify({ labels, x: Object.fromEntries(Object.entries(obj(s)).filter(([k]) => k.startsWith('x-'))) });
+		if (restartOnUnhealthy.test(text)) f.push(`D6: ${name} sets a restart-on-unhealthy action`);
+	}
+	if (restartOnUnhealthy.test(JSON.stringify(obj(doc['x-podman'])))) f.push('D6: x-podman sets a restart-on-unhealthy action');
+
+	// D7 time zone.
+	const henv = envOf(headless);
+	for (const k of ['TZ', 'MCP_TIMEZONE']) {
+		if (!(k in henv)) f.push(`D7: headless does not pass ${k}`);
+		else if (o.mode === 'raw' && !new RegExp(`^\\$\\{${k}(:?-[^}]*)?\\}$`).test(henv[k] ?? '')) f.push(`D7: headless's ${k} is ${JSON.stringify(henv[k])}, not passed through from .env (\${${k}} or \${${k}:-…})`);
+	}
+	return f;
+};
+
+// O1: the harness override adds test-only services and must not redefine the shipped `headless` service or `backend` network.
+export const overrideFindings = (doc: Obj): string[] => {
+	const f: string[] = [];
+	if ('headless' in obj(doc.services)) f.push('O1: the override redefines the service `headless`');
+	if ('backend' in obj(doc.networks)) f.push('O1: the override redefines the network `backend`');
+	return f;
+};
+
+// E1: `.env.example` lines `KEY=value` (a `# KEY=value` line documents an optional setting).
+export const envExampleFindings = (text: string): string[] => {
+	const f: string[] = [];
+	const lines = text.split(/\r?\n/);
+	const set = (k: string): string | undefined => {
+		const l = lines.find(x => new RegExp(`^\\s*${k}=`).test(x));
+		return l === undefined ? undefined : l.slice(l.indexOf('=') + 1).replace(/\s+#.*$/, '').trim();
+	};
+	const documented = (k: string): boolean => lines.some(x => new RegExp(`^\\s*#?\\s*${k}=`).test(x));
+	if (set('MCP_PUBLIC') !== 'false') f.push(`E1: MCP_PUBLIC is ${JSON.stringify(set('MCP_PUBLIC'))}, not false`);
+	for (const k of ['TZ', 'MCP_TIMEZONE']) if (!documented(k)) f.push(`E1: ${k} is not documented`);
+	for (const l of lines) {
+		const m = /^\s*([A-Z0-9_]+)=(.*)$/.exec(l);
+		if (m && secretish.test(m[1]) && !/_FILE$/.test(m[1]) && m[2].replace(/\s+#.*$/, '').trim() !== '') f.push(`E1: ${m[1]} has a value (secrets are compose secrets, never .env values)`);
+	}
+	return f;
+};

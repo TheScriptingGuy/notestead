@@ -110,8 +110,16 @@ const shardFiles = (shard: string): string[] => {
 	assert.equal(r.status, 0, `node .github/scripts/contract-shards.ts files ${shard} exited ${r.status}: ${r.stdout}${r.stderr}`);
 	return r.stdout.split('\n').map(l => l.trim()).filter(Boolean);
 };
+// M5-S4 (C-C1, W10): the list may sit in a variable (`files=$(node … files …)`, then `--runTestsByPath $files`); that variable is
+// the shard list too, so it is removed like the inline form.
+const shardListVariable = /^\s*([A-Za-z_][A-Za-z0-9_]*)="?\$\(\s*node\s+\.github\/scripts\/contract-shards\.ts\s+files\b/m;
+const withoutShardList = (run: string, c: string): string => {
+	const v = shardListVariable.exec(run)?.[1];
+	const inline = c.replace(shardFileList, ' ');
+	return v === undefined ? inline : inline.replace(new RegExp(`"?\\$\\{?${v}\\}?"?(?=\\s|$)`, 'g'), ' ');
+};
 const contractCommands = (step: Step): string[][] => commands(step.run).filter(c => /\btest:contract\b|jest\s+(-c|--config)[ =]jest\.contract\.config\.js/.test(c)).map(c => {
-	const t = tokens(c.replace(shardFileList, ' '));
+	const t = tokens(withoutShardList(step.run ?? '', c));
 	const at = t.findIndex(x => x === 'test:contract' || x.startsWith('jest.contract.config') || x.endsWith('jest.contract.config.js'));
 	return t.slice(at + 1);
 });

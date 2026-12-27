@@ -1,0 +1,39 @@
+# Notestead contract harness override for the SHIPPED deploy/compose.yaml (docs/test-plans/M5-S4.md; M5-AC8, ADR-0003 A20 §3).
+# Started only by tests/contract/support/deployStack.ts, as `<engine> compose -f deploy/compose.yaml -f <this file>`, with an
+# --env-file the harness writes (NST_* and the deploy file's own .env names). Test-only services, nothing else:
+#   server    a throwaway joplin/server at the pin, testing mode, on `frontend` (web's JOPLIN_SERVER_URL points here; never a real
+#             server)
+#   listener  the M3-S9 listener (tests/fixtures/m3-s9/in-container/listener.mjs): "the test HTTP server" and "a LAN host" of the
+#             egress rows, on `frontend`, its log barrier :8081 published to the runner
+# The override must not redefine the `headless` service or the `backend` network (tests/unit/m5-s4/deploy-compose.test.ts dc00c, O1):
+# the egress rows prove the shipped file's confinement, not a test copy of it.
+services:
+  server:
+    image: ${NST_SERVER_IMAGE}
+    command: ["node", "dist/index.js", "--env", "dev", "--env-file", "/dev/null"]
+    environment:
+      APP_PORT: "22300"
+      APP_BASE_URL: ${JOPLIN_SERVER_PUBLIC_URL}
+      JOPLIN_IS_TESTING: "1"
+      # No NTP query at boot (tests/contract/support/services.ts).
+      MAX_TIME_DRIFT: "0"
+    ports:
+      - "127.0.0.1::22300"
+    networks:
+      - frontend
+    labels:
+      io.github.thescriptingguy.notestead.test: contract
+      io.github.thescriptingguy.notestead.test-run: ${NST_RUN}
+
+  listener:
+    image: ${NST_NODE_IMAGE}
+    command: ["node", "/fixture/listener.mjs"]
+    volumes:
+      - ${NST_LISTENER_DIR}:/fixture:ro,Z
+    ports:
+      - "127.0.0.1::8081"
+    networks:
+      - frontend
+    labels:
+      io.github.thescriptingguy.notestead.test: contract
+      io.github.thescriptingguy.notestead.test-run: ${NST_RUN}
