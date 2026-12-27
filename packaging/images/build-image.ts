@@ -11,10 +11,11 @@
 // (checked and unpacked) into a dist that becomes the Containerfile's `dist` build context.
 // Exit 0: built. 64: a wrong call. 1: a build failure.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { buildArgs, kinds, root } from './build-args.ts';
+import { stageBuildxContainerfile } from './buildx-stage.ts';
 import type { Kind } from './build-args.ts';
 
 const usage = 'usage: node packaging/images/build-image.ts <web|headless> --tag <ref> [--bundle <artifact dir>] [--version <X.Y.Z>] [--engine podman|docker] [--oci-out <archive> [--skip-local]]\n       node packaging/images/build-image.ts <web|headless> --print-build-args [--version <X.Y.Z>]';
@@ -73,12 +74,9 @@ const buildOci = (containerfile: string, context: string, extra: string[]): void
 	const have = spawnSync(docker, ['buildx', 'inspect', builder], { stdio: 'ignore', timeout: 60_000, killSignal: 'SIGKILL' });
 	if (have.status !== 0) run(docker, ['buildx', 'create', '--name', builder, '--driver', 'docker-container', '--driver-opt', `image=${buildkitImage}`, '--bootstrap'], 15 * 60_000);
 	mkdirSync(dirname(resolve(ociOut as string)), { recursive: true });
-	const ignoreSource = join(context, '.containerignore');
 	const work = mkdtempSync(join(tmpdir(), 'nst-buildx-'));
 	try {
-		const file = join(work, 'Containerfile');
-		copyFileSync(containerfile, file);
-		if (existsSync(ignoreSource)) copyFileSync(ignoreSource, `${file}.dockerignore`);
+		const file = stageBuildxContainerfile(containerfile, context, work);
 		run(docker, ['buildx', 'build', '--builder', builder, '--platform', `linux/${arch}`, '-f', file, ...buildArgFlags, ...extra,
 			'--attest', 'type=sbom,generator=docker/buildkit-syft-scanner@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430',
 			'--attest', 'type=provenance,mode=max',
