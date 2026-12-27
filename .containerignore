@@ -8,5 +8,7 @@ test-results
 playwright-report
 blob-report
 coverage
-packages/headless/src/**/*.test.ts
+# Test files and test-only helpers never ship (a fake token in a test file is a secret-scan finding, M5-S2).
+**/*.test.ts
+**/*.test.mts
 packages/headless/src/testing

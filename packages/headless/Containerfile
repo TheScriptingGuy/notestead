@@ -35,7 +35,10 @@ COPY packages/headless/ packages/headless/
 # 1. A focused production install of the headless workspace from yarn.lock. Install scripts stay off
 #    (.yarnrc.yml enableScripts: false) except for the one allow-list, the root package.json "dependenciesMeta"
 #    (today sqlite3, which fetches its prebuilt native binding).
-RUN corepack yarn workspaces focus --production headless
+#    In the same RUN, prune node-gyp's own test directory: it ships a public TLS fixture key (`server.key`) that the release's secret
+#    scan flags, and the scan reads each layer on its own, so a delete in a later layer would not help (R-M5-S2 §3).
+RUN corepack yarn workspaces focus --production headless \
+	&& find /app -type d -path '*/node-gyp/test' -prune -exec rm -rf {} +
 # 2. Immutable: yarn.lock must already describe these manifests, else no image. `yarn workspaces focus` doesn't
 #    honour --immutable, so resolve again without linking and refuse any change to the lockfile. This runs after the
 #    focus because `--mode=update-lockfile` can't fetch a `file:` package into a cold cache (ENOENT on the cache zip).
