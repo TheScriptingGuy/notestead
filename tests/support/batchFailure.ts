@@ -12,9 +12,11 @@ export interface BatchResult {
 }
 
 // `api.token = …`, `sync.9.password: …`, `"password":"…"`, `masterPassword=…`: the value after a secret-named key. A quoted value is
-// consumed to its closing quote, spaces included (M5-H1 r1 M2); an unquoted one to the next space, quote, comma, `}` or `&`.
-const keyValue = /((?:token|password|passwd|secret|passphrase|masterpassword|master_password)["']?\s*[:=]\s*)(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(?!\[REDACTED\]|REDACTED\b)([^\s"',}&]+))/gi;
-const scrubKeyValue = (_m: string, key: string, dq: string | undefined, sq: string | undefined): string => {
+// consumed to its closing quote, spaces included (M5-H1 r1 M2); an unquoted one to the next space, quote, comma, `}` or `&`; a quote
+// that never closes takes the rest of the line (r2 M4).
+const keyValue = /((?:token|password|passwd|secret|passphrase|masterpassword|master_password)["']?\s*[:=]\s*)(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(?!\[REDACTED\]|REDACTED\b)([^\s"',}&]+)|(["'])[^\r\n]*)/gi;
+const scrubKeyValue = (_m: string, key: string, dq: string | undefined, sq: string | undefined, _bare: string | undefined, open: string | undefined): string => {
+	if (open !== undefined) return `${key}${open}${redacted}`;
 	if (dq !== undefined) return `${key}"${dq === redacted ? dq : redacted}"`;
 	if (sq !== undefined) return `${key}'${sq === redacted ? sq : redacted}'`;
 	return `${key}${redacted}`;
