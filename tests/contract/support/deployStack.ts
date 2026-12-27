@@ -132,8 +132,11 @@ export const renderConfig = (engine: Engine, label: string, { tunnel = false, en
 	return parse(r.stdout) as Record<string, unknown>;
 };
 
-export const up = (run: DeployRun, overlays?: Overlay[]): void => {
-	compose(run.engine, run.args(['up', '-d'], overlays), { timeoutMs: 20 * 60_000 });
+// `services`: start only these, without their dependencies (`up -d --no-deps <service>…`, the same flags in docker compose and
+// podman-compose 1.3.0). Disputes D4: podman-compose's `up -d` with no service names recreates every container of the project, the
+// throwaway server too (its accounts live in the container), so a row that made an account must restart `headless` alone.
+export const up = (run: DeployRun, overlays?: Overlay[], services: string[] = []): void => {
+	compose(run.engine, run.args(['up', '-d', ...(services.length > 0 ? ['--no-deps', ...services] : [])], overlays), { timeoutMs: 20 * 60_000 });
 };
 
 // The container of a service in this project (podman-compose: <project>_<service>_1; docker: <project>-<service>-1).

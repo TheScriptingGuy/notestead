@@ -239,6 +239,11 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 			return { status: h.status, body };
 		};
 
+		// Disputes D4: the rows restart headless alone; the server (and the account in it), listener and web must stay the same containers.
+		const kept = ['server', 'listener', 'web'];
+		let keptIds: Record<string, string> = {};
+		const keptIdsOf = (r: DeployRun): Record<string, string> => Object.fromEntries(kept.map(s => [s, sh('podman', ['inspect', '--format', '{{.Id}}', containerOf(r, s)]).stdout.trim()]));
+
 		beforeAll(async () => {
 			requireOverlay('e2ee');
 			run = prepareRun('podman', 'e2ee', { JOPLIN_USERNAME: email, NST_JOPLIN_PASSWORD: password, NST_E2EE_MASTER_PASSWORD: master }, { overlays: ['e2ee'] });
@@ -264,13 +269,16 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 			const line = (device.stdout ?? '').split('\n').filter(l => l.startsWith('RESULT ')).pop();
 			if (device.status !== 0 || !line) throw new Error(`the E2EE device failed (exit ${String(device.status)}): ${(device.stderr ?? '').replaceAll(password, '<pw>').replaceAll(master, '<master>').slice(-1500)}`);
 			noteId = (JSON.parse(line.slice('RESULT '.length)) as { notes: { id: string }[] }).notes[0].id;
+			keptIds = keptIdsOf(r);
 		}, 30 * minute);
 
 		afterAll(() => down(run), 10 * minute);
 
 		test('e2-n1 NEG the E2EE account on the base alone: degraded e2ee-password, /healthz 503, never ready', async () => {
 			const r = run as DeployRun;
-			up(r, []);
+			// Only headless (Disputes D4): the account the beforeAll made lives in the server container.
+			up(r, [], ['headless']);
+			expect(keptIdsOf(r)).toEqual(keptIds);
 			headless = containerOf(r, 'headless');
 			await waitFor('/healthz 503 degraded e2ee-password', async () => {
 				const h = health();
@@ -287,7 +295,8 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 			const r = run as DeployRun;
 			expect(sha256(r.overlayFiles.e2ee)).toBe(sha256(overlayFile('e2ee')));
 			podman(['rm', '-f', '-t', '10', headless]);
-			up(r, ['e2ee']);
+			up(r, ['e2ee'], ['headless']);
+			expect(keptIdsOf(r)).toEqual(keptIds);
 			headless = containerOf(r, 'headless');
 			await waitFor('headless /status is ready', async () => (fetchIn('podman', headless, 'http://127.0.0.1:8090/status').text?.includes('"state":"ready"') ? true : undefined), { timeoutMs: 15 * minute, intervalMs: 2000 });
 			const input = JSON.stringify({ requests: [{ path: `/notes/${noteId}?fields=title,body,encryption_applied` }] });
