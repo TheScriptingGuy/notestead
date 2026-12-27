@@ -8,6 +8,9 @@
 //   su03  a fork's origin (git@github.com:someone/notestead.git) also gives the canonical URL: the source offer never derives
 //         from a local remote (Q6's provisional reading).
 //   su04  NOTESTEAD_SOURCE_REPO still wins when set (a fork that publishes its own build names its own repository).
+//   su05  NEG (R-M5-S1 §6) NOTESTEAD_SOURCE_REPO that is not an https: URL without user info, query or fragment stops the build:
+//         ourRepoUrl throws, naming the variable, and never echoes a credential (http:, user:password@, ?query, #fragment, an
+//         ssh form, not a URL).
 import { afterAll, describe, expect, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -49,5 +52,24 @@ describe('M5-AC2 R-M5 §1: source.html names the canonical repository URL (unit)
 
 	test('su04 NOTESTEAD_SOURCE_REPO wins when set', () => {
 		expect(url('git@github-notestead:TheScriptingGuy/notestead.git', { NOTESTEAD_SOURCE_REPO: 'https://github.com/someone/notestead' })).toBe('https://github.com/someone/notestead');
+	});
+
+	test.each([
+		['http:', 'http://github.com/someone/notestead'],
+		['user info', 'https://someone:s3cr3t-m5s1@github.com/someone/notestead'],
+		['a query', 'https://github.com/someone/notestead?ref=main'],
+		['a fragment', 'https://github.com/someone/notestead#readme'],
+		['an ssh form', 'git@github.com:someone/notestead.git'],
+		['not a URL', 'notestead'],
+	])('su05 NEG NOTESTEAD_SOURCE_REPO with %s stops the build, naming the variable, never a credential', (what, value) => {
+		let message: string | undefined;
+		let returned: string | undefined;
+		try {
+			returned = url(`${canonical}.git`, { NOTESTEAD_SOURCE_REPO: value });
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		expect({ what, returned, threw: message !== undefined, named: message?.includes('NOTESTEAD_SOURCE_REPO') ?? false, leaks: message?.includes('s3cr3t-m5s1') ?? false })
+			.toEqual({ what, returned: undefined, threw: true, named: true, leaks: false });
 	});
 });

@@ -357,14 +357,26 @@ export const releaseLabels = (commit: string, description = `${noticeText}: an M
 	[`${labelPrefix}joplin.sync-version`]: String(pin.syncVersion),
 });
 
+// Every AC2 label key both images carry (R-M5-S1 §4: each one an ARG/LABEL pair in both Containerfiles).
+export const releaseLabelKeys = (): string[] => Object.keys(releaseLabels(fakeCommit('label-keys')));
+
 export const webRoot = 'srv/www';
 export const headlessRoot = 'app';
+
+// R-M5-S1 §5: both images carry the repository's LICENSE at /licenses/LICENSE (channels.md §11); the web image also serves the
+// bundle's copy at its web root (/srv/www/LICENSE → /LICENSE).
+export const imageLicensePath = 'licenses/LICENSE';
+
+// The image's /licenses/LICENSE: absent (null), replaced (a string or Buffer), else the repository's LICENSE.
+const licenseFiles = (license: Buffer | string | null | undefined): Record<string, Buffer | string> => (license === null ? {} : { [imageLicensePath]: license ?? repoLicense() });
 
 export interface WebImageSpec {
 	commit: string;
 	ref?: string;
 	labels?: Record<string, string | null>;
 	dist?: Record<string, Buffer | string | null>;
+	// /licenses/LICENSE (see licenseFiles).
+	license?: Buffer | string | null;
 	extraLayers?: Layer[];
 }
 
@@ -383,7 +395,7 @@ export const makeWebImage = (s: Scratch, spec: WebImageSpec): string => makeOciA
 	ref: spec.ref ?? webImageRef,
 	labels: mergeLabels(releaseLabels(spec.commit), spec.labels),
 	layers: [
-		{ files: { 'etc/caddy/Caddyfile': ':8080 {\n\troot * /srv/www\n\tfile_server\n}\n' } },
+		{ files: { 'etc/caddy/Caddyfile': ':8080 {\n\troot * /srv/www\n\tfile_server\n}\n', ...licenseFiles(spec.license) } },
 		{ files: under(webRoot, applyChanges(distBase(spec.commit), spec.dist)) },
 		...(spec.extraLayers ?? []),
 	],
@@ -394,11 +406,13 @@ export interface HeadlessImageSpec {
 	ref?: string;
 	labels?: Record<string, string | null>;
 	app?: Record<string, Buffer | string | null>;
+	// /licenses/LICENSE (see licenseFiles).
+	license?: Buffer | string | null;
 	extraLayers?: Layer[];
 }
 
+// /app holds no LICENSE: R-M5-S1 §5 places the headless image's at /licenses/LICENSE only, so hi00 proves that is enough.
 export const headlessBase = (): Record<string, Buffer | string> => ({
-	LICENSE: repoLicense(),
 	'packages/headless/bin/supervisor.ts': '// M5-S1 fixture: not the real supervisor\n',
 	'packages/mcp/package.json': `${JSON.stringify({ name: 'notestead-mcp', version: '9.9.9' })}\n`,
 });
@@ -407,7 +421,7 @@ export const makeHeadlessImage = (s: Scratch, spec: HeadlessImageSpec): string =
 	ref: spec.ref ?? headlessImageRef,
 	labels: mergeLabels(releaseLabels(spec.commit), spec.labels),
 	layers: [
-		{ files: { 'usr/local/bin/node': '#!/bin/sh\n# M5-S1 fixture: not node\n' } },
+		{ files: { 'usr/local/bin/node': '#!/bin/sh\n# M5-S1 fixture: not node\n', ...licenseFiles(spec.license) } },
 		{ files: under(headlessRoot, applyChanges(headlessBase(), spec.app)) },
 		...(spec.extraLayers ?? []),
 	],

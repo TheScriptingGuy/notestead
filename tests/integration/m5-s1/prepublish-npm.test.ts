@@ -4,9 +4,11 @@
 //   np00     control: the base tarball (notestead-mcp, AGPL LICENSE, the notice in README and description, a JS bin) passes.
 //   np-a     NEG a file byte-identical to an upstream icon fails (a), naming the file and the upstream path. np-a-ctl: a copy of a
 //            non-icon upstream file passes.
-//   np-b1    NEG no LICENSE fails (b). np-b2 NEG a LICENSE that is not the AGPL text fails (b).
+//   np-b1    NEG no LICENSE fails (b). np-b2 NEG a LICENSE that is not the AGPL text fails (b). np-b3 NEG a LICENSE only at
+//            package/docs/LICENSE fails (b): the place is package/LICENSE (R-M5-S1 §5).
 //   np-c1    NEG a README without the notice fails (c). np-c2 NEG a description without the notice fails (c).
-//   np-d1    NEG name `joplin-mcp` fails (d). np-d2 NEG name `@joplin/mcp` fails (d). np-d-ctl `notestead-mcp-for-joplin` passes.
+//   np-d1    NEG name `joplin-mcp` fails (d). np-d2 NEG name `@joplin/mcp` fails (d). np-d3 NEG `@someone/joplin-mcp` fails (d)
+//            (R-M5-S1 §9: any segment). np-d-ctl `notestead-mcp-for-joplin` passes.
 //   np-f1    NEG a bin that is a .ts file fails (f). np-f2 NEG a JS bin that imports a .ts module fails (f), naming the module.
 //   np-g1    NEG `dependencies` naming the workspace `headless` fails (g), naming it; the gate does not install it (G4).
 //   np-g2    NEG `peerDependencies` naming `web-build` fails (g).
@@ -15,7 +17,7 @@ import { afterAll, describe, expect, jest, test } from '@jest/globals';
 import { join } from 'node:path';
 import { npmScratch, yarnPack } from '../../support/npmPackage.ts';
 import {
-	fakeUpstream, findings, makeNpmTarball, npmBaseManifest, repo, runGate, scratch, upstreamArgs, verdict,
+	fakeUpstream, findings, makeNpmTarball, npmBaseManifest, repo, repoLicense, runGate, scratch, upstreamArgs, verdict,
 } from '../../support/prepublish.ts';
 import type { NpmSpec } from '../../support/prepublish.ts';
 
@@ -32,10 +34,12 @@ const negatives: { id: string; rule: string; spec: NpmSpec; names?: string[] }[]
 	{ id: 'np-a', rule: 'M5-AC1 (a)', spec: { manifest: withFiles(['assets']), files: { 'assets/logo.png': upstream.icon.bytes } }, names: ['assets/logo.png', upstream.icon.path] },
 	{ id: 'np-b1', rule: 'M5-AC1 (b)', spec: { files: { LICENSE: null } }, names: ['LICENSE'] },
 	{ id: 'np-b2', rule: 'M5-AC1 (b)', spec: { files: { LICENSE: mit } }, names: ['LICENSE'] },
+	{ id: 'np-b3', rule: 'M5-AC1 (b)', spec: { manifest: withFiles(['docs']), files: { LICENSE: null, 'docs/LICENSE': repoLicense() } }, names: ['LICENSE'] },
 	{ id: 'np-c1', rule: 'M5-AC1 (c)', spec: { files: { 'README.md': '# notestead-mcp\n\nAn MCP server.\n' } }, names: ['README'] },
 	{ id: 'np-c2', rule: 'M5-AC1 (c)', spec: { manifest: { description: 'An MCP server for notes' } }, names: ['description'] },
 	{ id: 'np-d1', rule: 'M5-AC1 (d)', spec: { manifest: { name: 'joplin-mcp' }, fileName: 'joplin-mcp-9.9.9-m5s1.tgz' }, names: ['joplin-mcp'] },
 	{ id: 'np-d2', rule: 'M5-AC1 (d)', spec: { manifest: { name: '@joplin/mcp' } }, names: ['@joplin/mcp'] },
+	{ id: 'np-d3', rule: 'M5-AC1 (d)', spec: { manifest: { name: '@someone/joplin-mcp' } }, names: ['@someone/joplin-mcp'] },
 	{ id: 'np-f1', rule: 'M5-AC1 (f)', spec: { manifest: { bin: 'cli.ts', files: ['cli.ts', 'LICENSE', 'README.md'] }, files: { 'cli.mjs': null, 'cli.ts': `#!/usr/bin/env node\nconst arg: string = process.argv[2] ?? '';\nprocess.stdout.write(arg === '--version' ? '9.9.9-m5s1\\n' : 'usage\\n');\n` } }, names: ['cli.ts'] },
 	{ id: 'np-f2', rule: 'M5-AC1 (f)', spec: { manifest: withFiles(['lib.ts']), files: { 'cli.mjs': `#!/usr/bin/env node\nimport { version } from './lib.ts';\nprocess.stdout.write(process.argv[2] === '--version' ? \`\${version}\\n\` : 'usage\\n');\n`, 'lib.ts': 'export const version: string = \'9.9.9-m5s1\';\n' } }, names: ['lib.ts'] },
 	{ id: 'np-g1', rule: 'M5-AC1 (g)', spec: { manifest: { dependencies: { headless: '0.0.0' } } }, names: ['headless'] },

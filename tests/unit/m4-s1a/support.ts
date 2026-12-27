@@ -133,6 +133,8 @@ export interface McpServerOptions {
 	budget: Budget;
 	tools?: McpTool[];
 	now?: () => number;
+	// ADR-0006 R-M5-S1 §7: required by the product (no fallback version).
+	serverVersion: string;
 }
 
 export interface McpServerHandle {
@@ -245,6 +247,8 @@ export const startMcp = async (opts: StartOptions = {}): Promise<McpUnderTest> =
 		budget,
 		tools: opts.tools === 'test' ? testTools(runs) : (opts.tools ?? []),
 		now: () => nowMs,
+		// R-M5-S1 §7: the version is required (no fallback constant); the M4 rows do not judge it.
+		serverVersion: '0.0.0-m4s1a',
 	});
 	const server = createServer((req, res) => handle.handle(req, res));
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
