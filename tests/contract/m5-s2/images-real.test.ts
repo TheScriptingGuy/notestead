@@ -14,7 +14,7 @@
 //   bl01  M5-AC20: the headless build log shows sqlite3 compiled (node-gyp building node_sqlite3) and no prebuilt download (no
 //         node-pre-gyp download line, no `/releases/download/` URL). Seam (Q8): the build stage prints install-script output inline
 //         (YARN_ENABLE_INLINE_BUILDS=1).
-//   bl02  the compiled binding loads in the image under the same hardening (M1-AC23's row stays in tests/contract/m1-s5).
+//   bl02  the compiled binding, resolved from the installed CLI (/app/packages/headless/node_modules/joplin, as M1-AC23), loads in the image under the same hardening (M1-AC23's row stays in tests/contract/m1-s5).
 //   sr01  M5-AC5 C-P3 on the real image: the BuildKit SPDX attestation inside the recipe's attested headless archive passes
 //         `check:image sbom <archive> --workspace headless --platform linux/<runner arch>` (one SBOM source, R-M5-S2 §4).
 //   sr02  the attested archives (web and headless) pass `check:image index` with one platform each (the runner's): SBOM and
@@ -155,7 +155,7 @@ describe('M5-AC4, M5-AC5, M5-AC20 the real images, built natively by the recipe 
 	});
 
 	test('bl02 the compiled sqlite3 binding loads in the hardened headless image', () => {
-		const script = "const p=require.resolve('sqlite3',{paths:['/app/node_modules/joplin','/app']});const s=require(p);new s.Database(':memory:').close(()=>process.stdout.write('sqlite3-ok\\n'))";
+		const script = "const p=require.resolve('sqlite3',{paths:['/app/packages/headless/node_modules/joplin']});const s=require(p);new s.Database(':memory:').close(()=>process.stdout.write('sqlite3-ok\\n'))";
 		const r = sh('podman', ['run', '--rm', ...hardened('headless'), '--entrypoint', 'node', headless.ref, '-e', script], 5 * 60_000, true);
 		expect({ status: r.status, out: r.stdout.trim(), stderr: r.status === 0 ? '' : r.stderr.slice(-800) }).toEqual({ status: 0, out: 'sqlite3-ok', stderr: '' });
 	});
