@@ -5,6 +5,7 @@
 // probe: the client may start this before Joplin runs. The token reaches the Data API only as the `?token=` query that
 // data-api-client builds (desktop Joplin needs it), and it is never logged.
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createDataApiClient } from '../src/data-api-client/index.ts';
 import { createRegistry } from '../src/registry.ts';
@@ -17,7 +18,23 @@ import type { StdioConfig } from '../src/stdioConfig.ts';
 const exitConfig = 64;
 
 // ADR-0006 R-M5-S7 §7: the version is the package's own, read at run time (`../package.json` is the package's manifest from `src`-level `bin/` and from `dist/`).
-const packageVersion = (): string => (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+// R-M5-S1 §7: no fallback. A manifest without a usable `version` ends the process with exit 64, naming the path. (One that is not JSON never
+// gets here: Node refuses the package scope before this code runs, plan Q12.)
+const packageVersion = (): string => {
+	const path = fileURLToPath(new URL('../package.json', import.meta.url));
+	let version: unknown;
+	try {
+		version = (JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }).version;
+	} catch (error) {
+		process.stderr.write(`notestead-mcp: cannot read a version from ${path} (${(error as NodeJS.ErrnoException).code ?? 'unreadable'}). Reinstall the package.\n`);
+		return process.exit(exitConfig);
+	}
+	if (typeof version !== 'string' || version === '') {
+		process.stderr.write(`notestead-mcp: ${path} has no "version" (a non-empty string). Reinstall the package.\n`);
+		return process.exit(exitConfig);
+	}
+	return version;
+};
 
 const usage = `notestead-mcp: the Notestead MCP server over stdio (unofficial; not affiliated with Joplin or JOPLIN SAS).
 
@@ -52,6 +69,7 @@ const handleArguments = (args: string[]): boolean => {
 const main = async (): Promise<void> => {
 	// --help, --version and a refused argument end the process once their output is flushed; the configuration is not read.
 	if (handleArguments(process.argv.slice(2))) return;
+	const version = packageVersion();
 	let config: StdioConfig;
 	try {
 		config = loadStdioConfig(process.env);
@@ -66,7 +84,7 @@ const main = async (): Promise<void> => {
 		process.stderr.write(`notestead-mcp: ${line}\n`);
 	};
 	const registry = createRegistry({ client: createDataApiClient({ timeoutMs: config.dataApiTimeoutSeconds * 1000 }), passthrough: false, dataApi, log, allowRemoteLinks: config.allowRemoteLinks, timezone: config.timezone, allowPermanentDelete: config.allowPermanentDelete, maxAttachmentBytes: config.maxAttachmentBytes });
-	const server = createSdkServer({ tools: registry.tools(), readOnly: false, dataApi, log, describeRefusal: stdioDescribeRefusal(config.dataApiUrl, config.dataApiTimeoutSeconds), version: packageVersion() });
+	const server = createSdkServer({ tools: registry.tools(), readOnly: false, dataApi, log, describeRefusal: stdioDescribeRefusal(config.dataApiUrl, config.dataApiTimeoutSeconds), version });
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
 	// stdin ends: finish the answers in flight, then leave (a client closes its pipe once it has sent its last request).

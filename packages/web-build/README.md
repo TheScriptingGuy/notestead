@@ -19,7 +19,7 @@ scripts from `packages/web-build`. `--pin <file>` defaults to `upstream/joplin-v
 | `import <artifact-dir> --out <dist> [--upstream <git-dir>]` | Installs a packaged artifact as a `dist/` after checking SHA256SUMS, the manifest and the tar members, and (M2-AC33) that the tarball's `source.html` agrees with the manifest's `notestead` commit and `dirty` flag (same check as `package`; our links are recognised without our repo URL). `--out` stays absent or empty on any refusal. |
 
 The overlay's own assets and their provenance are described in `overlay/README.md`.
-`source.html` takes our repository URL from the `origin` remote, or from `NOTESTEAD_SOURCE_REPO` when set.
+`source.html` names the canonical repository, `https://github.com/TheScriptingGuy/notestead`, never one derived from a local remote. A fork that publishes its own build sets `NOTESTEAD_SOURCE_REPO` (an `https:` URL with no user info, query or fragment; anything else stops the build).
 
 ## Repository checks (root scripts)
 - `corepack yarn check:pin [--pin <file>] [--lockfile <file>] [--headless-manifest <file>]`: the pin schema, `yarn.lock` against the pin (CLI version, lockstep minor, every `joplin`/`@joplin/*` entry resolved from the npm registry as `<name>@npm:<version>`), and `packages/headless/package.json` depending on `joplin` at exactly `cli.version`.

@@ -156,7 +156,8 @@ export interface Harness {
 	// For afterEach.
 	cleanup: () => Promise<void>;
 	// Boots expecting a refusal (configuration error): returns the exit codes, log and whether a CLI command ran.
-	bootRefused: (env: Record<string, string>, masterSecret?: string | null, secrets?: Record<string, string>) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
+	// `options`: extra runSupervisor options (seams), as BootOptions.options (M5-S1: mcpPackageJsonPath).
+	bootRefused: (env: Record<string, string>, masterSecret?: string | null, secrets?: Record<string, string>, options?: Record<string, unknown>) => Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }>;
 }
 
 // The secret files' values (the sync password file ends with one newline, which the supervisor strips).
@@ -275,7 +276,7 @@ export const makeHarness = (prefix: string): Harness => {
 		return ctx;
 	};
 
-	const bootRefused = async (env: Record<string, string>, masterSecret?: string | null, secrets?: Record<string, string>): Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }> => {
+	const bootRefused = async (env: Record<string, string>, masterSecret?: string | null, secrets?: Record<string, string>, options: Record<string, unknown> = {}): Promise<{ exits: number[]; lines: string[]; cliStarts: number; returned: boolean }> => {
 		const { secretsDir, profileDir } = prepare(masterSecret, secrets);
 		const lines: string[] = [];
 		const exits: number[] = [];
@@ -294,7 +295,8 @@ export const makeHarness = (prefix: string): Harness => {
 			pid: 4242,
 			write: line => lines.push(line),
 			exit: code => exits.push(code),
-		});
+			...options,
+		} as ExpectedOptions);
 		if (s) sup = s;
 		await advance(1_000);
 		return { exits, lines, cliStarts: cli.starts().length, returned: s !== null };

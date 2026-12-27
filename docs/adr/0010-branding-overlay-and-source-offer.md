@@ -42,7 +42,7 @@
 - **Pre-publish gate.** These preconditions are acceptance criteria of M5 and are checked by the ci-cd-specialist's pre-publish checklist:
   - the user has decided the public name and it isn't a bare "Joplin …" (decided: Notestead; the user's EUIPO TMview check is still open)
   - no upstream icon hash in any artifact
-  - `LICENSE` inside the images and the npm tarball
+  - `LICENSE` inside the images and the npm tarball *(and, by ADR-0006 R-M5-S1 §5, at the bundle tarball's root; images at `/licenses/LICENSE`)*
   - `source.html`/`/source` and the OCI `org.opencontainers.image.source` label point to the exact commits
   - an "unofficial, not affiliated with Joplin / JOPLIN SAS" notice in the README and in every listing
 

@@ -15,47 +15,27 @@ export const ourSource = (repoRoot: string): OurSource => {
 	return { commit, dirty };
 };
 
-// The browsable https URL of a git remote, without credentials or a trailing ".git". Accepts https/http URLs,
-// ssh://host/path and scp-like "user@host:path". Returns null for anything else (for example a local path).
-export const publicRepoUrl = (remote: string): string | null => {
-	const trimmed = remote.trim();
-	const scpLike = /^[\w.-]+@([\w.-]+):(?!\/)(.+)$/.exec(trimmed);
-	let host: string;
-	let path: string;
-	if (scpLike) {
-		host = scpLike[1];
-		path = `/${scpLike[2]}`;
-	} else {
-		let url: URL;
-		try {
-			url = new URL(trimmed);
-		} catch {
-			return null;
-		}
-		if (!['https:', 'http:', 'ssh:'].includes(url.protocol) || url.hostname === '') return null;
-		// Drops user:password@ and the port of ssh URLs; keeps an explicit https port.
-		host = url.protocol === 'ssh:' ? url.hostname : url.host;
-		path = url.pathname;
-	}
-	path = path.replace(/\/+$/, '').replace(/\.git$/, '');
-	if (path === '' || path === '/') return null;
-	return `https://${host}${path}`;
-};
+// The repository the source offer (source.html) names. Never derived from a local remote: the maintainer's checkout may use an SSH alias
+// host, and a fork's remote must not change what a release offers (ADR-0006 R-M5-S1 §6).
+export const canonicalRepoUrl = 'https://github.com/TheScriptingGuy/notestead';
 
-// Our repository's public URL: NOTESTEAD_SOURCE_REPO if set, otherwise the `origin` remote of `repoRoot`.
-export const ourRepoUrl = (repoRoot: string, env: NodeJS.ProcessEnv = process.env): string => {
+// Our repository's public URL: NOTESTEAD_SOURCE_REPO if set (https only, no user info, query or fragment), otherwise the canonical URL.
+// `repoRoot` is kept for the callers' signature; the URL no longer depends on it.
+export const ourRepoUrl = (_repoRoot: string, env: NodeJS.ProcessEnv = process.env): string => {
 	const configured = env.NOTESTEAD_SOURCE_REPO;
-	let remote = configured;
-	if (remote === undefined || remote.trim() === '') {
-		try {
-			remote = git(repoRoot, ['remote', 'get-url', 'origin']).toString();
-		} catch {
-			throw new Error(`cannot determine this repository's public URL for the source offer: ${repoRoot} has no "origin" remote. Set NOTESTEAD_SOURCE_REPO=https://…`);
-		}
+	if (configured === undefined || configured.trim() === '') return canonicalRepoUrl;
+	const refuse = (why: string): Error => new Error(`cannot use NOTESTEAD_SOURCE_REPO as the public repository URL for the source offer: ${why}. Set it to https://host/path with no user info, query or fragment, or unset it.`);
+	let url: URL | undefined;
+	try {
+		url = new URL(configured.trim());
+	} catch {
+		url = undefined;
 	}
-	const url = publicRepoUrl(remote);
-	if (url === null) {
-		throw new Error(`cannot use ${configured ? 'NOTESTEAD_SOURCE_REPO' : 'the "origin" remote'} as the public repository URL for the source offer (got a non-http(s)/ssh location). Set NOTESTEAD_SOURCE_REPO=https://…`);
-	}
-	return url;
+	if (!url) throw refuse('it is not a URL');
+	if (url.protocol !== 'https:') throw refuse('it is not an https: URL');
+	if (url.username !== '' || url.password !== '') throw refuse('it carries user info');
+	if (url.search !== '' || url.hash !== '' || configured.includes('?') || configured.includes('#')) throw refuse('it carries a query or fragment');
+	const path = url.pathname.replace(/\/+$/, '').replace(/\.git$/, '');
+	if (path === '' || path === '/') throw refuse('it has no repository path');
+	return `https://${url.host}${path}`;
 };

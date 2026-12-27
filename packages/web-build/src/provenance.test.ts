@@ -1,31 +1,24 @@
-import { ourRepoUrl, ourSource, publicRepoUrl } from './provenance.ts';
+import { canonicalRepoUrl, ourRepoUrl, ourSource } from './provenance.ts';
 import { removeTempDirs, repoRoot, tempDir } from './testing/fixtures.ts';
 import { git } from './upstreamCopy.ts';
 
 describe('provenance', () => {
 	afterAll(removeTempDirs);
 
-	test.each([
-		['https://github.com/owner/repo.git', 'https://github.com/owner/repo'],
-		['https://user:secret@github.com/owner/repo.git/', 'https://github.com/owner/repo'],
-		['git@github.com:owner/repo.git', 'https://github.com/owner/repo'],
-		['ssh://git@github.com:22/owner/repo.git', 'https://github.com/owner/repo'],
-		['https://git.example.org:8443/group/sub/repo', 'https://git.example.org:8443/group/sub/repo'],
-	])('turns the remote %s into %s without credentials', (remote, expected) => {
-		expect(publicRepoUrl(remote)).toBe(expected);
-	});
-
-	test.each(['/srv/git/repo.git', 'file:///srv/git/repo.git', 'https://github.com/', ''])('has no public URL for %j', remote => {
-		expect(publicRepoUrl(remote)).toBeNull();
-	});
-
-	test('prefers NOTESTEAD_SOURCE_REPO, and explains how to fix a repository without a usable remote', () => {
-		expect(ourRepoUrl(repoRoot, { NOTESTEAD_SOURCE_REPO: 'https://example.org/ours.git' })).toBe('https://example.org/ours');
+	test('names the canonical repository, whatever the local origin is', () => {
 		const bare = tempDir('no-remote');
 		git(bare, ['init', '--quiet']);
-		expect(() => ourRepoUrl(bare, {})).toThrow('has no "origin" remote. Set NOTESTEAD_SOURCE_REPO');
-		git(bare, ['remote', 'add', 'origin', '/srv/local/path']);
-		expect(() => ourRepoUrl(bare, {})).toThrow('cannot use the "origin" remote');
+		expect(ourRepoUrl(bare, {})).toBe(canonicalRepoUrl);
+		git(bare, ['remote', 'add', 'origin', 'git@github-alias:someone/else.git']);
+		expect(ourRepoUrl(bare, {})).toBe(canonicalRepoUrl);
+	});
+
+	test('takes NOTESTEAD_SOURCE_REPO when it is a plain https URL, dropping a trailing .git', () => {
+		expect(ourRepoUrl(repoRoot, { NOTESTEAD_SOURCE_REPO: 'https://example.org/ours.git' })).toBe('https://example.org/ours');
+	});
+
+	test.each(['http://example.org/ours', 'https://u:p@example.org/ours', 'https://example.org/ours?x=1', 'https://example.org/ours#f', 'https://example.org/', 'git@example.org:ours.git', 'nope'])('refuses NOTESTEAD_SOURCE_REPO=%j', value => {
+		expect(() => ourRepoUrl(repoRoot, { NOTESTEAD_SOURCE_REPO: value })).toThrow('NOTESTEAD_SOURCE_REPO');
 	});
 
 	test('reads our commit as a full SHA', () => {

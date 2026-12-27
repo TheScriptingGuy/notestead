@@ -13,9 +13,27 @@ FROM docker.io/library/caddy:2.11.6-alpine@sha256:d44355d3c2149dc580ce2cac735955
 # no-new-privileges, executing such a binary fails; we only listen on unprivileged ports, so remove it.
 RUN setcap -r /usr/bin/caddy
 
+# Release labels (ADR-0006 R-M5-S1 §4, addendum Q11). Every value comes from the one CI recipe (packaging/images/) as a build argument;
+# no ARG has a default, so a build without the recipe leaves a label empty and the pre-publish gate fails it. They come after FROM, so
+# they override the base image's labels.
+ARG IMAGE_SOURCE IMAGE_REVISION IMAGE_LICENSES IMAGE_VERSION IMAGE_DESCRIPTION JOPLIN_WEB_REF JOPLIN_WEB_TAG JOPLIN_CLI_VERSION JOPLIN_MINOR JOPLIN_SERVER_TESTED JOPLIN_SYNC_VERSION
+LABEL "org.opencontainers.image.source"="${IMAGE_SOURCE}" \
+	"org.opencontainers.image.revision"="${IMAGE_REVISION}" \
+	"org.opencontainers.image.licenses"="${IMAGE_LICENSES}" \
+	"org.opencontainers.image.version"="${IMAGE_VERSION}" \
+	"org.opencontainers.image.description"="${IMAGE_DESCRIPTION}" \
+	"io.github.thescriptingguy.notestead.joplin.web-ref"="${JOPLIN_WEB_REF}" \
+	"io.github.thescriptingguy.notestead.joplin.web-tag"="${JOPLIN_WEB_TAG}" \
+	"io.github.thescriptingguy.notestead.joplin.cli-version"="${JOPLIN_CLI_VERSION}" \
+	"io.github.thescriptingguy.notestead.joplin.minor"="${JOPLIN_MINOR}" \
+	"io.github.thescriptingguy.notestead.joplin.server-tested"="${JOPLIN_SERVER_TESTED}" \
+	"io.github.thescriptingguy.notestead.joplin.sync-version"="${JOPLIN_SYNC_VERSION}"
+
 COPY --chmod=0444 Caddyfile tool-on.caddy tool-off.caddy /etc/caddy/
 COPY --chmod=0555 notestead-web-entrypoint.sh /usr/local/bin/notestead-web-entrypoint
 COPY --from=dist --chown=0:0 . /srv/www/
+# The AGPL-3.0-or-later text (R-M5-S1 §5): the bundle's own copy is also served at /LICENSE; this is the conventional image location.
+COPY --from=dist --chown=0:0 --chmod=0444 LICENSE /licenses/LICENSE
 # The opt-in plugin repackager's page and its "turned off" page (ADR-0011): our own static files, not part of the upstream bundle.
 COPY --chown=0:0 tool/ /srv/tool/
 RUN chmod -R go-w,a+rX /srv/tool

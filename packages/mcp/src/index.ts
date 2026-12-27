@@ -40,8 +40,8 @@ export interface McpServerOptions {
 	// result with `{synced, next_sync_eta}`; without it (stdio) there is neither.
 	sync?: McpSync;
 	now?: () => number;
-	// The version `initialize` reports (ADR-0006 R-M5-S7 §12, C-S7-1): the supervisor reads notestead-mcp's package.json once at start. Absent: `serverVersion`.
-	serverVersion?: string;
+	// The version `initialize` reports (ADR-0006 R-M5-S7 §12, C-S7-1): the supervisor reads notestead-mcp's package.json once at start. Required and non-empty: there is no fallback version (ADR-0006 R-M5-S1 §7).
+	serverVersion: string;
 }
 
 export interface McpSync {
@@ -117,6 +117,7 @@ const readBody = (req: IncomingMessage, res: ServerResponse, cap: number): Promi
 const knownMethods = new Set(['initialize', 'ping', 'tools/list', 'tools/call']);
 
 export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
+	if (typeof options.serverVersion !== 'string' || options.serverVersion === '') throw new Error('createMcpServer: serverVersion is required (a non-empty string)');
 	const { config, budget } = options;
 	const now = options.now ?? Date.now;
 	const s2 = createRegistry({ client: createDataApiClient(), passthrough: options.passthrough ?? true, dataApi: options.dataApi, log: options.log, allowRemoteLinks: config.allowRemoteLinks === true, timezone: config.timezone, allowPermanentDelete: config.allowPermanentDelete === true, maxAttachmentBytes: config.maxAttachmentBytes });

@@ -403,6 +403,8 @@ export const startS2 = async (opts: S2Options = {}): Promise<S2UnderTest> => {
 		config: { token, allowedOrigins: [allowedOrigin], readOnly: opts.readOnly ?? false, callsPerMinute: 1000, writesPerMinute: opts.writesPerMinute ?? 1000, ...(opts.allowRemoteLinks === undefined ? {} : { allowRemoteLinks: opts.allowRemoteLinks }), ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }), ...(opts.allowPermanentDelete === undefined ? {} : { allowPermanentDelete: opts.allowPermanentDelete }), ...(opts.maxAttachmentBytes === undefined ? {} : { maxAttachmentBytes: opts.maxAttachmentBytes }) },
 		log: (line: string) => lines.push(line),
 		budget: { tryReserve: () => true, release: () => undefined, inFlight: () => 0 },
+		// ADR-0006 R-M5-S1 §7: the version is required (no fallback constant); the M4 rows do not judge it (M5-S1 D1).
+		serverVersion: '0.0.0-m4s2',
 		...(opts.passthrough === undefined ? {} : { passthrough: opts.passthrough }),
 		...(opts.tools ? { tools: opts.tools } : {}),
 		...(opts.describeRefusal ? { describeRefusal: opts.describeRefusal } : {}),

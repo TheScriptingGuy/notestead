@@ -1,0 +1,5 @@
+{
+	"//": "M5-S1 sf04 (docs/test-plans/M5-S1.md; ADR-0006 R-M5-S1 §7): type-checks version-required.ts alone. tests/fixtures/** is outside the root tsconfig, so `corepack yarn lint` does not see this file's deliberate @ts-expect-error lines; tests/unit/m5-s1/server-factories.test.ts runs tsc on this project.",
+	"extends": "../../../tsconfig.base.json",
+	"include": ["version-required.ts"]
+}

@@ -4,6 +4,7 @@
 	"include": [
 		"packages/*/src/**/*.ts",
 		"packages/*/bin/**/*.ts",
+		"packaging/**/*.ts",
 		"tests/**/*.ts",
 		"*.config.ts"
 	],

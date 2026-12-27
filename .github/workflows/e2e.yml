@@ -67,14 +67,15 @@ jobs:
           echo "web.tag: $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      # The same path and key as web-bundle.yml's save step: a hit is the bundle T90 built and verified for this pin and
-      # this packages/web-build.
+      # The same path and key as web-bundle.yml's save step: a hit is the bundle T90 built and verified for this pin, this
+      # packages/web-build and this commit. The commit is in the key because the bundle records it (source.html, bundle-manifest.json),
+      # and M5-S1's rc01 to rc03 require the image's revision label, the bundle's commit and the served source page to be one commit.
       - name: Restore the bundle cached by web-bundle.yml (ADR-0001)
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/web-bundle-out
-          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}
+          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}-${{ github.sha }}
 
       - name: Disk space for the upstream build (~13 GB under the work dir)
         if: steps.cache.outputs.cache-hit != 'true'
@@ -138,7 +139,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/web-bundle-out
-          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}
+          key: web-bundle-${{ hashFiles('upstream/joplin-version.json') }}-${{ hashFiles('packages/web-build/**', '!packages/web-build/node_modules/**') }}-${{ github.sha }}
 
       - name: T90 job summary
         if: always() && steps.t90.outcome != 'skipped'
@@ -281,6 +282,14 @@ jobs:
           mkdir -p test-results/contract
           # shellcheck disable=SC2046 # one path per word: the list is the argument list
           corepack yarn test:contract --verbose --runTestsByPath $(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}") --json --outputFile=test-results/contract/jest-results.json
+
+      # M5-S1 (rc01 to rc03): the contract rows save the release images as OCI archives under test-results/contract/m5-s1/ for the
+      # pre-publish gate. They are hundreds of MB of image layers, not result evidence: they stay out of the upload gate's scan and the
+      # artifact. The rows' logs and the Jest JSON stay.
+      - name: Remove the saved image archives (not result evidence)
+        id: drop-image-archives
+        if: always()
+        run: find test-results -name '*.oci.tar' -delete
 
       # C1-R2: after every test step, whatever happened (failure, timeout, cancellation). Exit 0 = safe to upload.
       - name: Upload gate (redaction finished, no throwaway passwords)
