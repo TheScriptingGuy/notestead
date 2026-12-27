@@ -25,7 +25,7 @@ import { request } from '../support/http.ts';
 import { nodeImage, podman, repoRoot, waitFor, webImageInfo } from '../support/podman.ts';
 import { headlessImage } from '../support/headless.ts';
 import { dataApiPortExecArgs } from '../../support/dataApiPort.ts';
-import { compose, containerOf, deployFile, down, networkOf, prepareRun, sha256, up } from '../support/deployStack.ts';
+import { compose, containerOf, deployFile, down, networkOf, prepareRun, requireDeployFile, sha256, up } from '../support/deployStack.ts';
 import type { DeployRun, Engine } from '../support/deployStack.ts';
 
 jest.setTimeout(30 * 60_000);
@@ -197,6 +197,9 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 		afterAll(() => down(run), 10 * minute);
 
 		test('ds02 docker compose: web serves / on 127.0.0.1, headless is ready', async () => {
+			// Fail fast, before minutes of image transfer: the file must exist and docker must be there (CI's runners).
+			requireDeployFile();
+			compose('docker', ['version']);
 			// The images under test exist in podman; docker gets the same ones.
 			for (const image of [webImageInfo().image, headlessImage()]) {
 				const saved = spawnSync('sh', ['-c', 'podman save "$1" | docker load', 'nst', image], { encoding: 'utf8', timeout: 10 * minute, killSignal: 'SIGKILL' });
