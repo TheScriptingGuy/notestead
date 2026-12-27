@@ -2,11 +2,13 @@
 // `version` from notestead-mcp's package.json (seam W8 `mcpPackageJsonPath`, R-M5-S7 §12), it exits 64 before any CLI start, the
 // line naming the path. "Invalid": no file, not JSON, or a `version` that is not a non-empty string. There is no fallback version.
 // The real supervisor under the M3-S6 harness (bootRefused for the refusals, as mo04/mo07; bootServing for the control). The
-// MCP endpoint is on (an `mcp_token` secret) in every row.
+// MCP endpoint is on (an `mcp_token` secret) in every row but ht-sv06.
 //   ht-sv03  NEG a path that does not exist: exit 64, no CLI start, runSupervisor returns no supervisor (no /mcp listener); a line
 //            names the path; no line holds the mcp_token.
 //   ht-sv04  NEG a package.json without `version`, with a number, with an empty string, and one that is not JSON: the same.
 //   ht-sv05  control: a readable package.json serves; initialize reports exactly its version; no exit.
+//   ht-sv06  control (R-M5-S1 addendum Q13): MCP off (no mcp_token), the same broken manifests (missing, not JSON): the supervisor
+//            never reads it, starts, reaches serving and answers /healthz 200; no exit.
 // ht-sv-c (tests/contract/m4-s1a/mcp-http.test.ts) is the image-level proof.
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -62,5 +64,15 @@ describe('C-S7-4 R-M5-S1 §7: an unreadable or invalid notestead-mcp package.jso
 		const r = await call(b.ctx, { method: 'POST', path: '/mcp', headers: mcpHeaders(token), body: rpc('initialize', initializeParams) });
 		const version = r.status === 200 ? (rpcResult(r).serverInfo as { version?: unknown } | undefined)?.version : r.text.slice(0, 300);
 		expect({ status: r.status, version, exits: b.ctx.exits.length }).toEqual({ status: 200, version: '9.8.7-m5s1', exits: 0 });
+	});
+
+	test.each([
+		['missing', null],
+		['not JSON', 'not json\n'],
+	])('ht-sv06 control: with MCP off, a %s package.json is never read; the supervisor serves /healthz', async (_what, content) => {
+		const path = content === null ? join(tmpdir(), `nst-m5s1-no-such-dir-${process.pid}`, 'package.json') : tempFile(content);
+		const b = await bootServing(g, { options: { mcpPackageJsonPath: path } });
+		const health = await b.ctx.healthz();
+		expect({ state: b.ctx.state(), healthz: health.status, exits: b.ctx.exits.length }).toEqual({ state: 'serving', healthz: 200, exits: 0 });
 	});
 });

@@ -2,8 +2,8 @@
 // stage (after the last FROM, so our labels override the base image's), and no ARG has a default that could look valid (an empty
 // value leaves the label empty, and the gate fails it). The values come from the one CI recipe (G6, packaging/images/).
 // The label keys are ADR-0006's "Artifact names and versioning" list (org.opencontainers.image.{source,revision,licenses,version,
-// description} and <prefix>joplin.{web-ref,web-tag,cli-version,minor,server-tested,sync-version}); plan Q11 asks the architect to
-// confirm them against §4's shorter wording.
+// description} and <prefix>joplin.{web-ref,web-tag,cli-version,minor,server-tested,sync-version}): eleven, final by the R-M5-S1
+// addendum (Q11; §4's three other names are void).
 //   ct00  the parser's own controls: a well-formed final stage passes; an ARG with a default, a global ARG default inherited by a
 //         bare stage ARG, a literal LABEL value, a label only in an earlier stage, and a missing label are each reported.
 //   ct01  deploy/web/Containerfile declares every AC2 label as an ARG/LABEL pair in its final stage, no ARG defaulted.
