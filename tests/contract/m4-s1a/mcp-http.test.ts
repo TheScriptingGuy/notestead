@@ -6,6 +6,7 @@
 //   main  a plain account, MCP_ALLOWED_ORIGINS=https://notes.example.test, the default rate limits.
 //     ac1-http     the SDK client: initialize, tools/list and ping succeed over streamable HTTP with the bearer token. Raw:
 //                  initialize → 200 application/json (not an SSE stream), no Mcp-Session-Id (stateless); tools/list → 200 JSON.
+//     ht-sv-c      (C-S7-4, M5-S1) raw initialize reports serverInfo.version equal to packages/mcp/package.json's version.
 //     ac2-auth     NEG no Authorization, a wrong token of the same length, a Basic credential and the token as ?token= → 401.
 //                  Control (the AC's NEG): the correct token without Origin → 200.
 //     ac2-origin   NEG Origin https://evil.example with the correct token → 403. Control: the allow-listed Origin → 200.
@@ -21,12 +22,12 @@
 //                Control: both logs have the supervisor's `ready:` line.
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { createHash, randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { largeBody } from '../../e2e/support/noteBodies.ts';
 import { createBack, createUser, headlessImage, removeBack, scrub, startObserver, stopContainer, waitForReady } from '../support/headless.ts';
 import type { Back, Headless, HeadlessStack, Secret, User } from '../support/headless.ts';
-import { createStack, teardownStack } from '../support/podman.ts';
+import { createStack, repoRoot, teardownStack } from '../support/podman.ts';
 import type { Stack } from '../support/podman.ts';
 import { readApiToken } from '../m3-s4/support.ts';
 import { direct, directJson, makeGatewayToken, removeDir, startGatewayHeadless, startGatewayStack, stopKeepingLog, tempDir } from '../m3-s6/support.ts';
@@ -120,6 +121,16 @@ describe('M4-S1a the MCP endpoint at headless:8090/mcp (contract)', () => {
 			expect((JSON.parse(raw.body ?? '{}') as { result?: { protocolVersion?: unknown } }).result?.protocolVersion).toEqual(expect.any(String));
 			expect({ status: list.status, json: /^application\/json/i.test(list.headers?.['content-type'] ?? ''), tools: Array.isArray((JSON.parse(list.body ?? '{}') as { result?: { tools?: unknown } }).result?.tools) }).toEqual({ status: 200, json: true, tools: true });
 			expect({ ok: sdk.ok, error: sdk.error, tools: Array.isArray(sdk.tools), ping: sdk.ping }).toEqual({ ok: true, error: undefined, tools: true, ping: {} });
+		}, 10 * minute);
+
+		// C-S7-4 (M5-S7 O1; docs/test-plans/M5-S1.md): the image's entry point passes notestead-mcp's package.json to the supervisor
+		// (R-M5-S7 §12, W8), and the HTTP MCP reports its version: in the image, not only under Jest (ht-sv01).
+		test('ht-sv-c: initialize over the image\'s /mcp reports serverInfo.version equal to packages/mcp/package.json\'s version', () => {
+			const expected = (JSON.parse(readFileSync(join(repoRoot, 'packages', 'mcp', 'package.json'), 'utf8')) as { version: string }).version;
+			const [raw] = run([step(hs, rpc('initialize', initializeParams), headers(mcpToken.value))]) as [HttpResult];
+			expectMcp(raw);
+			const version = (JSON.parse(raw.body ?? '{}') as { result?: { serverInfo?: { version?: unknown } } }).result?.serverInfo?.version;
+			expect({ status: raw.status, version }).toEqual({ status: 200, version: expected });
 		}, 10 * minute);
 
 		test('ac2-auth: NEG no, wrong, Basic and query tokens → 401; control: the correct token without Origin → 200', () => {
