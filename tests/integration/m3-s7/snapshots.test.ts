@@ -374,7 +374,9 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		const target = join(dir, 'sync-target');
 		mkdirSync(target);
 		mkdirSync(profileDir, { mode: 0o700 });
-		const syncConfig = ['config sync.target 2', `config sync.2.path ${target}`];
+		// trackLocation off first: no geolocation call from mknote, so nothing saves a note again during the batch's sync (see
+		// geolocationLines). It is in settings.json, so the snapshot and the restored profile keep it.
+		const syncConfig = ['config trackLocation 0', 'config sync.target 2', `config sync.2.path ${target}`];
 		// The old image's profile, made by the pinned CLI: a notebook, note A, synced.
 		const made = realBatch(profileDir, [...syncConfig, 'mkbook nstm3s7', 'use nstm3s7', 'mknote "nstm3s7 note A"', 'sync']);
 		expectBatchOk('ac14-i05 the old image makes its profile', made, []);
