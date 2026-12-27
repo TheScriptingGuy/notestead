@@ -11,7 +11,7 @@
 //         `Authorization: Bearer …` and bare in an error line; a sync password as `sync.9.password = …` and as JSON "password":"…";
 //         a known E2EE master password bare in a line; (r1 M1) a token glued to a word character (`token_<hex>`, `x<hex>`,
 //         `<hex>_suffix`); (r1 M2) a quoted password with spaces, in JSON and as key="…"; (r1 M3) a lone `bearer <value>`. None of
-//         the values (nor any word of a spaced password) appears; the non-secret context does (SQLITE_NOTADB, the route, the title).
+//         the values (nor any word of a spaced password) appears; (r2 M4) a spaced value behind an unterminated `"` or `'`; the non-secret context does (SQLITE_NOTADB, the route, the title).
 //   bf03  control: exit 0 gives no tail, so a passing row carries no CLI output.
 //   bf04  a killed run (code null) says so and still carries the tail.
 //   bf05  the tail is cut after scrubbing, line by line: a run whose last line is only a bare token shows the redaction marker there.
@@ -45,6 +45,8 @@ describe('M5-H1 the realBatch failure diagnostic (unit, harness)', () => {
 		// M5-H1 r1 M2: a quoted password with spaces, in JSON and as key="…".
 		const mid = { jsonWord: hex(4), quotedWord: hex(4) };
 		const spaced = { json: `nst json ${mid.jsonWord} pass`, quoted: `nst quoted ${mid.quotedWord} pass` };
+		// M5-H1 r2 M4: a spaced value behind a quote that never closes, in both quote forms (the rest of the line is the value).
+		const open = { dqWord: hex(4), sqWord: hex(4) };
 		const bearerValue = `nst-bearer-${hex(8)}`;
 		const masterPassword = `nst-master-${hex(8)}`;
 		const out = [
@@ -60,6 +62,8 @@ describe('M5-H1 the realBatch failure diagnostic (unit, harness)', () => {
 			JSON.stringify({ path: 'sync.9', password: syncPassword }),
 			JSON.stringify({ path: 'sync.10', password: spaced.json }),
 			`sync.11.password="${spaced.quoted}" saved`,
+			`sync.12.password="nst open ${open.dqWord} pass`,
+			`e2ee.password='nst open ${open.sqWord} pass`,
 			`retrying with bearer ${bearerValue}`,
 			`Decrypting with ${masterPassword} failed`,
 			'Note: nstm3s7 note A',
@@ -67,7 +71,7 @@ describe('M5-H1 the realBatch failure diagnostic (unit, harness)', () => {
 		const secrets: KnownSecret[] = [{ label: 'E2EE_MASTER_PASSWORD', value: masterPassword }];
 		const tail = batchTail({ code: 1, out }, secrets);
 		// A spaced password leaks if any of its words does: its middle words are unique, so they stand for the rest.
-		const values = { token, tokenPrefix: token.slice(0, 16), ...glued, syncPassword, ...spaced, ...mid, bearerValue, masterPassword };
+		const values = { token, tokenPrefix: token.slice(0, 16), ...glued, syncPassword, ...spaced, ...mid, ...open, bearerValue, masterPassword };
 		const leaked = Object.entries(values).filter(([, v]) => tail.includes(v)).map(([k]) => k);
 		expect({
 			leaked,
