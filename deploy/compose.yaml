@@ -2,9 +2,9 @@
 # Read deploy/README.md first. Copy deploy/.env.example to `.env` next to this file and fill it in, then put your secrets in
 # ./secrets/<name> (one file each, no trailing text; `chmod 444`, in a `chmod 700` folder):
 #   joplin_password        your Joplin Server password (the account named by JOPLIN_USERNAME)
-#   e2ee_master_password   your E2EE master password (the stack expects an E2EE account)
+#   e2ee_master_password   your E2EE master password (only with compose.e2ee.yaml, below)
 #   cf_tunnel_token        only with the `tunnel` profile: the token of your own Cloudflare Tunnel
-# Start:  podman compose up -d        or        docker compose up -d        (add `--profile tunnel` for the tunnel)
+# Start:  podman compose -f compose.yaml -f compose.e2ee.yaml up -d      (or docker compose; add `--profile tunnel` for the tunnel)
 #
 # Two networks, no pod. `web` is the only service that publishes a port (127.0.0.1 only) and the only one on a network with egress.
 # `headless` is on the `internal` backend network only: its sole way out is web's internal proxy to your Joplin Server, so the CLI
@@ -12,10 +12,13 @@
 # `web` has a fixed address on each network (alternative G, ADR-0012): `headless` reaches it, and the tunnel reaches it, without a
 # name lookup, which podman 4.x's DNS sometimes drops (L23). The subnets and addresses are in .env; the defaults are in 198.18.0.0/15
 # (RFC 2544 benchmarking space), which neither podman (10.88.0.0/16 and its pool 10.89.0.0 to 10.255.255.0/24) nor docker (172.16.0.0/12
-# and 192.168.0.0/16) allocates by default, and which no LAN uses. If they collide with a network you have, change all of the
+# and 192.168.0.0/16) allocates by default, and which almost no LAN uses (fake-IP DNS tools do: README). If they collide with a network you have, change all of the
 # BACKEND_SUBNET, WEB_BACKEND_ADDRESS, FRONTEND_SUBNET, WEB_FRONTEND_ADDRESS and CLOUDFLARED_ADDRESS together.
 #
-# Optional MCP (needs a token): add the overlay, `-f compose.yaml -f compose.mcp.yaml` (see README, "Publish MCP through the tunnel").
+# Overlays (each adds one secret, because a compose `file:` secret must exist when it is mounted):
+#   -f compose.e2ee.yaml   the E2EE master password: the default path, for an account with end-to-end encryption on
+#   -f compose.mcp.yaml    the MCP endpoint, with its mcp_token (README, "Publish MCP through the tunnel")
+# For example: podman compose -f compose.yaml -f compose.e2ee.yaml up -d
 
 # In a pod, `web` would reach headless's Data API on 127.0.0.1:8091 (ADR-0003 A12). podman-compose defaults to one pod per project;
 # docker compose ignores x- keys.
@@ -81,7 +84,6 @@ services:
       MCP_TIMEZONE: ${MCP_TIMEZONE:-}
     secrets:
       - joplin_password
-      - e2ee_master_password
     volumes:
       - headless-data:/data
     networks:
@@ -126,8 +128,6 @@ services:
 secrets:
   joplin_password:
     file: ./secrets/joplin_password
-  e2ee_master_password:
-    file: ./secrets/e2ee_master_password
   cf_tunnel_token:
     file: ./secrets/cf_tunnel_token
 
