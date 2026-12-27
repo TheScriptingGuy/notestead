@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule).
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -75,7 +75,7 @@
   | `web` image (Caddy + overlaid bundle) | `ghcr.io/thescriptingguy/notestead-web` (Docker Hub, Phase 2: `thescriptingguy/notestead-web`) |
   | `headless` image (supervisor + pinned CLI + MCP) | `ghcr.io/thescriptingguy/notestead-headless` (Docker Hub, Phase 2: `thescriptingguy/notestead-headless`) |
   | MCP stdio package | npm `notestead-mcp`; MCP Registry `io.github.TheScriptingGuy/notestead` (case as the GitHub login, R-M5-S7 §1) |
-  | Web-bundle tarball | `notestead-web-bundle-X.Y.Z-joplin<web tag>.tar.gz` (GitHub Releases) |
+  | Web-bundle tarball | `notestead-web-bundle-X.Y.Z-joplin<web tag>.tar.zst` (GitHub Releases; zstd, renamed at upload, R-M5-S1 §8) |
   | Repository | `TheScriptingGuy/notestead` (after the approved rename of `Joplin-Web-App`) |
   | OCI label prefix | `io.github.thescriptingguy.notestead.` |
 
@@ -383,3 +383,66 @@ These are QA's eleven questions in `docs/test-plans/M5-S7.md` (RED `d48178c`, pl
   - **Owner SE.** It must merge before M5-S3's first real `release` run (A9). M5-S3 lists it as a dependency.
   - **Rows:** QA's `ht-sv` (unit: the supervisor's `/mcp` `initialize` answers the manifest's version, with a rewritten-version control) and one assertion in M5-AC10's release smoke through `web`'s `/mcp`.
   - It may land in M5-S7 if the SE is already in the file for F3. Otherwise it is a separate small story before M5-S3.
+
+## Amendment R-M5-S1 (2026-12-27, M5-S1 rulings: the pre-publish gate)
+These are QA's ten questions in `docs/test-plans/M5-S1.md` (RED `b1e5ef7`, plan `e66b87e`). Q1–Q6, Q9 and Q10 confirm QA's provisional readings, with precisions. Q7 and Q8 change them. The product gaps QA notes are M5-S1 work, not new questions: there is no `LICENSE` in the bundle or the `web` image, and no AC2 labels on the images. The criterion edits are in `docs/backlog/M5.md`.
+
+**1. Q1: the gate lives in `packaging/checks/`, started by the root `check:prepublish`, and imports nothing from `tests/**`. Confirmed.** It may reuse product code: for example `web-build`'s `upstreamIconHashes`, which reads git, and `ourSource`. It does so only through a workspace's declared export and a declared dependency of the root manifest, never through a relative path into `packages/*/src`. That is the same rule R-M5-S7 §12's static guard applies. If `web-build` doesn't export a function the gate needs, the SE adds the export. The *judgement* (which rule fails, and why) is the gate's own code.
+
+**2. Q2: images are checked as OCI archive files (G1). Confirmed.** The release checks the exact bytes it pushes: buildx `--output type=oci,dest=…`, or `podman save --format oci-archive`. No registry or container engine is needed in the integration layer.
+
+**3. Q3: upstream hashes are read at the pin through git, as `web-build verify` already does. Confirmed.**
+- The default source is a blobless clone of `laurent22/joplin`, fetching only the blobs of rule (a)'s paths at `web.commit` from `upstream/joplin-version.json`. `--upstream-repo` and `--upstream-commit` override it.
+- Nothing upstream, and no list of hashes, is committed. A committed list would be a second source of truth for the pin.
+- The fetch is a network step of the release job, retried like C-Q10's fixture fetch (bounded, never on 404). If upstream can't be reached, the gate **fails**: `upstream unreachable: … after N attempts`. It never passes by skipping rule (a).
+
+**4. Q4: one image recipe owned by CI, with the labels declared in the Containerfiles (both, as split by owner).**
+- **SE (`deploy/web/Containerfile`, `packages/headless/Containerfile`):** each declares `ARG` + `LABEL` pairs for every AC2 label:
+  - `org.opencontainers.image.source`, `.revision`, `.licenses`, `.version` and `.description` (the unofficial notice, §5);
+  - `io.github.thescriptingguy.notestead.upstream-web-ref`, `.cli-version`, `.joplin.minor`.
+
+  An `ARG` has no default that could look valid. An empty value leaves the label empty, and the gate fails it.
+- **CI (G6, `packaging/images/`):** one recipe computes the values from one source and passes them as build arguments: `git rev-parse HEAD`, `upstream/joplin-version.json`, the release version and the canonical repo URL. The release workflow and the contract rows `rc01`–`rc03` both call it, so the rows test the release build.
+- This also settles R-M5 §1's label precedence. Our `LABEL`s come after `FROM`, so they override Caddy's. The gate checks the values, so a base label can't pass for ours.
+- **Rows:** `rc01`–`rc03` call the G6 recipe as QA assumed. No change.
+
+**5. Q5: `LICENSE` and the notice, per artifact.**
+| Artifact | `LICENSE` (AGPL-3.0-or-later, byte-equal to the repo's) | The unofficial notice |
+|---|---|---|
+| npm tarball | `package/LICENSE` | README and `description` |
+| bundle tarball | at its root (it is published alone as a release asset) | `source.html` |
+| `web` image | `/licenses/LICENSE`, plus the bundle's copy at the web root, served as `/LICENSE` | `org.opencontainers.image.description` and `source.html` |
+| `headless` image | `/licenses/LICENSE` | `org.opencontainers.image.description` |
+
+`/licenses/LICENSE` is the path channels.md §11 names. ADR-0010's list gains the bundle. **Rows:** `bu-b`, `wi-b` and `hi-b` check these paths. If QA's rows used another image path, `/licenses/LICENSE` is the one to check.
+
+**6. Q6: the source offer names `https://github.com/TheScriptingGuy/notestead`, unless `NOTESTEAD_SOURCE_REPO` is set. The gate accepts only the canonical URL. Confirmed.**
+- `NOTESTEAD_SOURCE_REPO` must be an `https:` URL with no user info, query or fragment. Anything else stops the build, naming the variable.
+- A fork that publishes configures its own gate (out of scope).
+- **Rows:** `su01`–`su04` stand.
+
+**7. Q7 (C-S7-4): an unreadable or invalid `notestead-mcp` `package.json` makes the supervisor exit 64 before any CLI start, naming the path.**
+- "Invalid" means: no file, not JSON, or a `version` that isn't a non-empty string.
+- **Why exit, not log:** the manifest is part of the same installed image as the code that reads it, and the entry point always passes its path. An unreadable one means a broken image, which should fail at once and loudly, as `mo04`'s start refusals do, not serve with a wrong version.
+- The **`0.1.0` constant is removed.** There is no fallback version anywhere: the stdio bin also exits 64 on the same condition, and `createMcpServer`/`createSdkServer` require `version` (a missing one is a type error, and an empty one throws).
+- **Rows:** `ht-sv03`–`ht-sv05` become "exit 64 before any CLI start, the message naming the path; no `/mcp` listener", with the readable manifest as the control. `ht-sv-c` stays the image-level proof.
+
+**8. Q8: the bundle stays zstd. The release asset name is set at upload by M5-S3.**
+- `web-build package` keeps writing `web-bundle-<web tag>.tar.zst`. It is what is built, verified and reproduced (R-M5 §1), and recompressing it would make a second artifact.
+- ADR-0006's table changes to `notestead-web-bundle-X.Y.Z-joplin<web tag>.tar.zst`.
+- M5-S3 renames on upload, before computing the release's `SHA256SUMS` (the bundle's inner `SHA256SUMS` names inner files, and doesn't change).
+- **Rows:** M5-S1's (d) rows judge whatever name they're given, as QA assumed. M5-S3's rows assert the table's name.
+
+**9. Q9: "bare joplin". QA's reading is confirmed, stated exactly.**
+- The values are lower-cased and split into segments:
+  - an npm name on `/`, after dropping a leading `@`, so the scope is a segment;
+  - a file name as one segment;
+  - an image reference's repository path on `/`. The registry host is excluded, and the tag and digest are not checked.
+- (d) fails when any segment **starts with** `joplin`. So `@joplin/x`, `joplin-x` and `ghcr.io/joplin-fan/x` fail, while `notestead-joplin`, `x-joplin3.7` and the tag `joplin3.7` pass.
+- **Rows:** QA's rows stand.
+
+**10. Q10: an upstream icon in any layer blob fails, even when an upper layer deletes it. Confirmed.** The blob is what is distributed and what anyone can extract. The failure names the layer digest and the path. The fix is to never add the file, not to whiteout it.
+
+**channels.md §3.5 and §5's lower-case `mcpName`:** no objection. The ci-cd-specialist corrects it to `io.github.TheScriptingGuy/notestead` in this story (R-M5-S7 §1).
+
+**Rows that change:** §7 (`ht-sv03`–`ht-sv05` → exit 64), and §5 if the image `LICENSE` path differs from `/licenses/LICENSE`. The rest stand.
