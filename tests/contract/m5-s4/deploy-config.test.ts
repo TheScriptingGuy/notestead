@@ -5,6 +5,8 @@
 //   cf02  podman compose --profile tunnel config: every rule including D5 (M5-AC13's "config inspection"): cloudflared pinned by
 //         digest, on frontend only at CLOUDFLARED_ADDRESS inside FRONTEND_SUBNET, the token by file, web trusting it.
 //   cf03  docker compose config, both renderings (M5-AC8: both engines read the file the same way).
+//   (R-M5-S4 addendum) cf01–cf03 render four combinations each: the base alone, base+compose.e2ee.yaml, base+compose.mcp.yaml, and
+//         all three; D2 expects e2ee_master_password and mcp_token mounted exactly when their overlay is in.
 //   cf05  the collision row (ADR-0006 R-M5-S4 §1, alternative G): rendered with the harness's .env subnets and addresses (not the
 //         defaults), web sits at WEB_BACKEND_ADDRESS / WEB_FRONTEND_ADDRESS, headless's JOPLIN_SERVER_URL is web's backend address, and
 //         every rule holds; rendered with no address names at all, the shipped defaults hold every rule too.
@@ -18,21 +20,28 @@ import { deployFindings, envOf, gAddressNames } from '../../support/deployCompos
 import { declaredWritable } from '../../support/m5s2.ts';
 import { repoRoot } from '../support/podman.ts';
 import { compose, prepareRun, renderConfig } from '../support/deployStack.ts';
-import type { Engine } from '../support/deployStack.ts';
+import type { Engine, Overlay } from '../support/deployStack.ts';
 
 type Obj = Record<string, unknown>;
 const writable = { web: declaredWritable(readFileSync(join(repoRoot, 'deploy', 'web', 'Containerfile'), 'utf8')), headless: declaredWritable(readFileSync(join(repoRoot, 'packages', 'headless', 'Containerfile'), 'utf8')) };
 const services = (d: Obj): Obj => (d.services ?? {}) as Obj;
 
 describe('M5-S4 deploy/compose.yaml as the engines read it (contract, config only)', () => {
-	test.each(['podman', 'docker'] as Engine[])('cf01/cf03 %s compose config without a profile: every rule, and no cloudflared', engine => {
-		const d = renderConfig(engine, `cfg-${engine}`);
-		expect({ findings: deployFindings(d, { mode: 'config', writable, tunnel: false }), cloudflared: 'cloudflared' in services(d) }).toEqual({ findings: [], cloudflared: false });
+	// R-M5-S4 addendum: the base alone, each overlay with the base, and all three files together.
+	const combos: Overlay[][] = [[], ['e2ee'], ['mcp'], ['e2ee', 'mcp']];
+	const name = (o: Overlay[]): string => ['base', ...o].join('+');
+
+	test.each(['podman', 'docker'] as Engine[])('cf01/cf03 %s compose config without a profile, for base, base+e2ee, base+mcp and all three: every rule, and no cloudflared', engine => {
+		const out = combos.map(o => {
+			const d = renderConfig(engine, `cfg-${engine}-${o.join('-') || 'base'}`, { overlays: o });
+			return { files: name(o), findings: deployFindings(d, { mode: 'config', writable, tunnel: false, e2ee: o.includes('e2ee'), mcp: o.includes('mcp') }), cloudflared: 'cloudflared' in services(d) };
+		});
+		expect(out).toEqual(combos.map(o => ({ files: name(o), findings: [], cloudflared: false })));
 	});
 
-	test.each(['podman', 'docker'] as Engine[])('cf02/cf03 %s compose --profile tunnel config: every rule including the tunnel topology (M5-AC13)', engine => {
-		const d = renderConfig(engine, `cfgt-${engine}`, { tunnel: true });
-		expect(deployFindings(d, { mode: 'config', writable, tunnel: true })).toEqual([]);
+	test.each(['podman', 'docker'] as Engine[])('cf02/cf03 %s compose --profile tunnel config, for the same four combinations: every rule including the tunnel topology (M5-AC13)', engine => {
+		const out = combos.map(o => ({ files: name(o), findings: deployFindings(renderConfig(engine, `cfgt-${engine}-${o.join('-') || 'base'}`, { tunnel: true, overlays: o }), { mode: 'config', writable, tunnel: true, e2ee: o.includes('e2ee'), mcp: o.includes('mcp') }) }));
+		expect(out).toEqual(combos.map(o => ({ files: name(o), findings: [] })));
 	});
 
 	test('cf05 the collision row: an .env with other subnets and addresses renders a valid config with them; the defaults alone are valid', () => {

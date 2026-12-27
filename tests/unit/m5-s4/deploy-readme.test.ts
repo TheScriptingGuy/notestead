@@ -11,6 +11,9 @@
 //   rd-n12 the "only JOPLIN_SERVER_URL" sentence removed: R8.   rd-n13 the fixed web addresses not named in L23: R8.
 //   rd-n14 no Service Auth policy: R10.   rd-n15 no service token: R10.   rd-n16 no claude.ai/O4 line: R10.
 //   rd-n17 no public-hostname service http://<WEB_FRONTEND_ADDRESS>:8080: R1.
+//   R-M5-S4 addendum and addendum 2: rd-n18 the first up command without compose.e2ee.yaml (R12); rd-n19 no "accounts without
+//   E2EE drop the overlay" (R12); rd-n20 no fake-IP DNS note (R13); rd-n21 no geolocation sentence (R14); rd-n22 the MCP section
+//   without compose.mcp.yaml (R10).
 //   rd-real deploy/README.md passes every rule. RED: the file doesn't exist.
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, readFileSync } from 'node:fs';
@@ -27,6 +30,12 @@ const base = [
 	'# Deploying Notestead for Joplin (unofficial)',
 	'Set `JOPLIN_SERVER_URL` to a direct address of your server, not a Cloudflare-proxied hostname.',
 	'Every front proxy in front of `web` (cloudflared, a reverse proxy) must be listed in `TRUSTED_PROXIES`.',
+	'## Start',
+	'`podman compose -f compose.yaml -f compose.e2ee.yaml up -d` starts the stack for an E2EE account.',
+	'Accounts without E2EE drop compose.e2ee.yaml; we recommend turning E2EE on.',
+	'Some proxy or VPN tools use 198.18.0.0/15 for fake-IP DNS (Clash, sing-box, Surge): if you run one, override BACKEND_SUBNET and FRONTEND_SUBNET.',
+	'## Privacy',
+	'Neither the web app nor the headless service saves geolocation with notes.',
 	'## TLS',
 	'### Cloudflare Tunnel (default)',
 	'Start with `podman compose --profile tunnel up -d`. Zone checklist: Rocket Loader off, Bot Fight Mode off.',
@@ -53,6 +62,7 @@ const base = [
 	`${l17}`,
 	'1. Set `MCP_PUBLIC=true`. 2. Create a Cloudflare Access application on `<host>/mcp` with a Service Auth policy, and a service token for Claude Code or Claude Desktop. 3. Set `access.required` on the `/mcp` ingress. 4. Add the tunnel hostname to `MCP_ALLOWED_ORIGINS` where needed.',
 	'claude.ai connectors: pending, see O4; not yet supported through the tunnel.',
+	'Add compose.mcp.yaml to your command.',
 	'## Known limitations',
 	'### L23: name lookups on podman 4 (aardvark-dns)',
 	versionLine,
@@ -80,6 +90,11 @@ const negs: [string, (t: string) => string, string, RegExp][] = [
 	['rd-n14 no Service Auth policy', t => t.replace(' with a Service Auth policy,', ','), 'R10', /Service Auth/],
 	['rd-n15 no service token', t => t.replace(' and a service token for Claude Code or Claude Desktop', ' for Claude Code or Claude Desktop'), 'R10', /service token/],
 	['rd-n16 no claude.ai/O4 line', t => t.replace(/^claude\.ai connectors: .*\n/m, ''), 'R10', /O4/],
+	['rd-n18 the first up command without the e2ee overlay', t => t.replace('`podman compose -f compose.yaml -f compose.e2ee.yaml up -d`', '`podman compose -f compose.yaml up -d`'), 'R12', /first/],
+	['rd-n19 no "drop the overlay" sentence', t => t.replace('Accounts without E2EE drop compose.e2ee.yaml; we', 'We'), 'R12', /drop/],
+	['rd-n20 no fake-IP DNS note', t => t.replace(/^Some proxy or VPN tools .*\n/m, ''), 'R13', /fake-IP/],
+	['rd-n21 no geolocation sentence', t => t.replace(/^Neither the web app .*\n/m, ''), 'R14', /geolocation/],
+	['rd-n22 the MCP section without compose.mcp.yaml', t => t.replace(/^Add compose\.mcp\.yaml to your command\.\n/m, ''), 'R10', /compose\.mcp\.yaml/],
 	['rd-n17 no public-hostname service address', t => t.replace(/^Set the public hostname's service .*\n/m, ''), 'R1', /WEB_FRONTEND_ADDRESS/],
 ];
 

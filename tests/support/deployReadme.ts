@@ -18,6 +18,11 @@
 //   R9 C-M1: every front proxy in front of web is listed in TRUSTED_PROXIES.
 //   R10 M5-AC14: "Publish MCP through the tunnel", L17 in full before the steps; R-M5-S4 §4: the Access application on `<host>/mcp`
 //      has a Service Auth policy and a service token, and claude.ai connectors are pending O4.
+//   R12 R-M5-S4 addendum D2: the first `compose … up` command shown uses compose.yaml with compose.e2ee.yaml (E2EE is the default
+//      path); the README says accounts without E2EE drop the overlay, and recommends turning E2EE on.
+//   R13 R-M5-S4 addendum D3: fake-IP DNS tools (Clash, sing-box, Surge) use 198.18.0.0/15; their users override BACKEND_SUBNET and
+//      FRONTEND_SUBNET.
+//   R14 M5-AC22: neither the web app nor the headless service saves geolocation with notes.
 //   R11 M5-AC16: what `unhealthy` means, and the advice against restart-on-unhealthy.
 
 export interface Section {
@@ -115,11 +120,23 @@ export const readmeFindings = (text: string): string[] => {
 	const mcp = section(/Publish MCP through the tunnel/i);
 	if (mcp === undefined) f.push('R10: no section "Publish MCP through the tunnel"');
 	else {
-		for (const [name, re] of [['MCP_PUBLIC=true', /MCP_PUBLIC=true/], ['a Cloudflare Access application', /Cloudflare Access/], ['/mcp', /\/mcp\b/], ['access.required', /access\.required/], ['MCP_ALLOWED_ORIGINS', /MCP_ALLOWED_ORIGINS/], ['a Service Auth policy (R-M5-S4 §4)', /Service Auth/], ['a service token (R-M5-S4 §4)', /service token/i], ['claude.ai connectors pending O4 (R-M5-S4 §4)', /claude\.ai[^.]*\bO4\b|\bO4\b[^.]*claude\.ai/]] as const) if (!re.test(mcp)) f.push(`R10: "Publish MCP through the tunnel" does not name ${name}`);
+		for (const [name, re] of [['MCP_PUBLIC=true', /MCP_PUBLIC=true/], ['a Cloudflare Access application', /Cloudflare Access/], ['/mcp', /\/mcp\b/], ['access.required', /access\.required/], ['MCP_ALLOWED_ORIGINS', /MCP_ALLOWED_ORIGINS/], ['a Service Auth policy (R-M5-S4 §4)', /Service Auth/], ['a service token (R-M5-S4 §4)', /service token/i], ['claude.ai connectors pending O4 (R-M5-S4 §4)', /claude\.ai[^.]*\bO4\b|\bO4\b[^.]*claude\.ai/], ['the MCP overlay compose.mcp.yaml (R-M5-S4 addendum)', /compose\.mcp\.yaml/]] as const) if (!re.test(mcp)) f.push(`R10: "Publish MCP through the tunnel" does not name ${name}`);
 		const l17At = mcp.indexOf(l17Opening);
 		const stepsAt = mcp.indexOf('MCP_PUBLIC=true');
 		if (l17At < 0 || (stepsAt >= 0 && l17At > stepsAt)) f.push('R10: L17 is not stated before the steps of "Publish MCP through the tunnel"');
 	}
+	// R12
+	const upCommands = text.split(/\r?\n/).filter(l => /\bcompose\b/.test(l) && /\bup\b/.test(l));
+	const first = upCommands[0];
+	if (first === undefined) f.push('R12: the README shows no `compose … up` command');
+	else if (!/-f\s+\S*compose\.yaml\s+-f\s+\S*compose\.e2ee\.yaml\b/.test(first)) f.push(`R12: the first \`compose … up\` command is not compose.yaml with compose.e2ee.yaml: ${first.trim()}`);
+	if (!/(without|no|not use|don't use|do not use)\s+E2EE[^.]*(drop|leave out|omit|without)[^.]*compose\.e2ee\.yaml|compose\.e2ee\.yaml[^.]*(without|no)\s+E2EE/i.test(all)) f.push('R12: the README does not say that accounts without E2EE drop compose.e2ee.yaml');
+	if (!/recommend[^.]*E2EE|E2EE[^.]*recommend/i.test(all)) f.push('R12: the README does not recommend turning E2EE on');
+	// R13
+	for (const [name, re] of [['198.18.0.0/15', /198\.18\.0\.0\/15/], ['Clash', /\bClash\b/], ['sing-box', /sing-box/], ['Surge', /\bSurge\b/], ['fake-IP DNS', /fake[- ]IP/i]] as const) if (!re.test(all)) f.push(`R13: the README does not name ${name} (the fake-IP DNS note)`);
+	if (!/(BACKEND_SUBNET[^.]*FRONTEND_SUBNET|FRONTEND_SUBNET[^.]*BACKEND_SUBNET)/.test(all) || !/fake[- ]IP[^.]*overrid|overrid[^.]*fake[- ]IP|198\.18\.0\.0\/15[^.]*overrid/i.test(all)) f.push('R13: the README does not tell fake-IP DNS users to override BACKEND_SUBNET and FRONTEND_SUBNET');
+	// R14
+	if (!/geo-?location/i.test(all) || !text.split(/(?<=[.!?])\s+/).some(s => /geo-?location/i.test(s) && /web app|web UI/i.test(s) && /headless/i.test(s) && /\b(neither|not|never|no)\b/i.test(s))) f.push('R14: no sentence says that neither the web app nor the headless service saves geolocation with notes');
 	// R11
 	const health = section(/unhealthy|health/i);
 	if (health === undefined) f.push('R11: no section on the healthcheck (unhealthy)');

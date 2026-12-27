@@ -17,18 +17,30 @@
 //   g01   alternative G (ADR-0006 R-M5-S4 §1): headless's JOPLIN_SERVER_URL is web's backend address from .env (WEB_BACKEND_ADDRESS),
 //         and inside headless that address answers /joplin-server/api/ping 200 {"status":"ok"}: the sync path needs no name lookup.
 //   g02   alternative G: a peer on frontend reaches the tunnel's service URL http://<WEB_FRONTEND_ADDRESS>:8080/ (200).
+//   R-M5-S4 addendum (D2 direction (a)): the base never mounts e2ee_master_password; compose.e2ee.yaml adds it.
+//   ds01 above runs the base with user1 (no E2EE). The `e2ee overlay` describe makes an E2EE account (the M1-S5 device image seeds it
+//   with a master password and a note, through web's fixed frontend address), then:
+//   e2-n1 NEG the base alone with that account: /healthz 503 {"state":"degraded","reason":"e2ee-password"}, and never ready for 60 s.
+//   e2-01 base + compose.e2ee.yaml (the copy byte-identical to deploy/compose.e2ee.yaml): ready, and the seeded note reads decrypted
+//         through the Data API (title and body).
+//   ac22-n1 (M5-AC22) NEG a `mknote` with the container's CLI on the supervisor's own profile (headless stopped; a one-off container of
+//         the same image and volume, ipwho.is pointed at a TCP stub on frontend): `trackLocation` reads false and the stub sees no
+//         connection from the CLI. Control: in the same container, after the CLI, a plain fetch of https://ipwho.is/ reaches the stub
+//         (exactly one connection), so the name and the path work.
 //   ds02  docker compose (CI): the same file comes up the same way (web 200, headless ready); the images move from podman to docker
 //         with `podman save | docker load`.
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from '../support/http.ts';
 import { nodeImage, podman, repoRoot, waitFor, webImageInfo } from '../support/podman.ts';
-import { headlessImage } from '../support/headless.ts';
+import { deviceImage, headlessImage, sessionFor } from '../support/headless.ts';
+import { direct as serverDirect } from '../support/services.ts';
+import { holdsFor } from '../../support/poll.ts';
 import { dataApiPortExecArgs } from '../../support/dataApiPort.ts';
-import { compose, containerOf, deployFile, down, networkOf, prepareRun, requireDeployFile, sha256, up } from '../support/deployStack.ts';
+import { compose, containerOf, deployFile, down, networkOf, overlayFile, prepareRun, requireDeployFile, requireOverlay, sha256, up } from '../support/deployStack.ts';
 import type { DeployRun, Engine } from '../support/deployStack.ts';
 
 jest.setTimeout(30 * 60_000);
@@ -205,6 +217,114 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 			await waitFor('web logged both requests', () => Promise.resolve(clientIp('tunnel') && clientIp('other') ? true : undefined), { timeoutMs: minute });
 			expect({ tunnel: clientIp('tunnel'), other: clientIp('other') }).toEqual({ tunnel: '203.0.113.7', other });
 		});
+	});
+
+	describe('e2ee overlay (podman)', () => {
+		let run: DeployRun | undefined;
+		const email = `nst-m5s4-e2ee-${randomBytes(4).toString('hex')}@example.com`;
+		const password = `nst-${randomBytes(12).toString('hex')}`;
+		const master = `nst-${randomBytes(12).toString('hex')}`;
+		const tag = randomBytes(4).toString('hex');
+		const seeded = { folder: `M5-S4 e2ee folder ${tag}`, title: `M5-S4 e2ee note ${tag}`, body: `Decrypted body ${tag} zebracorn` };
+		let noteId = '';
+		let headless = '';
+		const health = (): { status?: number; body: Record<string, unknown> } => {
+			const h = fetchIn('podman', headless, 'http://127.0.0.1:8090/healthz');
+			let body: Record<string, unknown> = {};
+			try {
+				body = JSON.parse(h.text ?? '{}') as Record<string, unknown>;
+			} catch {
+				body = {};
+			}
+			return { status: h.status, body };
+		};
+
+		beforeAll(async () => {
+			requireOverlay('e2ee');
+			run = prepareRun('podman', 'e2ee', { JOPLIN_USERNAME: email, NST_JOPLIN_PASSWORD: password, NST_E2EE_MASTER_PASSWORD: master }, { overlays: ['e2ee'] });
+			const r = run;
+			compose('podman', r.args(['up', '-d', 'server', 'listener', 'web'], []), { timeoutMs: 20 * minute });
+			const serverName = containerOf(r, 'server');
+			const server = { name: serverName, ip: ipOn('podman', serverName, networkOf(r, 'frontend')), port: hostPortOf('podman', serverName, 22300), url: r.env.JOPLIN_SERVER_PUBLIC_URL };
+			await waitFor('the throwaway server answers /api/ping', async () => ((await serverDirect(server, '/api/ping')).status === 200 ? true : undefined), { timeoutMs: 5 * minute });
+			const debug = await serverDirect(server, '/api/debug', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'createTestUsers' }) });
+			if (debug.status !== 200) throw new Error(`createTestUsers returned ${debug.status}`);
+			// The E2EE account: made by the admin with the values the run's secrets already hold.
+			const admin = await sessionFor(server, 'admin@localhost', 'admin');
+			const created = await serverDirect(server, '/api/users', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-AUTH': admin }, body: JSON.stringify({ email, full_name: 'M5-S4 e2ee user' }) });
+			const id = (JSON.parse(created.text) as { id?: string }).id;
+			if (created.status !== 200 || !id) throw new Error(`POST /api/users returned ${created.status}`);
+			const patched = await serverDirect(server, `/api/users/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-API-AUTH': admin }, body: JSON.stringify({ password, must_set_password: 0 }) });
+			if (patched.status !== 200 && patched.status !== 204) throw new Error(`PATCH /api/users returned ${patched.status}`);
+			// The other device turns E2EE on and seeds a note, through web's fixed frontend address (alternative G).
+			const device = spawnSync('podman', ['run', '--rm', '-i', '--network', networkOf(r, 'frontend'), '--label', 'io.github.thescriptingguy.notestead.test=contract', deviceImage()], {
+				input: JSON.stringify({ syncUrl: `http://${r.webFrontendIp}:8080/joplin-server`, email, password, masterPassword: master, folder: seeded.folder, notes: [{ title: seeded.title, body: seeded.body }] }),
+				encoding: 'utf8', timeout: 10 * minute, killSignal: 'SIGKILL',
+			});
+			const line = (device.stdout ?? '').split('\n').filter(l => l.startsWith('RESULT ')).pop();
+			if (device.status !== 0 || !line) throw new Error(`the E2EE device failed (exit ${String(device.status)}): ${(device.stderr ?? '').replaceAll(password, '<pw>').replaceAll(master, '<master>').slice(-1500)}`);
+			noteId = (JSON.parse(line.slice('RESULT '.length)) as { notes: { id: string }[] }).notes[0].id;
+		}, 30 * minute);
+
+		afterAll(() => down(run), 10 * minute);
+
+		test('e2-n1 NEG the E2EE account on the base alone: degraded e2ee-password, /healthz 503, never ready', async () => {
+			const r = run as DeployRun;
+			up(r, []);
+			headless = containerOf(r, 'headless');
+			await waitFor('/healthz 503 degraded e2ee-password', async () => {
+				const h = health();
+				return h.status === 503 && h.body.state === 'degraded' && h.body.reason === 'e2ee-password' ? true : undefined;
+			}, { timeoutMs: 15 * minute, intervalMs: 2000 });
+			await holdsFor('degraded e2ee-password, never ready', async () => {
+				const h = health();
+				return h.status === 503 && h.body.reason === 'e2ee-password' ? undefined : `/healthz ${String(h.status)} ${JSON.stringify(h.body)}`;
+			}, { windowMs: 60_000, intervalMs: 2000 });
+			expect(health()).toEqual({ status: 503, body: expect.objectContaining({ state: 'degraded', reason: 'e2ee-password' }) });
+		}, 20 * minute);
+
+		test('e2-01 base + compose.e2ee.yaml: ready, and the seeded note reads decrypted through the Data API', async () => {
+			const r = run as DeployRun;
+			expect(sha256(r.overlayFiles.e2ee)).toBe(sha256(overlayFile('e2ee')));
+			podman(['rm', '-f', '-t', '10', headless]);
+			up(r, ['e2ee']);
+			headless = containerOf(r, 'headless');
+			await waitFor('headless /status is ready', async () => (fetchIn('podman', headless, 'http://127.0.0.1:8090/status').text?.includes('"state":"ready"') ? true : undefined), { timeoutMs: 15 * minute, intervalMs: 2000 });
+			const input = JSON.stringify({ requests: [{ path: `/notes/${noteId}?fields=title,body,encryption_applied` }] });
+			const out = sh('podman', ['exec', '-i', ...dataApiPortExecArgs(), headless, 'node', '--input-type=module', '-e', directScript], input, 5 * minute);
+			const resLine = out.stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop() ?? '';
+			const res = (JSON.parse(resLine.slice(7) || '{"responses":[]}') as { responses: { status: number; bodyBase64?: string }[] }).responses[0];
+			const note = res ? JSON.parse(Buffer.from(res.bodyBase64 ?? '', 'base64').toString('utf8') || '{}') as Record<string, unknown> : {};
+			expect({ status: res?.status, title: note.title, body: note.body, encrypted: note.encryption_applied }).toEqual({ status: 200, title: seeded.title, body: seeded.body, encrypted: 0 });
+		}, 20 * minute);
+
+		test('ac22-n1 (M5-AC22) NEG mknote with the container\'s CLI on the supervisor\'s profile makes no request to an ipwho.is stub; control: a plain fetch reaches it', async () => {
+			const r = run as DeployRun;
+			const frontend = networkOf(r, 'frontend');
+			const stubIp = `${r.frontendPrefix}.20`;
+			const stub = `${r.project}-geo-stub`;
+			podman(['run', '-d', '--name', stub, '--network', frontend, '--ip', stubIp, '--label', 'io.github.thescriptingguy.notestead.test=contract', nodeImage, 'node', '-e', 'require("net").createServer(s=>{console.log("NST-CONN "+s.remoteAddress);s.destroy()}).listen(443,"0.0.0.0",()=>console.log("NST-READY"))']);
+			try {
+				await waitFor('the stub listens', () => Promise.resolve(sh('podman', ['logs', stub]).stdout.includes('NST-READY') ? true : undefined), { timeoutMs: minute, intervalMs: 200 });
+				const volume = sh('podman', ['inspect', headless, '--format', '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}']).stdout.trim();
+				podman(['stop', '-t', '30', headless]);
+				const cli = '/app/packages/headless/node_modules/joplin/main.js';
+				const script = [
+					`node ${cli} --profile /data/profile config trackLocation`,
+					'printf \'mkbook nstgeo\\nuse nstgeo\\nmknote "nstgeo note"\\nls\\n\' > /tmp/geo-batch.txt',
+					`node ${cli} --profile /data/profile batch /tmp/geo-batch.txt`,
+					'echo NST-CLI-DONE',
+					'node -e \'fetch("https://ipwho.is/",{signal:AbortSignal.timeout(10000)}).catch(()=>0).then(()=>console.log("NST-FETCH-DONE"))\'',
+				].join('; ');
+				const one = sh('podman', ['run', '--rm', '--network', frontend, '--add-host', `ipwho.is:${stubIp}`, '-v', `${volume}:/data`, '--entrypoint', 'sh', headlessImage(), '-c', script], undefined, 5 * minute);
+				await waitFor('the control connection reached the stub', () => Promise.resolve(sh('podman', ['logs', stub]).stdout.includes('NST-CONN') ? true : undefined), { timeoutMs: minute, intervalMs: 200 });
+				const conns = sh('podman', ['logs', stub]).stdout.split('\n').filter(l => l.startsWith('NST-CONN')).length;
+				expect({ exit: one.status, setting: one.stdout.split('\n').find(l => l.startsWith('trackLocation')), listed: one.stdout.includes('nstgeo note'), cliDone: one.stdout.includes('NST-CLI-DONE'), fetchDone: one.stdout.includes('NST-FETCH-DONE'), stubConnections: conns })
+					.toEqual({ exit: 0, setting: 'trackLocation = false', listed: true, cliDone: true, fetchDone: true, stubConnections: 1 });
+			} finally {
+				podman(['rm', '-f', stub], { allowFail: true });
+			}
+		}, 15 * minute);
 	});
 
 	describe('docker compose (CI)', () => {

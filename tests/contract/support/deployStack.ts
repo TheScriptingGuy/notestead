@@ -21,6 +21,13 @@ export const overrideFile = join(repoRoot, 'tests', 'stack', 'compose.deploy-ove
 export const listenerDir = join(repoRoot, 'tests', 'fixtures', 'm3-s9', 'in-container');
 export const sha256 = (path: string): string => createHash('sha256').update(readFileSync(path)).digest('hex');
 
+// The overlays (R-M5-S4 addendum): E2EE's master password and MCP each in their own file, combined with `-f`.
+export type Overlay = 'e2ee' | 'mcp';
+export const overlayFile = (o: Overlay): string => join(repoRoot, 'deploy', `compose.${o}.yaml`);
+export const requireOverlay = (o: Overlay): void => {
+	if (!existsSync(overlayFile(o))) throw new Error(`Missing feature (R-M5-S4 addendum D2): deploy/compose.${o}.yaml does not exist`);
+};
+
 export const requireDeployFile = (): void => {
 	if (!existsSync(deployFile)) throw new Error('Missing feature (M5-AC8): deploy/compose.yaml does not exist');
 };
@@ -55,22 +62,40 @@ export interface DeployRun {
 	webFrontendIp: string;
 	webBackendIp: string;
 	env: Record<string, string>;
-	args: (extra: string[]) => string[];
+	overlays: Overlay[];
+	// The run directory's copy of each overlay (byte-identical to deploy/compose.<o>.yaml).
+	overlayFiles: Record<string, string>;
+	secrets: Record<string, string>;
+	// `-p … --env-file … -f compose.yaml [-f overlay…] -f <override> …extra`; `overlays` defaults to the run's.
+	args: (extra: string[], overlays?: Overlay[]) => string[];
 }
 
 // A fresh run directory; `env` overrides the defaults (for example JOPLIN_SERVER_URL). Secret values are random, made here.
-export const prepareRun = (engine: Engine, label: string, env: Record<string, string> = {}, { images = true } = {}): DeployRun => {
+export const prepareRun = (engine: Engine, label: string, env: Record<string, string> = {}, { images = true, overlays = [] as Overlay[] } = {}): DeployRun => {
 	requireDeployFile();
+	for (const o of overlays) requireOverlay(o);
 	const project = `nst-m5s4-${label}-${runId()}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
 	const dir = join(repoRoot, 'test-results', 'contract', 'm5-s4', project);
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(join(dir, 'secrets'), { recursive: true, mode: 0o700 });
 	const composeFile = join(dir, 'compose.yaml');
 	copyFileSync(deployFile, composeFile);
-	// The fixture account of the throwaway server (createTestUsers): user1@example.com / 111111, upstream's own test values.
-	writeFileSync(join(dir, 'secrets', 'joplin_password'), '111111\n', { mode: 0o600 });
-	writeFileSync(join(dir, 'secrets', 'e2ee_master_password'), `${randomBytes(16).toString('hex')}\n`, { mode: 0o600 });
-	writeFileSync(join(dir, 'secrets', 'cf_tunnel_token'), `nst-fixture-${randomBytes(24).toString('hex')}\n`, { mode: 0o600 });
+	const overlayFiles = Object.fromEntries(overlays.map(o => {
+		const copy = join(dir, `compose.${o}.yaml`);
+		copyFileSync(overlayFile(o), copy);
+		return [o, copy];
+	}));
+	// Secret files: 0444 in a 0700 directory (Disputes D1: the non-root containers read the bind-mounted file; the directory keeps
+	// other host users out), as tests/stack/stack.ts and the README's `chmod 700 secrets; chmod 444 secrets/*`.
+	// joplin_password: the fixture account of the throwaway server (createTestUsers: user1@example.com / 111111, upstream's test
+	// values), unless `env.NST_JOPLIN_PASSWORD` names another account's (an E2EE account the row made).
+	const secrets: Record<string, string> = {
+		joplin_password: env.NST_JOPLIN_PASSWORD ?? '111111',
+		cf_tunnel_token: `nst-fixture-${randomBytes(24).toString('hex')}`,
+		...(overlays.includes('e2ee') ? { e2ee_master_password: env.NST_E2EE_MASTER_PASSWORD ?? `nst-${randomBytes(16).toString('hex')}` } : {}),
+		...(overlays.includes('mcp') ? { mcp_token: randomBytes(32).toString('hex') } : {}),
+	};
+	for (const [name, value] of Object.entries(secrets)) writeFileSync(join(dir, 'secrets', name), `${value}\n`, { mode: 0o444 });
 	const [prefix, backPrefix] = twoFreePrefixes();
 	const vars: Record<string, string> = {
 		...(images ? { NOTESTEAD_WEB_IMAGE: webImageInfo().image, NOTESTEAD_HEADLESS_IMAGE: headlessImage() } : {}),
@@ -89,25 +114,26 @@ export const prepareRun = (engine: Engine, label: string, env: Record<string, st
 		NST_NODE_IMAGE: nodeImage,
 		NST_LISTENER_DIR: listenerDir,
 		NST_RUN: runId(),
-		...env,
+		...Object.fromEntries(Object.entries(env).filter(([k]) => !['NST_JOPLIN_PASSWORD', 'NST_E2EE_MASTER_PASSWORD'].includes(k))),
 	};
 	const envFile = join(dir, '.env');
 	writeFileSync(envFile, `${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join('\n')}\n`, { mode: 0o600 });
 	return {
 		engine, project, dir, composeFile, envFile, frontendPrefix: prefix, backendPrefix: backPrefix, cloudflaredIp: `${prefix}.10`, webFrontendIp: `${prefix}.5`, webBackendIp: `${backPrefix}.5`, env: vars,
-		args: extra => ['-p', project, '--env-file', envFile, '-f', composeFile, '-f', overrideFile, ...extra],
+		overlays, overlayFiles, secrets,
+		args: (extra, use = overlays) => ['-p', project, '--env-file', envFile, '-f', composeFile, ...use.flatMap(o => ['-f', overlayFiles[o] ?? overlayFile(o)]), '-f', overrideFile, ...extra],
 	};
 };
 
 // `compose config` of the shipped file alone (no override), optionally with the tunnel profile, parsed.
-export const renderConfig = (engine: Engine, label: string, { tunnel = false, env = {} }: { tunnel?: boolean; env?: Record<string, string> } = {}): Record<string, unknown> => {
-	const run = prepareRun(engine, label, env, { images: false });
-	const r = compose(engine, ['-p', run.project, '--env-file', run.envFile, '-f', run.composeFile, ...(tunnel ? ['--profile', 'tunnel'] : []), 'config']);
+export const renderConfig = (engine: Engine, label: string, { tunnel = false, env = {}, overlays = [] }: { tunnel?: boolean; env?: Record<string, string>; overlays?: Overlay[] } = {}): Record<string, unknown> => {
+	const run = prepareRun(engine, label, env, { images: false, overlays });
+	const r = compose(engine, ['-p', run.project, '--env-file', run.envFile, '-f', run.composeFile, ...overlays.flatMap(o => ['-f', run.overlayFiles[o]]), ...(tunnel ? ['--profile', 'tunnel'] : []), 'config']);
 	return parse(r.stdout) as Record<string, unknown>;
 };
 
-export const up = (run: DeployRun): void => {
-	compose(run.engine, run.args(['up', '-d']), { timeoutMs: 20 * 60_000 });
+export const up = (run: DeployRun, overlays?: Overlay[]): void => {
+	compose(run.engine, run.args(['up', '-d'], overlays), { timeoutMs: 20 * 60_000 });
 };
 
 // The container of a service in this project (podman-compose: <project>_<service>_1; docker: <project>-<service>-1).

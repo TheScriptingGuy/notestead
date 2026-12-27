@@ -5,7 +5,8 @@
 // settings.json (SettingStorage.File) and the `settings` table of database.sqlite (SettingStorage.Database).
 //   ac16-c1  E2EE account (seedRich). Before the first boot, settings.json is planted with non-default values of
 //            (a) keys the supervisor's import OWNS since ADR-0004 R-S2 §3: `mcp.enabled`, `ai.tool.search_notes.enabled`,
-//            `ai.tool.read_note.enabled` (planted true; MCP is off here, no mcp_token, so every start writes them false), and
+//            `ai.tool.read_note.enabled` and, since M5-AC22, `trackLocation` (planted true; MCP is off here, no mcp_token, so every
+//            start writes them false), and
 //            (b) desktop-only `ai.*` keys the import never names: `ai.enabled` (planted true) and `ai.tool.edit_current.enabled`
 //            (planted false; R-S2 §12 I16). Only the file keeps these desktop keys. The supervisor boots, then runs 20 cycles (requestSync('manual'), each one a completed sync).
 //            Between cycles the live `server start` is made to save its settings (a REST edit; its search indexer then saves
@@ -39,8 +40,9 @@ const minute = 60_000;
 const cycles = 20;
 const logsDir = (): string => join(repoRoot, 'test-results', 'contract', 'm3-s8', 'settings');
 // (a) owned by the import (R-S2 §3; MCP off here, so it writes them false at every start); (b) never named by the import.
-const plantedOwned = { 'mcp.enabled': true, 'ai.tool.search_notes.enabled': true, 'ai.tool.read_note.enabled': true };
-const importedOwned = { 'mcp.enabled': false, 'ai.tool.search_notes.enabled': false, 'ai.tool.read_note.enabled': false };
+// trackLocation is owned since ADR-0006 R-M5-S4 addendum 2 (M5-AC22): planted true, every start writes it false, and it stays false.
+const plantedOwned = { 'mcp.enabled': true, 'ai.tool.search_notes.enabled': true, 'ai.tool.read_note.enabled': true, trackLocation: true };
+const importedOwned = { 'mcp.enabled': false, 'ai.tool.search_notes.enabled': false, 'ai.tool.read_note.enabled': false, trackLocation: false };
 const plantedUnowned = { 'ai.enabled': true, 'ai.tool.edit_current.enabled': false };
 const planted = { ...plantedOwned, ...plantedUnowned };
 const contextKey = 'sync.9.context';

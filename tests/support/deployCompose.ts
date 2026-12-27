@@ -8,8 +8,15 @@
 //      `${WEB_FRONTEND_ADDRESS:-…}`); each address inside its subnet; the default subnets disjoint and outside podman's default
 //      allocation (10.88.0.0/16 and the pool 10.89.0.0–10.255.255.255); headless reaches web by its backend address
 //      (JOPLIN_SERVER_URL `http://<WEB_BACKEND_ADDRESS>:8089/joplin-server`).
-//   D2 secrets (ADR-0006): joplin_password and e2ee_master_password are compose secrets of headless; no environment value of any
-//      service is a password, token or secret (a `*_FILE` path is allowed).
+//   D2 secrets (ADR-0006; R-M5-S4 addendum, direction (a)): joplin_password is a compose secret of headless; e2ee_master_password is
+//      mounted by headless exactly when the e2ee overlay is in the rendering, and mcp_token exactly when the mcp overlay is (never by
+//      another service); web's MCP_ENABLED is "true" exactly with the mcp overlay; no environment value of any service is a password,
+//      token or secret (a `*_FILE` path is allowed).
+//   X1 deploy/compose.e2ee.yaml alone: only `headless`, only its `secrets` ([e2ee_master_password]), and the top-level secret
+//      e2ee_master_password from ./secrets/e2ee_master_password; nothing else.
+//   X2 deploy/compose.mcp.yaml alone: services web and headless only; web sets MCP_ENABLED "true" and nothing else; headless mounts
+//      mcp_token (and may set MCP_ALLOWED_ORIGINS from .env); no service sets MCP_PUBLIC (an .env setting, M5-AC14); the top-level
+//      secret mcp_token from ./secrets/mcp_token; no networks or volumes.
 //   D3 hardening (ADR-0006, R-M5-S2 §9): web and headless read_only, cap_drop ALL, no-new-privileges, a memory limit; headless init;
 //      every writable path the image's Containerfile declares is a tmpfs or a volume of that service.
 //   D4 images (seam I1): web and headless images are `${NOTESTEAD_<KIND>_IMAGE:-ghcr.io/thescriptingguy/notestead-<kind>:<tag>}`.
@@ -91,6 +98,9 @@ export interface DeployOptions {
 	writable: { web: string[]; headless: string[] };
 	// D5 applies when the rendering includes the tunnel profile (always for 'raw').
 	tunnel?: boolean;
+	// The overlays merged into the rendering (mergeCompose in raw mode, `-f` files in config mode): D2 follows them.
+	e2ee?: boolean;
+	mcp?: boolean;
 }
 
 const mounts = (service: Obj): string[] => {
@@ -174,10 +184,18 @@ export const deployFindings = (doc: Obj, o: DeployOptions): string[] => {
 
 	// D2 secrets.
 	const topSecrets = obj(doc.secrets);
-	for (const s of ['joplin_password', 'e2ee_master_password']) {
-		if (!isObj(topSecrets[s])) f.push(`D2: no top-level secret ${s}`);
-		if (!secretNames(headless).includes(s)) f.push(`D2: headless does not mount the secret ${s}`);
+	if (!isObj(topSecrets.joplin_password)) f.push('D2: no top-level secret joplin_password');
+	if (!secretNames(headless).includes('joplin_password')) f.push('D2: headless does not mount the secret joplin_password');
+	for (const [s, overlay, on] of [['e2ee_master_password', 'compose.e2ee.yaml', o.e2ee === true], ['mcp_token', 'compose.mcp.yaml', o.mcp === true]] as const) {
+		const mounted = secretNames(headless).includes(s);
+		if (on && !mounted) f.push(`D2: with ${overlay}, headless does not mount the secret ${s}`);
+		if (on && !isObj(topSecrets[s])) f.push(`D2: with ${overlay}, no top-level secret ${s}`);
+		if (!on && mounted) f.push(`D2: without ${overlay}, headless mounts the secret ${s} (it belongs in the overlay)`);
+		for (const [name, svc] of Object.entries(services)) if (name !== 'headless' && secretNames(obj(svc)).includes(s)) f.push(`D2: ${name} mounts the secret ${s} (headless only)`);
 	}
+	const mcpEnabled = envOf(web).MCP_ENABLED;
+	if (o.mcp === true && mcpEnabled !== 'true') f.push(`D2: with compose.mcp.yaml, web's MCP_ENABLED is ${JSON.stringify(mcpEnabled)}, not "true"`);
+	if (o.mcp !== true && mcpEnabled === 'true') f.push('D2: without compose.mcp.yaml, web sets MCP_ENABLED "true" (MCP is opt-in through the overlay)');
 	for (const [name, s] of Object.entries(services)) {
 		for (const [k, v] of Object.entries(envOf(obj(s)))) {
 			// TUNNEL_TOKEN is D5's finding (cloudflared's token as an environment value).
@@ -262,6 +280,50 @@ export const deployFindings = (doc: Obj, o: DeployOptions): string[] => {
 	for (const k of ['TZ', 'MCP_TIMEZONE']) {
 		if (!(k in henv)) f.push(`D7: headless does not pass ${k}`);
 		else if (o.mode === 'raw' && !new RegExp(`^\\$\\{${k}(:?-[^}]*)?\\}$`).test(henv[k] ?? '')) f.push(`D7: headless's ${k} is ${JSON.stringify(henv[k])}, not passed through from .env (\${${k}} or \${${k}:-…})`);
+	}
+	return f;
+};
+
+// Compose's merge of `-f base -f overlay…`, as far as these files use it: maps merge key by key, `secrets`/`ports`/`volumes`/
+// `profiles` lists append without duplicates, an `environment` list or map merges as a map, scalars are replaced.
+const listKeys = new Set(['secrets', 'ports', 'volumes', 'profiles', 'cap_drop', 'security_opt', 'tmpfs']);
+const mergeValue = (a: unknown, b: unknown, key: string): unknown => {
+	if (key === 'environment') return { ...envOf({ environment: a }), ...envOf({ environment: b }) };
+	if (listKeys.has(key) && (Array.isArray(a) || Array.isArray(b))) {
+		const out = [...list(a)];
+		for (const x of list(b)) if (!out.some(y => JSON.stringify(y) === JSON.stringify(x))) out.push(x);
+		return out;
+	}
+	if (isObj(a) && isObj(b)) return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(k => [k, k in b ? (k in a ? mergeValue(a[k], b[k], k) : b[k]) : a[k]]));
+	return b === undefined ? a : b;
+};
+export const mergeCompose = (base: Obj, ...overlays: Obj[]): Obj => overlays.reduce<Obj>((acc, ov) => mergeValue(acc, ov, '') as Obj, base);
+
+// X1 / X2: an overlay file on its own.
+export const overlayFindings = (doc: Obj, kind: 'e2ee' | 'mcp'): string[] => {
+	const f: string[] = [];
+	const services = obj(doc.services);
+	const tag = kind === 'e2ee' ? 'X1' : 'X2';
+	const secretName = kind === 'e2ee' ? 'e2ee_master_password' : 'mcp_token';
+	for (const k of Object.keys(doc)) if (!['services', 'secrets'].includes(k)) f.push(`${tag}: the overlay defines \`${k}\``);
+	const allowed = kind === 'e2ee' ? ['headless'] : ['web', 'headless'];
+	for (const name of Object.keys(services)) if (!allowed.includes(name)) f.push(`${tag}: the overlay defines the service \`${name}\``);
+	const headless = obj(services.headless);
+	if (!secretNames(headless).includes(secretName)) f.push(`${tag}: headless does not mount ${secretName}`);
+	if (secretNames(headless).some(s => s !== secretName)) f.push(`${tag}: headless mounts other secrets than ${secretName}`);
+	const top = obj(doc.secrets);
+	if (str(obj(top[secretName]).file) !== `./secrets/${secretName}`) f.push(`${tag}: the top-level secret ${secretName} is not file ./secrets/${secretName}`);
+	for (const k of Object.keys(top)) if (k !== secretName) f.push(`${tag}: the overlay defines the top-level secret ${k}`);
+	if (kind === 'e2ee') {
+		for (const k of Object.keys(headless)) if (k !== 'secrets') f.push(`X1: the overlay sets headless's \`${k}\``);
+	} else {
+		const web = obj(services.web);
+		for (const k of Object.keys(web)) if (k !== 'environment') f.push(`X2: the overlay sets web's \`${k}\``);
+		const webEnv = envOf(web);
+		if (webEnv.MCP_ENABLED !== 'true') f.push(`X2: the overlay's web MCP_ENABLED is ${JSON.stringify(webEnv.MCP_ENABLED)}, not "true"`);
+		for (const k of Object.keys(webEnv)) if (k !== 'MCP_ENABLED') f.push(`X2: the overlay sets web's ${k}`);
+		for (const k of Object.keys(headless)) if (!['secrets', 'environment'].includes(k)) f.push(`X2: the overlay sets headless's \`${k}\``);
+		for (const [name, s] of Object.entries(services)) if ('MCP_PUBLIC' in envOf(obj(s))) f.push(`X2: the overlay sets ${name}'s MCP_PUBLIC (an .env setting, M5-AC14)`);
 	}
 	return f;
 };
