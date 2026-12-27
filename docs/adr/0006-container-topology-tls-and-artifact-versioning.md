@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule; addendum: the eleven image labels, the stdio non-JSON case left to the supervisor, the manifest read only with MCP on). Amended on 2026-12-27 by **R-M5-S2** (multi-arch images: strict base-label override, a pinned gitleaks plus a path rule, one SBOM source from BuildKit's attestation, a local index archive, signing and attestation upload moved to M5-S3's publish job, the build log shows the `sqlite3` compile, read-only proven by running, a numeric non-root UID).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule; addendum: the eleven image labels, the stdio non-JSON case left to the supervisor, the manifest read only with MCP on). Amended on 2026-12-27 by **R-M5-S2** (multi-arch images: strict base-label override, a pinned gitleaks plus a path rule, one SBOM source from BuildKit's attestation, a local index archive, signing and attestation upload moved to M5-S3's publish job, the build log shows the `sqlite3` compile, read-only proven by running, a numeric non-root UID). Amended on 2026-12-27 by **R-M5-S4** (deployment files: ADR-0012 alternative G for the user's compose, with fixed `web` addresses on both networks, overridable; `tests/contract/m5-s4/` in shard `e`; CI never starts cloudflared; the README names a Service Auth policy now, with claude.ai pending O4; Compose v2 installed on both runners; the rollback review between two local digest-pinned builds, with the pull step re-run on the rc).
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -522,3 +522,48 @@ These are QA's ten questions in `docs/test-plans/M5-S2.md` (RED `aa29c24`, plan 
 **10. Q10: a numeric, non-zero UID. Confirmed.** The GID may be any number (`1000:0` passes), and a user name fails even when it maps to a non-zero UID, as Kubernetes `runAsNonRoot` requires.
 
 **Rows that change:** §3 (the scanner rows read gitleaks' or the path rule's place, and the fixtures stay); §4 (the `sbom.ts` contract row reads the attestation). The rest stand.
+
+## Amendment R-M5-S4 (2026-12-27, M5-S4 rulings: deployment files and operator docs)
+These are QA's six questions in `docs/test-plans/M5-S4.md` (`fcb8f4f`). Two constraints hold throughout: no row uses real Cloudflare credentials or the user's Joplin Server, and nothing is published before M5-S3 and the user's approvals (R-M5 §5).
+
+**1. Q1: ADR-0012 alternative G is adopted for the user's compose file. `web` gets fixed addresses on `backend` and `frontend`.**
+- **Why:** podman 4.x with aardvark-dns 1.4.0 is still the default on Ubuntu 24.04 and Debian 12 (L23), so it is common among self-hosters. Today the L23 workaround leaves the names `web` (used by `headless`) and `cloudflared`'s route to `web` uncovered. `cloudflared` already has a fixed `frontend` address (Decision, TLS), so fixed addressing is not new to this file.
+- **What:**
+  - `backend` and `frontend` get `ipam` subnets;
+  - `web` gets a fixed `ipv4_address` on each, and `cloudflared` keeps its own;
+  - the subnets and addresses come from `.env` variables with documented defaults (`BACKEND_SUBNET`, `WEB_BACKEND_ADDRESS`, `FRONTEND_SUBNET`, `WEB_FRONTEND_ADDRESS`, `CLOUDFLARED_ADDRESS`). The defaults are in a range podman doesn't allocate by default, and are overridable when they collide with a network the user already has.
+- **What uses the addresses:** `headless` reaches `web` by its `backend` address (the compose file passes it), and the README tells the user to set the tunnel's public-hostname service to `http://<WEB_FRONTEND_ADDRESS>:8080`. The names still work; the addresses only avoid the lookup.
+- **L23's README text changes:** with these defaults, `web` and the tunnel route are covered too. Only `JOPLIN_SERVER_URL` still needs the IP workaround on podman 4.x.
+- **The ADR-0012 harness rejection stands.** The *test* stacks keep using names, so CI still sees the defect class. Only the shipped file pins addresses.
+- **Rows:** QA adds the D1 sub-rule (fixed `ipv4_address` for `web` on both networks inside `ipam` subnets, overridable like I2) and the R8 variant (the new L23 text). A collision row is a static check: an override `.env` with another subnet renders a valid config.
+
+**2. Q2: `tests/contract/m5-s4/` goes to shard `e`.** By the map's rule (ci-step-budgets.md: the shard with the lowest measured step time), `e` is far the lowest at about 5.5 to 7 min. An m3-s9-sized file keeps it well under the 70-minute re-shard trigger. The ci-cd-specialist adds the entry in this story (G7's pattern). It re-measures `e` on the merging run, and if `e` ever exceeds 70 min the trigger applies as usual. `CS-04`/`CS-06` go green with the entry.
+
+**3. Q3: QA's no-token scope is confirmed.**
+- CI covers:
+  - `--profile tunnel config` inspection (`cf02`);
+  - M1-AC11's behaviour through a fixture peer at `cloudflared`'s fixed address (`tm01`);
+  - a fixture token file that nothing reads.
+- **No row starts `cloudflared`.** A fake token proves only a failed dial, and it would contact Cloudflare from CI. The contract stack's egress is the same `internal` `backend` network, and no fixture may name a Cloudflare host. The real-tunnel run and the O4 spike are a manual step after A11, recorded in VERIFY and repeated in M5-S6.
+
+**4. Q4: the README names a Cloudflare Access application on `<host>/mcp` with a *Service Auth* policy and a service token for header-capable clients, now.**
+- Claude Code and Claude Desktop can send `CF-Access-Client-Id`/`CF-Access-Client-Secret` and our bearer together, so that path needs no O4 decision.
+- **claude.ai connectors** get one README line, until O4 is decided: *pending: see O4; not yet supported through the tunnel*. When the user decides O4 (before M5-S6 step 5), the README gains that section, and R10 gains its policy type.
+- `web` strips the Access headers before `/mcp` (M5-AC18), so the bearer token remains our only credential, as ADR-0008 requires.
+- **Rows:** R10 adds "Service Auth" (or "service token") to its required text.
+
+**5. Q5: the ci-cd-specialist installs Docker Compose v2 where a runner lacks it. There is no x64-only exception.**
+- arm64 is first-class. The install is the official `docker/compose` release binary for the runner's arch, pinned by version and sha256, installed as a CLI plugin in the job, and skipped when `docker compose version` already reports v2.
+- `ds02` and the docker `cf*` rows run on both runners.
+
+**6. Q6: yes. A rollback between two local builds pinned by image digest is acceptable AC9 review evidence before anything is published, with one follow-up.**
+- QA builds the images at two commits (A, then B), deploys B, and rolls back to A by `image@sha256:<digest>` exactly as the runbook says. That includes the profile snapshot restore (after M5-H1 lands) and the browser "clear site data and re-sync".
+- The only step this can't exercise is the runbook's **pull** by digest from GHCR. That one step is re-run against the published rc images after A9/A10, in M5-S5 (a short row: pull by digest, start, healthy), and recorded in VERIFY.
+
+**Rows that change:**
+- §1 (QA's new D1 sub-rule and R8 variant, plus the L23 text);
+- §2 (the shard entry);
+- §4 (R10's policy-type text);
+- §6 (one M5-S5 row for the pull step).
+
+§3 and §5 change no rows.
