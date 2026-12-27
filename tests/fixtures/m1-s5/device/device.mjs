@@ -52,6 +52,8 @@ if (extras) {
 	if (!Number.isSafeInteger(extras.todo.due)) throw new Error(`unsafe todo_due: ${JSON.stringify(extras.todo.due)}`);
 	if (!/^[a-z0-9.-]+$/.test(extras.attachment.fileName)) throw new Error(`unsafe attachment file name: ${JSON.stringify(extras.attachment.fileName)}`);
 }
+// The harness default (M5-H1 C-H1-1): no geolocation lookup from mknote/mktodo; this container mounts only its own directory.
+const cliSettingDefaults = { trackLocation: false }; // mirrors tests/support/cliDefaults.ts
 const profile = '/tmp/home/device-profile';
 mkdirSync(profile, { recursive: true, mode: 0o700 });
 const attachmentPath = extras ? join('/tmp/home', extras.attachment.fileName) : '';
@@ -62,6 +64,7 @@ await joplin(profile, ['config', '--import'], JSON.stringify({
 	'sync.9.path': plan.syncUrl,
 	'sync.9.username': plan.email,
 	'sync.9.password': plan.password,
+	...cliSettingDefaults,
 }));
 
 const batch = deviceBatch(plan, extras, attachmentPath);
