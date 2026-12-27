@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule; addendum: the eleven image labels, the stdio non-JSON case left to the supervisor, the manifest read only with MCP on).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule; addendum: the eleven image labels, the stdio non-JSON case left to the supervisor, the manifest read only with MCP on). Amended on 2026-12-27 by **R-M5-S2** (multi-arch images: strict base-label override, a pinned gitleaks plus a path rule, one SBOM source from BuildKit's attestation, a local index archive, signing and attestation upload moved to M5-S3's publish job, the build log shows the `sqlite3` compile, read-only proven by running, a numeric non-root UID).
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -223,7 +223,7 @@ This is the M5 readiness review, done the same way as ADR-0004 R-M4. I read `doc
 | A6 | Actions settings (step 7): allowed actions, read-only token, "allow Actions to create PRs" (release-please) | CI, Mode 2 | M5-S3's first release-please PR |
 | A7 | Rulesets (step 8) and security settings (step 9) | CI, Mode 2 | the first `v*` tag (A9) |
 | A8 | The `release` environment (reviewer you, branch `main`) and immutable releases (step 10) | CI, Mode 2 | A9 |
-| A9 | **First publish, GitHub Releases + GHCR:** approve the `v0.1.0-rc.1` `release` run (step 12; Phase 1a: a pre-release and GHCR exact tags) | user | M5-S5, M5-S6 |
+| A9 | **First publish, GitHub Releases + GHCR:** approve the `v0.1.0-rc.1` `release` run (step 12; Phase 1a: a pre-release and GHCR exact tags). The run also writes permanent public transparency-log entries (cosign/Rekor) and attestations naming the repository and the release workflow (R-M5-S2 §7) | user | M5-S5, M5-S6 |
 | A10 | Make both GHCR packages **public** (step 13, irreversible), after M5-S5's smoke passes on the rc | CI, Mode 2 | M5-S6 (anonymous pull) |
 | A11 | Cloudflare: create the tunnel token, and (O4 spike) an Access application on `<host>/mcp` | user (CI opens pages) | M5-S4's O4 spike, M5-S6 |
 | A12 | Confirm that your real Joplin Server database is backed up (M5-AC11) | user | M5-S6 |
@@ -455,3 +455,70 @@ These are QA's ten questions in `docs/test-plans/M5-S1.md` (RED `b1e5ef7`, plan 
   - Both images carry all eleven. The gate fails a missing or empty one.
 - **Q12: confirmed.** A `package.json` that isn't JSON makes Node itself refuse the package scope, with exit 1, before the stdio bin's code runs. So the stdio rows cover only the cases the bin can see (a missing file, or a missing or empty `version`). The non-JSON case is left to the supervisor rows. No product workaround: the bin can't run earlier than Node's loader.
 - **Q13: no. The supervisor reads, and may refuse on, `notestead-mcp`'s manifest only when MCP is enabled** (`MCP_ENABLED=true`). The version feeds only `/mcp`'s `initialize`. With MCP off, the read doesn't happen, so a broken manifest neither stops nor delays the Data API, the gateway or sync. The rows' exit-64 case runs with MCP on. The control is the same broken manifest with MCP off: the supervisor starts and serves `/healthz`.
+
+## Amendment R-M5-S2 (2026-12-27, M5-S2 rulings: multi-arch images)
+These are QA's ten questions in `docs/test-plans/M5-S2.md` (RED `aa29c24`, plan `3ebb8ee`). The hard constraint holds throughout: **nothing in M5-S2 pushes, signs into a public log, or publishes.** The first publication of any kind is the user's approval A9 (R-M5 §5). The criterion edits are in `docs/backlog/M5.md`.
+
+**1. Q1: `check:image` subcommands in `packaging/checks/`, separate from `check:prepublish`. Confirmed.** They run per arch in `images.yml` before the merge. `check:prepublish` runs on the release's artifacts.
+
+**2. Q2: strict. Every `org.opencontainers.image.*` label a base image sets must carry our value.**
+- "Caddy" with the vendor "Light Code Labs" on our image misdescribes it, which is R-M5 §1's concern. So both Containerfiles also declare, through the same `ARG`/`LABEL` mechanism and the same CI recipe (R-M5-S1 §4), these four labels:
+  - `title`: `Notestead web for Joplin (unofficial)` / `Notestead headless for Joplin (unofficial)`;
+  - `vendor`: `TheScriptingGuy`;
+  - `url`: `https://github.com/TheScriptingGuy/notestead`;
+  - `documentation`: `https://github.com/TheScriptingGuy/notestead#readme`.
+- The rule is general: any other `org.opencontainers.image.*` key a future base adds must be overridden too (for example `created`, from `SOURCE_DATE_EPOCH`).
+- The M5-S1 gate's eleven required labels are unchanged. The strict rule is M5-S2's `check:image` rule.
+- **Rows:** `bl03` and `bl04` stand as written.
+
+**3. Q3: a pinned external scanner, gitleaks, plus a small path rule of ours.**
+- **Why external:** reuse first. gitleaks (MIT, AGPL-compatible) maintains hundreds of token rules, and an in-house pattern set would be a second, weaker copy.
+- **How:**
+  - gitleaks is pinned by version and by the sha256 of its release archive per arch, verified before use;
+  - it runs `--no-git --redact` over every extracted layer (deleted files included, as R-M5-S1 §10), and over the image config's `Env` and `history`, which are written to files;
+  - a finding names the layer digest or config field and the path. The value is never printed (`--redact`).
+- **Our own path rule** covers what content rules miss: a file named `.env` or `.env.*`, `id_rsa`/`id_ed25519`/`id_ecdsa`, or `*.pem`/`*.key` holding a `PRIVATE KEY` block.
+- **The allow-list** is gitleaks' fingerprint file plus a committed `packaging/checks/secret-allowlist.json` with path, sha256 and reason per entry, reviewed like code. Test keys inside `node_modules` go there by fingerprint, never by directory.
+- **Rows:** QA's NEG fixtures (the PEM key, the npm, GitHub and AWS tokens, `.env`, `Env`, `history`) stay as inputs. The rows read the finding's place from the combined output (`gitleaks:<rule>` or `path:<rule>`) instead of an in-house tag. Each fixture value must not appear in the output.
+
+**4. Q4: one SBOM source, BuildKit's SPDX attestation, from a pinned generator.**
+- Every per-arch build runs with `--attest type=sbom,generator=<buildkit-syft-scanner>@sha256:…` and `--attest type=provenance,mode=max`. The generator image is pinned by digest.
+- `check:image sbom` reads the attestation in the archive. M5-S3's release SBOM assets are **extracted from those attestations**, not from a second syft run, so what is attached is what each image carries.
+- QA's `packaging/images/sbom.ts` second-scanner path is dropped.
+- **Consequence:** BuildKit attestations need buildx, which GitHub's runners provide and the Pi's podman doesn't. So the SBOM rows are CI rows on both arch runners, and the Pi runs the rest.
+- **Rows:** the contract row that called `sbom.ts` reads the attestation instead.
+
+**5. Q5: QA's closure definition is confirmed.**
+- It covers production `dependencies` and `optionalDependencies`, following `workspace:` dependencies into their own production dependencies.
+- Workspaces themselves are not required. Packages excluded by `yarn.lock` `conditions` for the platform are not required. Extras are allowed.
+- It applies to `headless` (and to the npm tarball, in M5-S3). `web` installs nothing from `yarn.lock`, so it needs its SBOM attestation only, which also lists Caddy's Go modules.
+
+**6. Q6: the merge writes the multi-arch index into a local OCI archive. No remote registry is used.** The recipe chooses `podman manifest` to `oci-archive:`, or a job-local registry on `localhost` that is discarded with the job (not publishing). `check:image index` reads that archive. M5-S3 pushes an index built from the same per-arch archives, by digest.
+
+**7. Q7: signing and attestation upload move to M5-S3's `publish` job. Verification is M5-S5's.**
+- **What counts as publishing:**
+  - keyless `cosign sign` writes a certificate and signature to the public Rekor log, permanently;
+  - `actions/attest-build-provenance` writes to GitHub's attestation store;
+  - pushing the BuildKit attestations goes to the registry.
+- **M5-S2** generates the SBOM and provenance attestations into the local archives, checks them (`ix-s*`), documents the verification commands (`doc01`), and proves that `images.yml` signs, pushes and uploads nothing (`wf08`, with `id-token: write` absent from its permissions).
+- **M5-S3** signs (cosign keyless, OIDC) and uploads attestations in the `publish` job, under the `release` environment, after the same per-arch digests are pushed.
+- **M5-S5** runs `cosign verify` (the identity regexp in channels.md §11) and `gh attestation verify` on the published images, which is M5-AC10's third bullet.
+- **Against R-M5 §5:** the first Rekor entries and attestation uploads happen in the A9 run (`v0.1.0-rc.1`), which already needs A1, A2 and A5–A8. The approval list is unchanged. A9's text gains one sentence for the user: *the run also writes permanent public transparency-log entries naming the repository and the release workflow.*
+- **The verification doc** goes in `docs/delivery/verify-images.md` (ci-cd), linked from the README in M5-S4. Confirmed.
+- **M5-AC5 is reworded** accordingly: signing leaves M5-S2 for M5-S3, as new M5-AC21.
+- **Rows:** none change. M5-S3's and M5-S5's plans add theirs.
+
+**8. Q8: the build stage sets `YARN_ENABLE_INLINE_BUILDS=1`. Confirmed.**
+- The build log must show `sqlite3`'s node-gyp compile, and no `prebuild-install` or `node-pre-gyp` download (no `https://github.com/…/releases/download/…` fetch).
+- In-image evidence is not required, so a slimmer image may drop `build/config.gypi`.
+
+**9. Q9: the read-only rootfs is proven by running (`ru01`). Confirmed, with one precision.**
+- Each Containerfile declares the paths that must stay writable, as `VOLUME`s or a documented tmpfs list:
+  - `headless`: `/data`, `/tmp`;
+  - `web`: Caddy's `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, `/tmp`.
+- `ru01` runs each image with `--read-only` plus exactly those mounts, and the image works.
+- M5-S4's compose file sets `read_only: true` with the same list.
+
+**10. Q10: a numeric, non-zero UID. Confirmed.** The GID may be any number (`1000:0` passes), and a user name fails even when it maps to a non-zero UID, as Kubernetes `runAsNonRoot` requires.
+
+**Rows that change:** §3 (the scanner rows read gitleaks' or the path rule's place, and the fixtures stay); §4 (the `sbom.ts` contract row reads the attestation). The rest stand.

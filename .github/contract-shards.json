@@ -54,6 +54,12 @@
     "tests/contract/m4-s9/",
     "tests/contract/m5-s1/"
    ]
+  },
+  {
+   "name": "e",
+   "paths": [
+    "tests/contract/m5-s2/"
+   ]
   }
  ]
 }

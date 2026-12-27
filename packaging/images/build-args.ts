@@ -65,6 +65,11 @@ export const buildArgs = (kind: Kind, version?: string, env: Record<string, stri
 	return {
 		dirty,
 		args: {
+			// R-M5-S2 §2: the four labels the base image would otherwise leave as its own.
+			IMAGE_TITLE: `Notestead ${kind} for Joplin (unofficial)`,
+			IMAGE_VENDOR: 'TheScriptingGuy',
+			IMAGE_URL: canonicalRepo,
+			IMAGE_DOCUMENTATION: `${canonicalRepo}#readme`,
 			IMAGE_SOURCE: sourceRepo(env),
 			IMAGE_REVISION: revision,
 			IMAGE_LICENSES: 'AGPL-3.0-or-later',
