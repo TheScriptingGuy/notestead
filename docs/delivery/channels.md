@@ -119,7 +119,7 @@ Scope: research only. Nothing has been registered, reserved, pushed or published
 |---|---|
 | Audience and value | MCP clients, and directories that ingest the registry. It also makes us discoverable next to the two existing Joplin entries. |
 | Artifact | `packaging/mcp/server.json` (schema `https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json`). It holds metadata only and points to the npm package (`registryType: npm`, `transport: stdio`); MCPB comes later. **The headless image is not listed:** its MCP is streamable HTTP at a URL that differs per user. `remotes` are for fixed hosted endpoints, and OCI packages are for stdio containers. |
-| Name | `io.github.thescriptingguy/<name>`. No entries exist for any candidate. All the `io.github.*` names observed are lowercase; we confirm this at the first publish. |
+| Name | `io.github.TheScriptingGuy/<name>`, in the GitHub login's case (ADR-0006 R-M5-S7 §1, R-M5-S1: `notestead-mcp`'s `mcpName` is `io.github.TheScriptingGuy/notestead`). No entries exist for any candidate. Most `io.github.*` names observed are lowercase because their logins are; the registry checks the namespace against the login that signs in, so ours keeps its case. |
 | Auth | `mcp-publisher login github-oidc` with `id-token: write`. GitHub OIDC grants the namespace of the repo owner. **No secret.** Pin the `mcp-publisher` release and its sha256; never download `latest`. |
 | Verification | `package.json` `mcpName` must equal the server name, and the npm version must already exist, so **npm is published first.** |
 | Provenance | The registry doesn't sign entries; trust comes from the npm provenance. |
@@ -212,7 +212,7 @@ How the recommended name maps onto each channel (it works the same for any candi
 | GitHub repo | `TheScriptingGuy/notestead` (renamed from `Joplin-Web-App`) |
 | Images | `ghcr.io/thescriptingguy/notestead-web`, `…/notestead-headless`. Docker Hub (Phase 2): `thescriptingguy/notestead-web`, or `notestead/web` with a DSOS org. |
 | npm | `notestead-mcp` (unscoped, the shortest `npx`). Option: reserve the free npm org `@notestead` for later packages. |
-| MCP Registry | `io.github.thescriptingguy/notestead`, title "Notestead for Joplin (unofficial)" |
+| MCP Registry | `io.github.TheScriptingGuy/notestead`, title "Notestead for Joplin (unofficial)" |
 | Release assets | `notestead-web-bundle-0.1.0-joplin3.7.21.tar.gz` |
 | OCI label prefix | `io.github.thescriptingguy.notestead.` |
 
