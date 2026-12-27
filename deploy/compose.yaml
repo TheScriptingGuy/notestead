@@ -1,6 +1,6 @@
 # Notestead for Joplin (unofficial): the compose file for your own deployment (ADR-0006; M5-AC8).
 # Read deploy/README.md first. Copy deploy/.env.example to `.env` next to this file and fill it in, then put your secrets in
-# ./secrets/<name> (one file each, no trailing text; `chmod 600`):
+# ./secrets/<name> (one file each, no trailing text; `chmod 444`, in a `chmod 700` folder):
 #   joplin_password        your Joplin Server password (the account named by JOPLIN_USERNAME)
 #   e2ee_master_password   your E2EE master password (the stack expects an E2EE account)
 #   cf_tunnel_token        only with the `tunnel` profile: the token of your own Cloudflare Tunnel
@@ -76,9 +76,9 @@ services:
       JOPLIN_SERVER_URL: http://${WEB_BACKEND_ADDRESS:-198.18.240.5}:8089/joplin-server
       JOPLIN_USERNAME: ${JOPLIN_USERNAME:?set JOPLIN_USERNAME in .env}
       # The zone a to-do's due date without an offset is read in, and the container's own zone (README, "Time zone").
+      # Keep both lines in .env: podman-compose 1.3.0 leaves a variable that is unset and has the key's own name unexpanded.
       TZ: ${TZ:-UTC}
       MCP_TIMEZONE: ${MCP_TIMEZONE:-}
-      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
     secrets:
       - joplin_password
       - e2ee_master_password

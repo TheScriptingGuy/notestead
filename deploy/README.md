@@ -10,7 +10,7 @@ Notestead is an unofficial companion. It is not affiliated with or endorsed by J
 
 ## Quick start
 1. Copy `.env.example` to `.env` next to `compose.yaml`, and fill in `JOPLIN_SERVER_URL`, `JOPLIN_SERVER_PUBLIC_URL` and `JOPLIN_USERNAME`.
-2. Make a `secrets/` folder next to the file with one file per secret, readable by you only (`chmod 700 secrets; chmod 600 secrets/*`):
+2. Make a `secrets/` folder next to the file with one file per secret. The compose file bind-mounts each file, and the containers run as a non-root user (UID 1000 for `headless`, 65532 for `cloudflared`), so the file must be readable by "others" while the folder keeps everyone else out: `chmod 700 secrets; chmod 444 secrets/*`.
    - `secrets/joplin_password`: your Joplin Server password;
    - `secrets/e2ee_master_password`: your end-to-end encryption master password (the stack expects an account with E2EE on);
    - `secrets/cf_tunnel_token`: only with the tunnel, the token of your own tunnel.
@@ -98,7 +98,7 @@ MCP (the Model Context Protocol endpoint, `/mcp`) is off by default and, when yo
 Read this first (L17). Cloudflare terminates TLS for the tunnel, so it can see the web login (your Joplin Server password), session ids, the MCP bearer token and the decrypted notes that MCP returns. Note content in sync stays end-to-end encrypted. If that is not acceptable for MCP, keep `MCP_PUBLIC=false` and use MCP only on the host, or use your own reverse proxy instead of the tunnel.
 
 Steps:
-1. Create `secrets/mcp_token` (`openssl rand -hex 32 > secrets/mcp_token; chmod 600 secrets/mcp_token`) and start with the overlay: `podman compose -f compose.yaml -f compose.mcp.yaml --profile tunnel up -d`. `/mcp` then works for the host and the LAN.
+1. Create `secrets/mcp_token` (`openssl rand -hex 32 > secrets/mcp_token; chmod 444 secrets/mcp_token`) and start with the overlay: `podman compose -f compose.yaml -f compose.mcp.yaml --profile tunnel up -d`. `/mcp` then works for the host and the LAN.
 2. Set `MCP_PUBLIC=true` in `.env`, which lets the tunnel use `/mcp`. Without the overlay `web` refuses to start with it.
 3. In Cloudflare Zero Trust, create a **Cloudflare Access** application on `<host>/mcp` (a self-hosted application on that path), with a **Service Auth** policy, and create a **service token** for it. Claude Code and Claude Desktop send the token's `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers together with our bearer token.
 4. In the tunnel's ingress rule for `/mcp`, set `access.required` (with your Access team name and the application's audience tag), so `cloudflared` itself rejects requests without a valid Access token.
