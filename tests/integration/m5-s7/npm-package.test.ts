@@ -26,13 +26,14 @@
 //   nc02 NEG: a fixture whose JavaScript bin imports a .ts module fails the check (ts-loaded names it, help-run).
 //   nc03 control: a fixture whose bin and modules are JavaScript passes the check (so the check is not always red).
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { answerText, binName, expectedBinPath, expectedLicense, expectedMcpName, expectedPackedExports, expectedRepository, mcpDir, packageName, rawSession, startDataApiStub, testToken, timeoutEnv, timeoutText, unofficialNotice } from '../../support/m5s7.ts';
 import type { DataApiStub } from '../../support/m5s7.ts';
-import { checkInstalledBin, isRegistrySpec, isTypeScriptSource, noTypeStripping, npmInstallTarball, npmPack, npmScratch, readLoadLog, recordedNodeArgs, typeScriptPathsIn, workspaceNames, yarnPack } from '../../support/npmPackage.ts';
+import { binEntry, checkInstalledBin, isRegistrySpec, isTypeScriptSource, noTypeStripping, npmInstallTarball, npmPack, npmScratch, readLoadLog, recordedNodeArgs, typeScriptPathsIn, workspaceNames, yarnPack } from '../../support/npmPackage.ts';
 import type { NpmScratch, Packed } from '../../support/npmPackage.ts';
 
 jest.setTimeout(20 * 60_000);
@@ -74,17 +75,35 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 	};
 	const installedManifest = (): Record<string, unknown> => JSON.parse(readFileSync(join(ready().installed, 'package.json'), 'utf8')) as Record<string, unknown>;
 	const installedBin = (): string => {
-		const bin = (installedManifest().bin as Record<string, string> | undefined)?.[binName];
+		const bin = binEntry(installedManifest(), binName);
 		if (!bin) throw new Error(`the installed manifest has no bin "${binName}"`);
 		return join(ready().installed, bin);
 	};
-	const sdk = (args: string[], env: Record<string, string>, calls: { name: string; arguments?: Record<string, unknown> }[] = []): SdkResult => {
-		const r = spawnSync(process.execPath, [sessionClient], {
-			cwd: root, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL',
-			input: JSON.stringify({ command: process.execPath, args, env: { PATH: scratch.env.PATH, HOME: scratch.root, ...env }, cwd: installDir, calls }),
+	// The SDK session client, spawned asynchronously (D1): the Data API stand-in lives in this Jest process, so its event loop must keep
+	// running while the session talks to it. Bounded: a client that hasn't exited after 120 s is killed and the row fails.
+	const sdk = async (args: string[], env: Record<string, string>, calls: { name: string; arguments?: Record<string, unknown> }[] = []): Promise<SdkResult> => {
+		const child = spawn(process.execPath, [sessionClient], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+		let stdout = '';
+		let stderr = '';
+		child.stdout.setEncoding('utf8');
+		child.stderr.setEncoding('utf8');
+		child.stdout.on('data', c => {
+			stdout += c;
 		});
-		const line = r.stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop();
-		if (r.status !== 0 || !line) throw new Error(`the stdio session client exited ${r.status} (signal ${r.signal}): ${r.stderr.split(testToken).join('<token>').slice(-1500)}`);
+		child.stderr.on('data', c => {
+			stderr += c;
+		});
+		const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+		child.stdin.end(JSON.stringify({ command: process.execPath, args, env: { PATH: scratch.env.PATH, HOME: scratch.root, ...env }, cwd: installDir, calls }));
+		try {
+			await waitFor('the stdio session client to exit', async () => (child.exitCode !== null || child.signalCode !== null ? true : undefined), { timeoutMs: 120_000, intervalMs: 50 });
+		} catch (error) {
+			child.kill('SIGKILL');
+			throw error;
+		}
+		const r = await closed;
+		const line = stdout.split('\n').filter(l => l.startsWith('RESULT ')).pop();
+		if (r.code !== 0 || !line) throw new Error(`the stdio session client exited ${r.code} (signal ${r.signal}): ${stderr.split(testToken).join('<token>').slice(-1500)}`);
 		return JSON.parse(line.slice('RESULT '.length)) as SdkResult;
 	};
 
@@ -113,7 +132,7 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 
 	test('pk01 the tarball holds package.json, README.md, LICENSE (the repository\'s AGPL text) and the bin\'s file', () => {
 		const p = packedOnly();
-		const bin = (p.manifest.bin as Record<string, string> | undefined)?.[binName]?.replace(/^\.\//, '');
+		const bin = binEntry(p.manifest, binName)?.replace(/^\.\//, '');
 		expect({ manifest: p.files.includes('package.json'), readme: p.files.includes('README.md'), license: p.files.includes('LICENSE'), bin: bin !== undefined && p.files.includes(bin) })
 			.toEqual({ manifest: true, readme: true, license: true, bin: true });
 		expect(readFileSync(join(p.extracted, 'LICENSE')).equals(readFileSync(join(root, 'LICENSE')))).toBe(true);
@@ -122,7 +141,7 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 	test('pk02 the packed manifest has the publishing fields of M5-AC17 (R-M5-S7 §1, §2, §5)', () => {
 		const m = packedOnly().manifest;
 		const files = Array.isArray(m.files) ? (m.files as unknown[]).map(String) : [];
-		const bin = String((m.bin as Record<string, unknown> | undefined)?.[binName] ?? '');
+		const bin = String(binEntry(m, binName) ?? '');
 		const description = String(m.description ?? '');
 		expect({
 			name: m.name, private: Object.hasOwn(m, 'private'), mcpName: m.mcpName, license: m.license,
@@ -167,7 +186,7 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		stub = await startDataApiStub('answer');
 		const log = join(scratch.dir('load-logs'), 'pk05.log');
 		try {
-			const r = sdk(recordedNodeArgs(installedBin()), { NOTESTEAD_DATA_API_URL: stub.url, NOTESTEAD_DATA_API_TOKEN: testToken, NST_LOAD_LOG: log }, [{ name: 'list_notebooks' }]);
+			const r = await sdk(recordedNodeArgs(installedBin()), { NOTESTEAD_DATA_API_URL: stub.url, NOTESTEAD_DATA_API_TOKEN: testToken, NST_LOAD_LOG: log }, [{ name: 'list_notebooks' }]);
 			const loaded = readLoadLog(log);
 			expect({ ok: r.ok, error: r.error, name: r.serverInfo?.name, listsTools: (r.tools ?? []).includes('list_notebooks'), call: r.calls?.[0]?.isError })
 				.toEqual({ ok: true, error: undefined, name: binName, listsTools: true, call: false });
@@ -197,10 +216,10 @@ describe('M5-AC17 notestead-mcp packed, installed into an empty directory, run w
 		const original = readFileSync(manifestPath, 'utf8');
 		try {
 			const env = { NOTESTEAD_DATA_API_URL: stub.url, NOTESTEAD_DATA_API_TOKEN: testToken };
-			const before = sdk(recordedNodeArgs(installedBin()), env);
+			const before = await sdk(recordedNodeArgs(installedBin()), env);
 			const fresh = `${String((JSON.parse(original) as { version: string }).version).replace(/-.*$/, '')}-nst.${Date.now().toString(36)}`;
 			writeFileSync(manifestPath, JSON.stringify({ ...(JSON.parse(original) as Record<string, unknown>), version: fresh }, null, 2));
-			const after = sdk(recordedNodeArgs(installedBin()), env);
+			const after = await sdk(recordedNodeArgs(installedBin()), env);
 			expect([before.serverInfo?.version, after.serverInfo?.version]).toEqual([(JSON.parse(original) as { version: string }).version, fresh]);
 		} finally {
 			writeFileSync(manifestPath, original);

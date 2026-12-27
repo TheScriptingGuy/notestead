@@ -74,11 +74,11 @@ const openTarball = (dest: string, scratch: NpmScratch, name: string, packer: st
 	const tarballs = readdirSync(dest).filter(f => f.endsWith('.tgz'));
 	if (tarballs.length !== 1) throw new Error(`${packer} wrote ${tarballs.length} tarballs to ${dest}: ${tarballs.join(', ')}`);
 	const tarball = join(dest, tarballs[0]);
-	const list = spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8', timeout: 60_000 });
+	const list = spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
 	if (list.status !== 0) throw new Error(describeRun('tar -tzf', list));
 	const files = list.stdout.split('\n').filter(l => l !== '' && !l.endsWith('/')).map(l => l.replace(/^package\//, '')).sort();
 	const into = scratch.dir(`${name}-extracted`);
-	const x = spawnSync('tar', ['-xzf', tarball, '-C', into], { encoding: 'utf8', timeout: 60_000 });
+	const x = spawnSync('tar', ['-xzf', tarball, '-C', into], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
 	if (x.status !== 0) throw new Error(describeRun('tar -xzf', x));
 	const extracted = join(into, 'package');
 	return { tarball, files, extracted, manifest: JSON.parse(readFileSync(join(extracted, 'package.json'), 'utf8')) as Record<string, unknown> };
@@ -132,7 +132,10 @@ export interface BinCheck {
 	helpStdout: string;
 }
 
-const binEntry = (manifest: Record<string, unknown>, binName: string): string | undefined => {
+// The path of bin `binName` in either manifest form npm and yarn accept: `"bin": "<path>"` (the bin is named after the package) or
+// `"bin": { "<binName>": "<path>" }`. `corepack yarn install` rewrites a one-entry object named after the package into the string form
+// (seen in M5-S7 VERIFY), so a row that judges the bin must read both.
+export const binEntry = (manifest: Record<string, unknown>, binName: string): string | undefined => {
 	const bin = manifest.bin;
 	if (typeof bin === 'string') return manifest.name === binName ? bin : undefined;
 	if (bin && typeof bin === 'object') {

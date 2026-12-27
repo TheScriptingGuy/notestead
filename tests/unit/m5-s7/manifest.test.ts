@@ -14,12 +14,16 @@
 //   pj12 data-api-client is a devDependency of notestead-mcp (bundled, §4); @modelcontextprotocol/sdk and entities are exactly pinned
 //        `dependencies` (the bundle's externals).
 //   pj13 esbuild is an exactly pinned root devDependency (§5).
+//   pj14 the committed manifest is in the form `corepack yarn install` writes, so an install leaves the tree clean: the one bin, named
+//        after the package, is the string form `"bin": "<path>"` (M5-S7 VERIFY: yarn rewrote the object form during
+//        M1-S1-T02's `install --immutable`, which then broke pj09/pk01/pk02 and M1-S1-T04 in the same run). Control: the rule flags the
+//        object form and accepts a two-bin object.
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 import { binName, expectedBinPath, expectedLicense, expectedMcpName, expectedRepository, mcpDir, packageName, unofficialNotice } from '../../support/m5s7.ts';
-import { isTypeScriptSource, workspaceManifests, workspaceNames } from '../../support/npmPackage.ts';
+import { binEntry, isTypeScriptSource, workspaceManifests, workspaceNames } from '../../support/npmPackage.ts';
 
 const manifest = (): Record<string, unknown> => JSON.parse(readFileSync(join(mcpDir(), 'package.json'), 'utf8')) as Record<string, unknown>;
 
@@ -71,8 +75,7 @@ describe('M5-AC17 packages/mcp/package.json is publishable as notestead-mcp (sta
 	});
 
 	test('pj09 bin "notestead-mcp" is dist/notestead-mcp.js, not TypeScript source; control: the rule flags .ts, .mts and .cts', () => {
-		const bin = manifest().bin as Record<string, unknown> | undefined;
-		const entry = bin?.[binName];
+		const entry = binEntry(manifest(), binName);
 		expect(typeof entry).toBe('string');
 		expect({ entry: String(entry).replace(/^\.\//, ''), typescript: isTypeScriptSource(String(entry)) }).toEqual({ entry: expectedBinPath, typescript: false });
 		expect(['a.ts', 'a.mts', 'a.cts', 'a.d.ts', 'a.js'].map(isTypeScriptSource)).toEqual([true, true, true, false, false]);
@@ -100,6 +103,21 @@ describe('M5-AC17 packages/mcp/package.json is publishable as notestead-mcp (sta
 			sdkExact: exact(m.dependencies?.['@modelcontextprotocol/sdk']),
 			entitiesExact: exact(m.dependencies?.entities),
 		}).toEqual({ clientInDependencies: false, clientInDevDependencies: true, sdkExact: true, entitiesExact: true });
+	});
+
+	test('pj14 the one bin named after the package is in yarn\'s string form, so corepack yarn install leaves the manifest unchanged', () => {
+		const yarnWouldRewrite = (m: Record<string, unknown>): boolean => {
+			const bin = m.bin;
+			if (!bin || typeof bin !== 'object') return false;
+			const keys = Object.keys(bin);
+			return keys.length === 1 && keys[0] === m.name;
+		};
+		expect([
+			yarnWouldRewrite({ name: 'x', bin: { x: 'a.js' } }),
+			yarnWouldRewrite({ name: 'x', bin: 'a.js' }),
+			yarnWouldRewrite({ name: 'x', bin: { x: 'a.js', y: 'b.js' } }),
+		]).toEqual([true, false, false]);
+		expect({ bin: manifest().bin, yarnWouldRewrite: yarnWouldRewrite(manifest()) }).toEqual({ bin: manifest().bin, yarnWouldRewrite: false });
 	});
 
 	test('pj13 esbuild is an exactly pinned root devDependency', () => {
