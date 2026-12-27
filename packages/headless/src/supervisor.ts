@@ -45,15 +45,18 @@ export const exitCodes = { config: 64, cantCreate: 73, syncVersion: 3 };
 // passes both explicitly (bin/supervisor.ts), so under native ESM an option left out means "unknown" and the guard refuses.
 const defaultPinFile = (): string | undefined => (typeof __dirname === 'string' ? join(__dirname, '..', '..', '..', 'upstream', 'joplin-version.json') : undefined);
 const defaultMcpPackageJson = (): string | undefined => (typeof __dirname === 'string' ? join(__dirname, '..', '..', 'mcp', 'package.json') : undefined);
-// The version in that file; undefined when it can't be read (the server then keeps its constant).
-const readPackageVersion = (path: string | undefined): string | undefined => {
-	if (path === undefined) return undefined;
+// The `version` of notestead-mcp's package.json, or why it can't be had (ADR-0006 R-M5-S1 §7: there is no fallback version).
+const readPackageVersion = (path: string | undefined): { version: string } | { problem: string } => {
+	const where = path ?? 'the notestead-mcp package.json (path unknown)';
+	if (path === undefined) return { problem: `cannot read ${where}` };
+	let version: unknown;
 	try {
-		const version = (JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }).version;
-		return typeof version === 'string' ? version : undefined;
-	} catch {
-		return undefined;
+		version = (JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }).version;
+	} catch (error) {
+		return { problem: `cannot read a version from ${path} (${error instanceof SyntaxError ? 'not JSON' : (error as NodeJS.ErrnoException).code ?? 'unreadable'})` };
 	}
+	if (typeof version !== 'string' || version === '') return { problem: `${path} has no "version" (a non-empty string)` };
+	return { version };
 };
 const defaultCliPackageDir = (): string | undefined => {
 	if (typeof __dirname !== 'string') return undefined;
@@ -140,6 +143,19 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		log(guard.line);
 		options.exit(exitCodes.syncVersion);
 		return null;
+	}
+
+	// R-M5-S1 §7 and addendum Q13: with MCP on, the version `initialize` reports comes from notestead-mcp's manifest; one that can't
+	// be read means a broken image, so stop now, before the profile and any CLI child. With MCP off the manifest is never read.
+	let mcpVersion = '';
+	if (config.mcpEnabled) {
+		const read = readPackageVersion(options.mcpPackageJsonPath ?? defaultMcpPackageJson());
+		if ('problem' in read) {
+			log(`${read.problem}; the MCP endpoint cannot report its version. Reinstall the image.`);
+			options.exit(exitCodes.config);
+			return null;
+		}
+		mcpVersion = read.version;
 	}
 
 	const profileDir = options.profileDir ?? defaults.profileDir;
@@ -249,7 +265,7 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 		log,
 		budget,
 		passthrough: config.mcpPassthrough,
-		serverVersion: readPackageVersion(options.mcpPackageJsonPath ?? defaultMcpPackageJson()),
+		serverVersion: mcpVersion,
 		describeRefusal,
 		sync: syncSeam.seam,
 	}) : undefined;

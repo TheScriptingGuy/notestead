@@ -33,6 +33,7 @@ describe('mcp', () => {
 		const start = async (): Promise<string> => {
 			const token = 'a'.repeat(40);
 			const handler = createMcpServer({
+				serverVersion: '9.9.9',
 				dataApi: async fn => fn({ baseUrl: 'http://127.0.0.1:1', token: 'x' }),
 				config: { token, allowedOrigins: [], readOnly: false, callsPerMinute: 60, writesPerMinute: 10 },
 				log: () => undefined,

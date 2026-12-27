@@ -10,7 +10,6 @@ import { isItemId } from './toolTable.ts';
 export type { ApiAccess };
 
 export const serverName = 'notestead-mcp';
-export const serverVersion = '0.1.0';
 
 export interface McpConfig {
 	// The bearer token (the `mcp_token` secret).
@@ -98,8 +97,8 @@ export interface InFlightBudget {
 }
 
 export interface SdkServerOptions {
-	// The version `initialize` reports. The stdio bin reads it from its package.json at run time (ADR-0006 R-M5-S7 §7); absent: `serverVersion`.
-	version?: string;
+	// The version `initialize` reports. The stdio bin reads it from its package.json at run time (ADR-0006 R-M5-S7 §7); required, and a non-empty string: there is no fallback (ADR-0006 R-M5-S1 §7).
+	version: string;
 	tools: McpTool[];
 	readOnly: boolean;
 	dataApi: WithApi;
@@ -153,9 +152,10 @@ const createdIdOf = (tool: string, result: ToolResult): string | undefined => {
 export const refusalSuffix = '. Nothing was changed.';
 
 export const createSdkServer = (options: SdkServerOptions): Server => {
+	if (typeof options.version !== 'string' || options.version === '') throw new Error('createSdkServer: version is required (a non-empty string)');
 	const registry = options.tools;
 	const visible = (): McpTool[] => registry.filter(tool => !(options.readOnly && tool.write));
-	const server = new Server({ name: serverName, version: options.version ?? serverVersion }, { capabilities: { tools: {} } });
+	const server = new Server({ name: serverName, version: options.version }, { capabilities: { tools: {} } });
 	server.setRequestHandler(ListToolsRequestSchema, () => ({
 		tools: visible().map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: 'object' }, ...(tool.annotations ? { annotations: tool.annotations } : {}) })),
 	}));
