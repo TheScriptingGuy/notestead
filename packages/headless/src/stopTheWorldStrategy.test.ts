@@ -114,6 +114,8 @@ describe('StopTheWorldStrategy (initial cycle, backoff, crashes)', () => {
 			'locale': 'en_GB',
 			// MCP is off in this config: upstream's `/mcp` and the ten allow-listed tools are set off explicitly (ADR-0004 R-S2 §3).
 			'mcp.enabled': false,
+			// M5-AC22: never save geolocation with notes.
+			'trackLocation': false,
 			...Object.fromEntries(['search_notes', 'read_note', 'read_image', 'list_notebooks', 'list_tags', 'create_note', 'update_note', 'delete_note', 'manage_tags', 'create_notebook', 'semantic_search_notes'].map(id => [`ai.tool.${id}.enabled`, false])),
 		});
 		expect(cli.calls.slice(1).every(c => c.input === undefined)).toBe(true);
