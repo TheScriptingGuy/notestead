@@ -239,8 +239,9 @@ describe('M5-AC8 the stack from deploy/compose.yaml (contract)', () => {
 			return { status: h.status, body };
 		};
 
-		// Disputes D4: the rows restart headless alone; the server (and the account in it), listener and web must stay the same containers.
-		const kept = ['server', 'listener', 'web'];
+		// Disputes D4: the rows restart headless (podman-compose 1.3.0 also recreates web, its depends_on, when the -f set changes); the
+		// server, which holds the account, and the listener must stay the same containers.
+		const kept = ['server', 'listener'];
 		let keptIds: Record<string, string> = {};
 		const keptIdsOf = (r: DeployRun): Record<string, string> => Object.fromEntries(kept.map(s => [s, sh('podman', ['inspect', '--format', '{{.Id}}', containerOf(r, s)]).stdout.trim()]));
 
