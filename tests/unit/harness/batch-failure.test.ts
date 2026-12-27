@@ -9,8 +9,9 @@
 //   bf01  a failed run: the message names the exit code and holds the last 20 lines in order; earlier lines are dropped.
 //   bf02  NEG scrubbing (the planted values are made at run time): a 128-hex Data API token as `api.token = …`, in `?token=…`, as
 //         `Authorization: Bearer …` and bare in an error line; a sync password as `sync.9.password = …` and as JSON "password":"…";
-//         a known E2EE master password bare in a line. None of the values appears; the non-secret context does (SQLITE_NOTADB, the
-//         route, the note title).
+//         a known E2EE master password bare in a line; (r1 M1) a token glued to a word character (`token_<hex>`, `x<hex>`,
+//         `<hex>_suffix`); (r1 M2) a quoted password with spaces, in JSON and as key="…"; (r1 M3) a lone `bearer <value>`. None of
+//         the values (nor any word of a spaced password) appears; the non-secret context does (SQLITE_NOTADB, the route, the title).
 //   bf03  control: exit 0 gives no tail, so a passing row carries no CLI output.
 //   bf04  a killed run (code null) says so and still carries the tail.
 //   bf05  the tail is cut after scrubbing, line by line: a run whose last line is only a bare token shows the redaction marker there.
@@ -38,7 +39,13 @@ describe('M5-H1 the realBatch failure diagnostic (unit, harness)', () => {
 
 	test('bf02 NEG every planted token and password is scrubbed; the context stays', () => {
 		const token = hex(64);
+		// M5-H1 r1 M1: a token glued to a word character on either side (each its own value, so each line is proven on its own).
+		const glued = { prefix: hex(64), letter: hex(64), suffix: hex(64) };
 		const syncPassword = `nst-sync-${hex(8)}`;
+		// M5-H1 r1 M2: a quoted password with spaces, in JSON and as key="…".
+		const mid = { jsonWord: hex(4), quotedWord: hex(4) };
+		const spaced = { json: `nst json ${mid.jsonWord} pass`, quoted: `nst quoted ${mid.quotedWord} pass` };
+		const bearerValue = `nst-bearer-${hex(8)}`;
 		const masterPassword = `nst-master-${hex(8)}`;
 		const out = [
 			'Error: SQLITE_NOTADB: file is not a database',
@@ -46,21 +53,27 @@ describe('M5-H1 the realBatch failure diagnostic (unit, harness)', () => {
 			`GET http://127.0.0.1:41184/notes?token=${token}&fields=id`,
 			`Authorization: Bearer ${token}`,
 			`Unexpected token ${token} in request`,
+			`saved token_${glued.prefix}`,
+			`id x${glued.letter} seen`,
+			`value ${glued.suffix}_suffix written`,
 			`sync.9.password = ${syncPassword}`,
 			JSON.stringify({ path: 'sync.9', password: syncPassword }),
+			JSON.stringify({ path: 'sync.10', password: spaced.json }),
+			`sync.11.password="${spaced.quoted}" saved`,
+			`retrying with bearer ${bearerValue}`,
 			`Decrypting with ${masterPassword} failed`,
 			'Note: nstm3s7 note A',
 		].join('\n');
 		const secrets: KnownSecret[] = [{ label: 'E2EE_MASTER_PASSWORD', value: masterPassword }];
 		const tail = batchTail({ code: 1, out }, secrets);
+		// A spaced password leaks if any of its words does: its middle words are unique, so they stand for the rest.
+		const values = { token, tokenPrefix: token.slice(0, 16), ...glued, syncPassword, ...spaced, ...mid, bearerValue, masterPassword };
+		const leaked = Object.entries(values).filter(([, v]) => tail.includes(v)).map(([k]) => k);
 		expect({
-			token: tail.includes(token),
-			tokenPrefix: tail.includes(token.slice(0, 16)),
-			syncPassword: tail.includes(syncPassword),
-			masterPassword: tail.includes(masterPassword),
-			context: ['SQLITE_NOTADB', '/notes?token=', 'Authorization', 'sync.9.password', 'nstm3s7 note A', 'Decrypting with'].filter(c => !tail.includes(c)),
-			redactions: (tail.match(/REDACTED|\[[A-Z0-9_]+\]/g) ?? []).length >= 7,
-		}).toEqual({ token: false, tokenPrefix: false, syncPassword: false, masterPassword: false, context: [], redactions: true });
+			leaked,
+			context: ['SQLITE_NOTADB', '/notes?token=', 'Authorization', 'sync.9.password', 'nstm3s7 note A', 'Decrypting with', 'saved', ' seen', ' written', 'retrying with'].filter(c => !tail.includes(c)),
+			redactions: (tail.match(/REDACTED|\[[A-Z0-9_]+\]/g) ?? []).length >= 12,
+		}).toEqual({ leaked: [], context: [], redactions: true });
 	});
 
 	test('bf03 control: exit 0 gives no tail', () => {
