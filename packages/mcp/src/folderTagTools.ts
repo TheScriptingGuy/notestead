@@ -1,7 +1,7 @@
 // The notebook, tag and ordering tools (ADR-0004 Decision 3 rows, R-S4): our own REST tools on every transport; upstream's `/mcp` has none of them
 // at the pin. Rules: one tool call is one `withApi` call; refusals of the arguments alone run before it (`folderTagPrecheck`); an item is probed
 // before it is changed (REST answers 200 for a delete of a missing id); an encrypted item is refused (M4-AC22); every text is ours.
-import type { ApiAccess, DataApiClient, DataApiResponse } from 'data-api-client';
+import type { ApiAccess, DataApiClient, DataApiResponse } from './data-api-client/index.ts';
 import { allItems, encryptedListText, encryptedText, failure } from './encryptedGuard.ts';
 import { json, requireString, shown } from './fallback.ts';
 import { PartialSuccess, ToolError } from './sdkServer.ts';

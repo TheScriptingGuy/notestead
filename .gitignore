@@ -16,3 +16,4 @@ blob-report/
 *.sqlite3
 .DS_Store
 .playwright-mcp/
+

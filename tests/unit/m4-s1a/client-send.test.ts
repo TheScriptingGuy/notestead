@@ -1,5 +1,5 @@
 // M4-AC19 send path and R-M4 §1's "no stored token" (docs/test-plans/M4-S1a.md; ADR-0013, ADR-0004 R-M4 §1, A14 §9). The client
-// of packages/data-api-client with a mocked transport (its `fetch` option): what it would put on the wire is recorded and checked.
+// of notestead-mcp/data-api-client with a mocked transport (its `fetch` option): what it would put on the wire is recorded and checked.
 //   cs01 every POST and PUT with a JSON body, on every route the client offers (REST: notes, folders, tags, tags/:id/notes,
 //        resources/:id; and the JSON-RPC envelope to upstream `/mcp`), is sent with Content-Type application/json and a body
 //        whose bytes are all below 0x80 and which JSON.parse turns back into the value given.
@@ -49,7 +49,7 @@ const jsonCalls = (c: DataApiClient, a: ApiAccess): [string, () => Promise<unkno
 	['JSON-RPC to /mcp', () => c.mcp(a, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_note', arguments: nonAscii } }), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_note', arguments: nonAscii } }],
 ];
 
-describe('M4-AC19 the data-api-client send path (ADR-0013, R-M4 §1)', () => {
+describe('M4-AC19 the notestead-mcp/data-api-client send path (ADR-0013, R-M4 §1)', () => {
 	test('cs01 every JSON POST/PUT, REST and the /mcp envelope: application/json, ASCII-only bytes, JSON.parse equals the value', async () => {
 		const { createDataApiClient } = await loadClientModule();
 		const rec = recorder();

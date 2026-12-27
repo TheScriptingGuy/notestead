@@ -1,19 +1,39 @@
 {
-  "name": "mcp",
+  "name": "notestead-mcp",
   "version": "0.0.0",
-  "private": true,
-  "description": "Notestead MCP server: streamable HTTP handler the headless supervisor mounts at /mcp",
+  "mcpName": "io.github.TheScriptingGuy/notestead",
+  "description": "Notestead for Joplin (unofficial, not affiliated with Joplin or JOPLIN SAS): an MCP server for notes, to-dos, alarms, notebooks and tags, over stdio against a Joplin Data API",
   "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheScriptingGuy/notestead.git",
+    "directory": "packages/mcp"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
-  "main": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./data-api-client": "./src/data-api-client/index.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "prepack": "node scripts/prepack.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "data-api-client": "0.0.0"
+    "entities": "4.5.0"
   },
-  "bin": {
-    "notestead-mcp": "./bin/notestead-mcp.ts"
+  "bin": "dist/notestead-mcp.js",
+  "publishConfig": {
+    "exports": {
+      "./package.json": "./package.json"
+    }
   }
 }

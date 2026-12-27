@@ -1,5 +1,5 @@
 // M4-AC8, the client half (docs/test-plans/M4-S7.md; ADR-0008 "Guard against the POST /notes file:// exfiltration path"; ADR-0004
-// R-M4 §6; CLAUDE.md security rules). packages/data-api-client with a mocked transport (its `fetch` option). fb01 (M4-S2) proves the
+// R-M4 §6; CLAUDE.md security rules). notestead-mcp/data-api-client with a mocked transport (its `fetch` option). fb01 (M4-S2) proves the
 // fallback never ASKS the client for such a request; these rows prove the client itself can't send one, whoever asks.
 //   pn01 post(access, '/notes', { title, <field> }) for each of body, body_html, image_data_url and base_url rejects with the typed
 //        error PostNotesBodyError (seam Z3; a DataApiError), naming the field and holding none of its value; nothing is sent.
@@ -9,7 +9,7 @@
 //   pn03 NEG (the control that the guard is what blocks): POST /notes with metadata only (title, parent_id, is_todo, todo_due) is sent
 //        once; PUT /notes/:id with a body is sent; POST /folders and POST /tags with a `body` key are sent (the guard is /notes only).
 import { describe, expect, jest, test } from '@jest/globals';
-import { access, clientModulePath, loadClientModule } from '../m4-s1a/support.ts';
+import { access, loadClientModule, requireClientSeam } from '../m4-s1a/support.ts';
 import type { DataApiClient, FetchLike } from '../m4-s1a/support.ts';
 
 const forbidden = ['body', 'body_html', 'image_data_url', 'base_url'] as const;
@@ -22,9 +22,9 @@ interface ErrorModule {
 }
 
 const loadTyped = async (): Promise<{ PostNotesBodyError: new (...args: never[]) => Error; DataApiError: new (...args: never[]) => Error }> => {
-	const mod = await import(clientModulePath) as ErrorModule;
-	if (typeof mod.PostNotesBodyError !== 'function') throw new Error('Missing seam (docs/test-plans/M4-S7.md §Seams Z3): data-api-client exports no PostNotesBodyError (extends DataApiError, with `field`)');
-	if (typeof mod.DataApiError !== 'function') throw new Error('data-api-client exports no DataApiError');
+	const mod = await import(requireClientSeam()) as ErrorModule;
+	if (typeof mod.PostNotesBodyError !== 'function') throw new Error('Missing seam (docs/test-plans/M4-S7.md §Seams Z3): notestead-mcp/data-api-client exports no PostNotesBodyError (extends DataApiError, with `field`)');
+	if (typeof mod.DataApiError !== 'function') throw new Error('notestead-mcp/data-api-client exports no DataApiError');
 	return { PostNotesBodyError: mod.PostNotesBodyError, DataApiError: mod.DataApiError };
 };
 

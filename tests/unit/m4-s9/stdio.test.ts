@@ -7,10 +7,10 @@
 //        on stderr and no audit line on stdout (stdout is the JSON-RPC channel: every stdout line is a JSON-RPC message); a read writes none.
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { waitFor } from '../../support/poll.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { mcpSourceBin } from '../../support/m5s7.ts';
 import { startStub } from '../m4-s2/support.ts';
 import type { Stub } from '../m4-s2/support.ts';
 import { auditLines, auditMark, builtInText, builtIns, listText, marker, maxNoteTextBytes, noteTextText, nulText, surrogateText, titleText, typeText } from '../../support/m4s9Hostile.ts';
@@ -18,7 +18,8 @@ import { auditLines, auditMark, builtInText, builtIns, listText, marker, maxNote
 jest.setTimeout(120_000);
 
 const mcpDir = join(findRepoRoot(), 'packages', 'mcp');
-const bin = (): string => join(mcpDir, (JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin: Record<string, string> }).bin['notestead-mcp']);
+// The TypeScript source entry (docs/test-plans/M5-S7.md P4): package.json's bin is the built JavaScript since M5-S7.
+const bin = (): string => mcpSourceBin();
 const folder = 'f0000000000000000000000000000099';
 const note = 'a0000000000000000000000000000099';
 

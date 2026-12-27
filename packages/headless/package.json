@@ -6,8 +6,7 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "dependencies": {
-    "data-api-client": "0.0.0",
     "joplin": "3.7.1",
-    "mcp": "0.0.0"
+    "notestead-mcp": "workspace:*"
   }
 }

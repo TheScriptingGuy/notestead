@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run).
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -74,7 +74,7 @@
   |---|---|
   | `web` image (Caddy + overlaid bundle) | `ghcr.io/thescriptingguy/notestead-web` (Docker Hub, Phase 2: `thescriptingguy/notestead-web`) |
   | `headless` image (supervisor + pinned CLI + MCP) | `ghcr.io/thescriptingguy/notestead-headless` (Docker Hub, Phase 2: `thescriptingguy/notestead-headless`) |
-  | MCP stdio package | npm `notestead-mcp`; MCP Registry `io.github.thescriptingguy/notestead` |
+  | MCP stdio package | npm `notestead-mcp`; MCP Registry `io.github.TheScriptingGuy/notestead` (case as the GitHub login, R-M5-S7 §1) |
   | Web-bundle tarball | `notestead-web-bundle-X.Y.Z-joplin<web tag>.tar.gz` (GitHub Releases) |
   | Repository | `TheScriptingGuy/notestead` (after the approved rename of `Joplin-Web-App`) |
   | OCI label prefix | `io.github.thescriptingguy.notestead.` |
@@ -266,3 +266,120 @@ This is the M5 readiness review, done the same way as ADR-0004 R-M4. I read `doc
 10. **A13, A14** (v0.1.0), then **A15, A16**.
 
 **Verification:** each story's acceptance criteria in `docs/backlog/M5.md` as amended. The approvals are recorded in STATUS by the orchestrator, one at a time.
+
+## Amendment R-M5-S7 (2026-12-27, M5-S7 rulings: the MCP npm package)
+These are QA's eleven questions in `docs/test-plans/M5-S7.md` (RED `d48178c`, plan `73d16e3`), with finding F1. The criterion edits are in `docs/backlog/M5.md` (M5-AC17, and M5-AC1 (f) and (g)). Q1 changes approved names. Q4 is a security fix. None needs a new user decision. Q1 *confirms* the user's O23 wording against the ADRs.
+
+**1. Q1: `mcpName` is `io.github.TheScriptingGuy/notestead`, mixed case. The registry requires it, and the ADRs' lower-case form would be refused.**
+- **What the registry does** (source of `modelcontextprotocol/registry`, `main`, read 2026-12-27):
+  - Both GitHub login paths build the publish permission from the login as GitHub returns it, with no case folding: `fmt.Sprintf("io.github.%s/*", user.Login)` for the OAuth/PAT path (`internal/api/handlers/v0/auth/github_at.go`) and `claims.RepositoryOwner` for the Actions OIDC path (`github_oidc.go`).
+  - The check is a case-sensitive prefix match (`strings.HasPrefix`, `internal/auth/jwt.go` `isResourceMatch`), and the publish handler passes the name through unchanged (`internal/api/handlers/v0/publish.go`).
+  - The name regex allows upper case (`internal/validators/validators.go`).
+  - So, publishing from `TheScriptingGuy/notestead`'s workflow, only `io.github.TheScriptingGuy/…` matches. channels.md's "all observed names are lower case" reflected owners whose logins are lower case.
+- **Ruling:** `mcpName`, `server.json`'s `name` and every doc use `io.github.TheScriptingGuy/notestead`, which is the user's O23 wording. ADR-0004 (Context and Decision), ADR-0006's artifact table and ARCHITECTURE are corrected here. The OCI label *prefix* `io.github.thescriptingguy.notestead.` stays lower case: it is a label-key namespace, not a registry name, and OCI keys are conventionally lower case.
+- **channels.md §3.5 and §5** (CI's file) must be corrected by the ci-cd-specialist. M5-S3's dry run must show that the registry accepts the name (`mcp-publisher publish --dry-run`, or the first publish under A14).
+- **Test change:** `expectedMcpName` in `tests/support/m5s7.ts` becomes the mixed-case form.
+
+**2. Q2: `repository` is `{ "type": "git", "url": "git+https://github.com/TheScriptingGuy/notestead.git", "directory": "packages/mcp" }`.**
+- This is the form `npm publish` normalises to, so nothing is auto-corrected and no warning is printed. npm's provenance check compares the normalised URL with the workflow's repository, and the owner and repo are written in GitHub's own case. `directory` points the npm page at the package's folder. It is harmless to provenance.
+- **Test change:** the exact string QA's row requires, plus `directory`.
+
+**3. Q3: the timeout.**
+- **Client seam (P1, confirmed):** `createDataApiClient({ …, timeoutMs? })`. A request whose headers and body haven't both arrived within `timeoutMs` rejects with `DataApiTimeoutError extends DataApiUnreachableError`. Its message names the method, the path without the query, and the timeout.
+- **No client-wide default.** When `timeoutMs` is absent, there is no timeout. In-process callers (the HTTP MCP server and the gateway) talk to the CLI on loopback inside `withApi`. Their waits are already bounded by `CYCLE_QUEUE_TIMEOUT` and the gate. Aborting a slow CLI write there (a 7 MiB attachment on the Pi) would leave half-made state for no gain. They get a timeout only by a later ruling.
+- **stdio (P2, changed):** `NOTESTEAD_DATA_API_TIMEOUT`, in **whole seconds** like every other duration setting (ADR-0003 A7 §1, R-S6 §7). Digits only, **1–600**, default **120**. Anything else exits 64 naming the variable.
+  - **Why 120:** stdio may target Notestead's gateway, which holds a request through a cycle for up to `CYCLE_QUEUE_TIMEOUT` (at most 90 s) and then answers its own 503. The stdio timeout must outlast that by a margin (ADR-0003 A21's rule), so the user sees the gateway's "syncing; retry" text rather than a timeout.
+- **Test change:** rows that set `NOTESTEAD_DATA_API_TIMEOUT_MS=1500` use `NOTESTEAD_DATA_API_TIMEOUT=1` or `2`, with the timing bounds scaled. Add a default row (unset → 120 s, asserted through `stdioConfig`, not by waiting) and range rows (`0`, `601`, `1.5`, `1500ms` exit 64).
+
+**4. Q4 / F1: the workspace client is bundled into the build (option (a)). Internal names can never resolve from the registry.**
+- **The build bundles our own workspace code** (`packages/mcp`'s sources and `data-api-client`) into the published JavaScript. The third-party runtime packages stay real, exactly pinned `dependencies` of `notestead-mcp`, so `npm install`, `npm audit` and the SBOM see them:
+  - `@modelcontextprotocol/sdk`;
+  - `entities`, which moves to `notestead-mcp`'s `dependencies` because the bundle now holds the code that imports it.
+- `data-api-client` becomes a `devDependency` of `packages/mcp` (QA's `sp03` already counts `devDependencies`).
+- **Rejected:**
+  - (b) `bundleDependencies` relies on the workspace being physically under `packages/mcp/node_modules`, which yarn's hoisting doesn't promise, and it ships a second manifest named `data-api-client`.
+  - (c) publishing the client under a name of ours adds a second package to secure and maintain for no user benefit.
+- **Hardening inside the repo:** every dependency on one of our workspaces uses the `workspace:*` range (`packages/headless` → `notestead-mcp`, `packages/mcp` → `data-api-client`, …), never a plain `0.0.0`. Yarn then refuses to fetch such a name from the registry, so F1 can't happen in our own installs either.
+- **The packed manifest's `dependencies`, `optionalDependencies` and `peerDependencies`** name no workspace of ours. New **M5-AC1 (g)** checks it, with F1 as its NEG. `pk03` stands.
+
+**5. Q5: esbuild bundles the bin into `packages/mcp/dist/notestead-mcp.js`. The headless image keeps running the TypeScript sources.**
+- **Tool:** `esbuild` (MIT, AGPL-compatible), pinned exactly as a root `devDependency`. It is a bundler, which `tsc` is not (§4 needs one). Its platform binary comes from its `optionalDependencies` and works with install scripts off (ADR-0009 A4); the M5-S7 rows prove it on both arches.
+- **Output:** one ESM file, `platform: node`, `target: node22`, with `@modelcontextprotocol/sdk` and `entities` marked external. The first line is `#!/usr/bin/env node`. No source map: the source offer is the repo (ADR-0010). `dist/` is gitignored and built from `prepack`.
+- Type checking stays `tsc --noEmit` (the existing lint/type step). esbuild only strips types.
+- **The headless image** still imports `notestead-mcp`'s TypeScript sources through its workspace `exports`. Node runs them with type stripping, as it does now (`exports: ./src/index.ts` stays in the *workspace* manifest). The published manifest differs (§10).
+
+**6. Q6: the release packs with `corepack yarn pack`, and publishes that tarball with `npm publish <tgz>` (channels.md's npm row).**
+- `yarn pack` runs the workspace's own `prepack`, rewrites `workspace:` ranges and applies `publishConfig`. `npm pack` does none of the last two. One packer means the tested tarball is the published one.
+- **Test change:** QA's `npmPack` helper switches to `corepack yarn pack` (one line). M5-AC17's text changes from `npm pack`.
+
+**7. Q7: `serverVersion` is read at run time (P7 confirmed).** The code reads `new URL('../package.json', import.meta.url)`, which resolves to `packages/mcp/package.json` from both `src/` and `dist/`, and takes its `version`. The headless image and the npm package then report the same lockstep version that release-please writes. `sv02` stands.
+
+**8. Q8: `check:prepublish` (M5-S1, CI) gains its own rules. QA's `checkInstalledBin` stays the test oracle.**
+- **M5-AC1 (f):** the npm tarball installs into an empty directory with the registry *and* no workspace available, and `notestead-mcp --help` and `--version` run with `NODE_OPTIONS=--no-experimental-strip-types`. The tarball holds no `.ts` file the bin imports.
+- **M5-AC1 (g):** see §4.
+- CI implements these in `packaging/checks/` without importing `tests/**`, so product gate and test oracle stay independent (strategy: never share the judge with the judged). QA's P9 stands.
+
+**9. Q9: `--help` as P5, plus `--version`.**
+- `--help` prints usage to stdout and exits 0, without reading configuration or stdin. The usage names the bin, `NOTESTEAD_DATA_API_URL`, `NOTESTEAD_DATA_API_TOKEN` / `_FILE`, `NOTESTEAD_DATA_API_TIMEOUT`, `NOTESTEAD_TIMEZONE`, `NOTESTEAD_ALLOW_REMOTE_LINKS` and `NOTESTEAD_ALLOW_PERMANENT_DELETE`.
+- `--version` prints exactly the package version and a newline, and exits 0, under the same conditions. M5-AC10's smoke uses it.
+- Any other argument prints usage to stderr and exits 64.
+- **Test change:** add the `--version` row, the unknown-argument row, and the extra variable names in `h01`.
+
+**10. Q10: the published package is bin-only.**
+- The packed manifest has `bin` (the built `.js`) and no `main`. Its `exports` is exactly `{ "./package.json": "./package.json" }`, so §7's read works and nothing can import a TypeScript entry or a dangling path. The workspace manifest keeps `main`/`exports` → `./src/index.ts` for headless.
+- The mechanism is the SE's: yarn `publishConfig` if it can express this, otherwise a `prepack`/`postpack` pair that rewrites and restores the manifest.
+- **Test change:** add a row on the packed manifest (no `main`; `exports` as above; no `.ts` path in any field). Its control is the workspace manifest, which still names `./src/index.ts`.
+
+**11. Q11: the stdio timeout text.**
+- `the Joplin Data API at <origin> did not answer within <n> s; the call may or may not have been applied. Check that Joplin is running (or raise NOTESTEAD_DATA_API_TIMEOUT), and read before you retry a write.`
+- `<origin>` is the URL's scheme, host and port: never its path, query or credentials, and never the token. The text has no `Nothing was changed.`, because a write may have reached the server.
+- **Test change:** the rows may assert the exact text.
+
+**Tests that change (QA):**
+- §1 `expectedMcpName`;
+- §2 `repository`;
+- §3 the variable, its unit and its default and range rows;
+- §6 the packer;
+- §9 `--version` and the unknown argument;
+- §10 the packed-manifest row;
+- §11, optionally the exact text.
+
+§4, §5, §7 and §8 change no existing row. They add M5-AC1 (f)/(g) for M5-S1.
+
+**R-M5-S7 §12 (added 2026-12-27, QA's F3 in the final VERIFY on `193d58f`, and carry-over C-S7-1).**
+- **F3:** §4 made `data-api-client` a `devDependency` of `notestead-mcp`. The `headless` image runs `notestead-mcp`'s TypeScript sources after `yarn workspaces focus --production headless`, which drops devDependencies. `packages/mcp/src` then can't resolve `data-api-client` (ERR_MODULE_NOT_FOUND), and CI's `contract a`/`b` and `e2e` fail on both arches. `headless` declaring the client itself doesn't help: Node resolves from `packages/mcp/src`. Two invariants must both hold:
+  - (I1) the published tarball names none of our workspaces (F1);
+  - (I2) the image installs production dependencies only, and works.
+- **Ruling: `data-api-client` stops being a separate workspace. Its sources move into `notestead-mcp`, exported under the subpath `notestead-mcp/data-api-client`.**
+  - **Move:** `packages/data-api-client/src/*` (the client, `asciiJson.ts`, `urlNormaliser.ts`, their tests) goes to `packages/mcp/src/data-api-client/`.
+    - The workspace manifest's `exports` gains `"./data-api-client": "./src/data-api-client/index.ts"`.
+    - `entities` is already a `notestead-mcp` dependency.
+    - `packages/data-api-client` and its manifest are deleted, and `yarn.lock` follows.
+  - **Importers:**
+    - `packages/mcp` imports the client relatively, inside its own package;
+    - `packages/headless` (`gateway.ts`) imports `notestead-mcp/data-api-client`. `headless` already depends on `notestead-mcp` in `dependencies`, so (I2) holds with a plain production focus;
+    - the dependency direction is unchanged: headless → mcp, never back.
+  - **Published manifest:** `publishConfig.exports` still exposes only `./package.json` (§10), so the subpath is not public API. The bin bundles the client from relative imports. No internal package name exists to leak, so (I1) holds by construction, with `pk03`/`pj` and M5-AC1 (g) as guards.
+  - **What stays true:** R-M4's "one client for the Data API" is now one *module* (`notestead-mcp/data-api-client`), and every rule tied to it still applies:
+    - the token per call;
+    - ASCII-only bodies (ADR-0013);
+    - the `POST /notes` guard (M4-AC8);
+    - the shared A16 normaliser (R-M4 §6, `nz01`/`nz02`: "outside `packages/headless`" still holds).
+- **Rejected:**
+  - a non-`--production` focus in the image: dev tools such as esbuild and TypeScript would enter the runtime image, against M5-AC4's minimal non-root image;
+  - a cross-package relative import (`../../data-api-client/src`): it bypasses the manifests that `sp03` and the SBOM closure (R-M5 §3) read;
+  - running the built bundle in the image: a second build artifact inside the image, and the HTTP server isn't in the bin bundle;
+  - a generated staging manifest for packing: it reimplements `yarn pack` (§6) and could drift from the workspace manifest;
+  - a scoped name of ours (`@notestead/…`): the packed tarball would still name it, and it would need an npm org (a user action).
+- **Guard row (QA, as proposed):** a fast static row, run in the unit layer. Every bare specifier imported by a non-test file under `packages/mcp/src`, `packages/mcp/bin` and `packages/headless/src` must be one of:
+  - a Node builtin;
+  - the package's own name or subpath;
+  - a name in **that** workspace's `dependencies`, never only in its `devDependencies`.
+  - **NEG:** a fixture workspace that imports a name it lists only under `devDependencies` fails, naming the file and the specifier.
+  - The real proof is still CI's `contract a`/`b` and `e2e`, green on both arches on the fix commit.
+- **QA's rows that change:** every test that imports `data-api-client` (14 files under `tests/`, listed by `git grep -l data-api-client tests`) imports `notestead-mcp/data-api-client`. That is a mechanical edit. `sp03`'s package list loses `data-api-client`, and `nz01`'s "one source file outside `packages/headless`" still holds. The m5-s7 `pj`/`pk` rows stand. Add the guard row.
+- **C-S7-1, scope confirmed as QA wrote it.** The HTTP MCP server's `serverInfo.version` must equal `notestead-mcp`'s `package.json` version, and not the constant `0.1.0`.
+  - The supervisor reads `notestead-mcp/package.json`'s `version` once at start, and passes it to `createMcpServer` as the bin passes it to `createSdkServer`. The SE chooses the mechanism; the Jest CommonJS transform rules out `import.meta` in shared code.
+  - **Owner SE.** It must merge before M5-S3's first real `release` run (A9). M5-S3 lists it as a dependency.
+  - **Rows:** QA's `ht-sv` (unit: the supervisor's `/mcp` `initialize` answers the manifest's version, with a rewritten-version control) and one assertion in M5-AC10's release smoke through `web`'s `/mcp`.
+  - It may land in M5-S7 if the SE is already in the file for F3. Otherwise it is a separate small story before M5-S3.

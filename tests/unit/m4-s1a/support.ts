@@ -2,7 +2,8 @@
 // loaded at run time from their seam paths (§Seams of the plan), so a missing package is one clear "Missing seam" failure and the
 // test sources still type-check before the packages exist. The interfaces below are QA's reading of the seams; the plan states them
 // for the engineer.
-//   S1 packages/data-api-client/src/index.ts: toAsciiJson, createDataApiClient({ fetch?, log? }) → DataApiClient;
+//   S1 notestead-mcp/data-api-client (ADR-0006 R-M5-S7 §12: packages/mcp/src/data-api-client/index.ts, exported as that subpath;
+//      packages/data-api-client until M5-S7): toAsciiJson, createDataApiClient({ fetch?, log? }) → DataApiClient;
 //   S2 packages/mcp/src/index.ts: createMcpServer({ dataApi, config, log, budget, tools?, now? }) → { handle(req, res) }.
 // The MCP server is served here by a real node:http server on 127.0.0.1 (the supervisor mounts the same handler at :8090/mcp),
 // reached with the official SDK client and with raw HTTP (tests/unit/m3-s6/support.ts `send`).
@@ -14,6 +15,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, relative } from 'node:path';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { clientSourceDir, clientSpecifier, resolveWorkspaceExport } from '../../support/workspaces.ts';
 import { send } from '../m3-s6/support.ts';
 import type { GwRequest, GwResponse } from '../m3-s6/support.ts';
 
@@ -62,13 +64,22 @@ export interface DataApiClientModule {
 	createDataApiClient: (options?: { fetch?: FetchLike; log?: (line: string) => void }) => DataApiClient;
 }
 
-export const clientModulePath = join(repo, 'packages', 'data-api-client', 'src', 'index.ts');
+// R-M5-S7 §12: the client is the module notestead-mcp exports as `./data-api-client`. The path is resolved through that manifest
+// entry (tests/support/workspaces.ts), so a tree where the subpath is not exported fails as a missing seam, not as a path typo.
+export const clientModulePath = resolveWorkspaceExport(clientSpecifier, repo) ?? join(clientSourceDir(repo), 'index.ts');
+
+// Throws the one "Missing seam" error when notestead-mcp exports no ./data-api-client or its target file does not exist.
+export const requireClientSeam = (): string => {
+	const resolved = resolveWorkspaceExport(clientSpecifier, repo);
+	if (resolved === undefined) throw new Error(`Missing seam (ADR-0006 R-M5-S7 §12): packages/mcp/package.json "exports" has no "./data-api-client", so ${clientSpecifier} does not resolve`);
+	if (!existsSync(resolved)) throw new Error(`Missing seam (ADR-0006 R-M5-S7 §12): ${clientSpecifier} resolves to ${relative(repo, resolved)}, which does not exist`);
+	return resolved;
+};
 
 export const loadClientModule = async (): Promise<DataApiClientModule> => {
-	if (!existsSync(clientModulePath)) throw new Error('Missing seam (docs/test-plans/M4-S1a.md §Seams S1): packages/data-api-client/src/index.ts does not exist');
-	const mod = await import(clientModulePath) as Partial<DataApiClientModule>;
-	if (typeof mod.toAsciiJson !== 'function') throw new Error('Missing seam (M4-S1a §Seams S1): data-api-client exports no toAsciiJson(value): string');
-	if (typeof mod.createDataApiClient !== 'function') throw new Error('Missing seam (M4-S1a §Seams S1): data-api-client exports no createDataApiClient({ fetch?, log? })');
+	const mod = await import(requireClientSeam()) as Partial<DataApiClientModule>;
+	if (typeof mod.toAsciiJson !== 'function') throw new Error(`Missing seam (M4-S1a §Seams S1): ${clientSpecifier} exports no toAsciiJson(value): string`);
+	if (typeof mod.createDataApiClient !== 'function') throw new Error(`Missing seam (M4-S1a §Seams S1): ${clientSpecifier} exports no createDataApiClient({ fetch?, log? })`);
 	return mod as DataApiClientModule;
 };
 

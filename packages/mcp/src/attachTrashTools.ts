@@ -1,8 +1,8 @@
 // The attachment, trash, revision and conflict tools (ADR-0004 Decision 3 rows, R-S5): our own REST tools on every transport; upstream's `/mcp` has none of
 // them at the pin. Rules: one tool call is one `withApi` call; refusals of the arguments alone run before it (`attachTrashPrecheck`); an item is probed before
 // it is changed; an encrypted item is refused (M4-AC22); every text is ours; nothing here empties the trash (R-S5 §1).
-import { DataApiHttpError } from 'data-api-client';
-import type { ApiAccess, DataApiClient, DataApiResponse } from 'data-api-client';
+import { DataApiHttpError } from './data-api-client/index.ts';
+import type { ApiAccess, DataApiClient, DataApiResponse } from './data-api-client/index.ts';
 import { partialRefusal } from './bodyGuard.ts';
 import { allItems, encryptedListText, encryptedText, failure } from './encryptedGuard.ts';
 import { json, requireString, shown } from './fallback.ts';

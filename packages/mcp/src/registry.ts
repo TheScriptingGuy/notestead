@@ -1,8 +1,8 @@
 // The S2 registry (ADR-0004 Decision 2, R-S2 §2-§4): the ten tools. Each is answered by upstream's `/mcp` once its `tools/list` has been
 // captured (the passthrough: upstream's description and schema, our annotations), and by the REST fallback before that, when upstream
 // does not list it, and always on stdio. Both paths share M4-AC22's guard, which runs inside the tool's one `withApi` call.
-import { DataApiHttpError, errorOf } from 'data-api-client';
-import type { ApiAccess, DataApiClient } from 'data-api-client';
+import { DataApiHttpError, errorOf } from './data-api-client/index.ts';
+import type { ApiAccess, DataApiClient } from './data-api-client/index.ts';
 import { bodyPrecheck, partialRefusal } from './bodyGuard.ts';
 import { parseDue, processTimezone } from './due.ts';
 import { attachTrashDescriptors, attachTrashPrecheck, createAttachTrashTools, defaultMaxAttachmentBytes } from './attachTrashTools.ts';

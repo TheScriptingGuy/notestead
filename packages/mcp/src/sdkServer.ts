@@ -3,7 +3,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { ApiAccess } from 'data-api-client';
+import type { ApiAccess } from './data-api-client/index.ts';
 import { argumentStage } from './precheck.ts';
 import { isItemId } from './toolTable.ts';
 
@@ -38,6 +38,15 @@ export interface ToolResult {
 	isError?: boolean;
 	// Upstream's own result is passed on as it is.
 	[key: string]: unknown;
+}
+
+// ADR-0006 R-M5-S7 §11: a refusal whose text is the whole result text: ". Nothing was changed." is not added (a write may have reached the server).
+export class WholeText {
+	public readonly text: string;
+
+	public constructor(text: string) {
+		this.text = text;
+	}
 }
 
 // A refusal or a failure whose text is our own (a constant, with only ids the caller gave): it is the result's text as it is.
@@ -89,12 +98,14 @@ export interface InFlightBudget {
 }
 
 export interface SdkServerOptions {
+	// The version `initialize` reports. The stdio bin reads it from its package.json at run time (ADR-0006 R-M5-S7 §7); absent: `serverVersion`.
+	version?: string;
 	tools: McpTool[];
 	readOnly: boolean;
 	dataApi: WithApi;
 	log: (line: string) => void;
 	// ADR-0004 R-S2 §5: the first part of a refusal's text, or undefined when the error is not one the caller recognises.
-	describeRefusal?: (error: unknown) => string | undefined;
+	describeRefusal?: (error: unknown) => string | WholeText | undefined;
 	// ADR-0004 R-S6 §5: the text of the write-result item (`{"synced":false,"next_sync_eta":...}`), read after a write tool's call has settled.
 	// Absent (stdio): write results carry no item.
 	writeResultItem?: () => string;
@@ -144,7 +155,7 @@ export const refusalSuffix = '. Nothing was changed.';
 export const createSdkServer = (options: SdkServerOptions): Server => {
 	const registry = options.tools;
 	const visible = (): McpTool[] => registry.filter(tool => !(options.readOnly && tool.write));
-	const server = new Server({ name: serverName, version: serverVersion }, { capabilities: { tools: {} } });
+	const server = new Server({ name: serverName, version: options.version ?? serverVersion }, { capabilities: { tools: {} } });
 	server.setRequestHandler(ListToolsRequestSchema, () => ({
 		tools: visible().map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: 'object' }, ...(tool.annotations ? { annotations: tool.annotations } : {}) })),
 	}));
@@ -182,15 +193,16 @@ export const createSdkServer = (options: SdkServerOptions): Server => {
 			const cause = error instanceof PartialSuccess ? error.cause : error;
 			options.log(`MCP tool ${tool.name} failed${error instanceof PartialSuccess ? ' after a partial success' : ''}: ${cause instanceof Error ? cause.name : 'error'}`);
 			// Not relayed: the gate's or the CLI's text may name internals. Only what the injected mapper recognises is told (R-M4 §2).
-			let refusal: string | undefined;
+			let told: string | WholeText | undefined;
 			try {
-				refusal = options.describeRefusal?.(cause);
+				told = options.describeRefusal?.(cause);
 			} catch {
-				refusal = undefined;
+				told = undefined;
 			}
+			const refusal = told instanceof WholeText ? told.text : told;
 			if (error instanceof PartialSuccess) return { result: { content: [{ type: 'text', text: error.describe(refusal ?? 'Internal error') }], isError: true }, outcome: 'partial', createdId: error.createdId };
 			if (refusal === undefined) return { result: { content: [{ type: 'text', text: 'Internal error' }], isError: true }, outcome: 'error' };
-			return { result: { content: [{ type: 'text', text: `${refusal}${refusalSuffix}` }], isError: true }, outcome: 'refused' };
+			return { result: { content: [{ type: 'text', text: told instanceof WholeText ? refusal : `${refusal}${refusalSuffix}` }], isError: true }, outcome: 'refused' };
 		}
 	};
 	server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {

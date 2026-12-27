@@ -7,7 +7,7 @@
 // It checks TARGETS, not the whole text (a sentence that says "file:" is fine), and every target goes through ADR-0003 A16 §2's normaliser,
 // which `data-api-client` shares with the gateway's `file:` guard. The scan is a superset of what a renderer reads (it does not exempt code
 // spans, and it reads a destination even where a renderer would not): over-refusal is accepted, a missed target is not.
-import { decodeHtmlReferences, normaliseText } from 'data-api-client';
+import { decodeHtmlReferences, normaliseText } from './data-api-client/urlNormaliser.ts';
 
 export interface SanitizerOptions {
 	allowRemoteLinks: boolean;

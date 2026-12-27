@@ -1,4 +1,4 @@
-import { DataApiHttpError, DataApiUnreachableError } from 'data-api-client';
+import { DataApiHttpError, DataApiUnreachableError } from './data-api-client/index.ts';
 import { stdioDescribeRefusal } from './stdioMapper.ts';
 
 describe('stdioDescribeRefusal', () => {

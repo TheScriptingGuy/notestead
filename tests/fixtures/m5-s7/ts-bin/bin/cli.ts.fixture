@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// M5-S7 NEG fixture nc01 (docs/test-plans/M5-S7.md): a bin that is TypeScript source. Node runs it only with type stripping on, and
+// never from node_modules, so an installed copy fails the check.
+const usage: string = 'usage: nst-m5s7-fixture [--help]';
+process.stdout.write(`${usage}\n`);

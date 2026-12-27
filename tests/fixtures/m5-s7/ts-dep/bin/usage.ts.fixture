@@ -1,0 +1,2 @@
+// M5-S7 NEG fixture nc02: the TypeScript module the JavaScript bin needs.
+export const usage: string = 'usage: nst-m5s7-fixture [--help]';

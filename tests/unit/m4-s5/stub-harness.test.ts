@@ -1,14 +1,13 @@
 // Harness self-test for M4-S5's additions to the stub Data API (tests/unit/m4-s2/support.ts; docs/test-plans/M4-S5.md §Fixtures F1). These pass
 // before the feature exists: they prove that a RED row fails because the tool is missing, not because the stub mishandles multipart or filters.
-//   hs01 POST /resources through data-api-client's postMultipart (fetch's FormData, as the product sends it): the stub splits the parts, keeps the
+//   hs01 POST /resources through notestead-mcp/data-api-client's postMultipart (fetch's FormData, as the product sends it): the stub splits the parts, keeps the
 //        bytes exactly (binary, every byte value), stores the props title and the mime from the file name's extension (upstream's rule, not the
 //        part's Content-Type), and answers the resource; GET /resources/:id/file returns the same bytes.
 //   hs02 StubOptions.upstreamFilters: GET /notes hides trashed notes and conflict copies unless include_deleted=1 / include_conflicts=1;
 //        GET /folders hides trashed notebooks unless include_deleted=1. Off (the default), nothing is hidden, as before M4-S5.
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { repo } from '../m4-s7/support.ts';
+import { requireClientSeam } from '../m4-s1a/support.ts';
 import { startStub } from '../m4-s2/support.ts';
 import type { Stub } from '../m4-s2/support.ts';
 
@@ -17,7 +16,7 @@ interface Client {
 	get: (a: { baseUrl: string; token: string }, path: string, query?: Record<string, string>) => Promise<{ status: number; json?: unknown }>;
 	getBytes: (a: { baseUrl: string; token: string }, path: string) => Promise<{ status: number; bytes: Uint8Array }>;
 }
-const client = async (): Promise<Client> => ((await import(join(repo, 'packages', 'data-api-client', 'src', 'index.ts'))) as { createDataApiClient: () => Client }).createDataApiClient();
+const client = async (): Promise<Client> => ((await import(requireClientSeam())) as { createDataApiClient: () => Client }).createDataApiClient();
 const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
 describe('M4-S5 stub Data API harness (multipart, upstream filters)', () => {

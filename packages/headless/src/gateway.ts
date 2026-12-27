@@ -6,7 +6,7 @@
 // error from the connection is mapped to a fixed body and its own text is dropped. The write-hygiene steps of M3-S6b (body cap,
 // the `file:` guard, the re-escaping) belong between steps 2 and 3 and are not here.
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { normaliseText } from 'data-api-client';
+import { normaliseText } from 'notestead-mcp/data-api-client';
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { unescape as unescapeQuery } from 'node:querystring';

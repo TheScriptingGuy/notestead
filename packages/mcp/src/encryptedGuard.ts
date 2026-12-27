@@ -1,7 +1,7 @@
 // M4-AC22 (ADR-0003 A10 §3): an item whose decryption has not succeeded yet reads as empty; a tool must not act on it as if it were.
 // The checks run inside the tool's one `withApi` call, with that call's access.
-import { DataApiHttpError, errorOf } from 'data-api-client';
-import type { ApiAccess, DataApiClient } from 'data-api-client';
+import { DataApiHttpError, errorOf } from './data-api-client/index.ts';
+import type { ApiAccess, DataApiClient } from './data-api-client/index.ts';
 import { ToolError } from './sdkServer.ts';
 import type { ToolContent } from './sdkServer.ts';
 import { isItemId } from './toolTable.ts';

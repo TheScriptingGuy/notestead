@@ -1,9 +1,9 @@
 // M4-S1b, ADR-0004 R-S1b §6 (QA finding F1; docs/test-plans/M4-S1b.md §"R-S1b §6: the URL path prefix"): NOTESTEAD_DATA_API_URL may
 // carry a path prefix P, so stdio reaches the gateway at http://<web>:8080/api. P is empty or segments `/<seg>`, each
-// [A-Za-z0-9._~-]+ and not `.` or `..`; no percent-encoding, no `//`, no `\`; one trailing `/` removed. data-api-client joins
+// [A-Za-z0-9._~-]+ and not `.` or `..`; no percent-encoding, no `//`, no `\`; one trailing `/` removed. notestead-mcp/data-api-client joins
 // `<origin><P>` + path as text, refuses `.`/`..` segments in any spelling, and checks the built pathname starts with `<P>/`.
 // The bin and the client are the packages' own (packages/mcp/src/stdioConfig.ts, packages/mcp/bin/notestead-mcp.ts,
-// packages/data-api-client/src/index.ts); the client's transport is a jest.fn `fetch` that records what would go on the wire.
+// packages/mcp/src/data-api-client/index.ts); the client's transport is a jest.fn `fetch` that records what would go on the wire.
 //   up01 `http://h:8080/api` and `…/api/` give the same base `http://h:8080/api`; a deeper prefix of allowed characters is kept.
 //   up02 on that base, GET /notes with a query requests exactly `http://h:8080/api/notes?fields=id&limit=1&token=<T>`, token last;
 //        the same through loadStdioConfig's result (the bin's path end to end, without a process).
@@ -20,12 +20,12 @@
 //        Control: free text in the query (`/`, `%2f`, `\`, `..`) is sent, under /api/search, as the exact query value, token last.
 import { describe, expect, jest, test } from '@jest/globals';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { waitFor } from '../../support/poll.ts';
 import { loadClientModule } from '../m4-s1a/support.ts';
 import type { DataApiClient, FetchLike } from '../m4-s1a/support.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
+import { mcpSourceBin } from '../../support/m5s7.ts';
 
 const repo = findRepoRoot();
 const mcpDir = join(repo, 'packages', 'mcp');
@@ -39,12 +39,8 @@ interface StdioConfigModule {
 
 const loadStdioConfigModule = async (): Promise<StdioConfigModule> => (await import(join(mcpDir, 'src', 'stdioConfig.ts'))) as StdioConfigModule;
 
-const binPath = (): string => {
-	const pkg = JSON.parse(readFileSync(join(mcpDir, 'package.json'), 'utf8')) as { bin?: Record<string, string> };
-	const file = join(mcpDir, pkg.bin?.['notestead-mcp'] ?? 'missing');
-	if (!existsSync(file)) throw new Error('the notestead-mcp bin is missing (M4-S1b st01)');
-	return file;
-};
+// The TypeScript source entry (docs/test-plans/M5-S7.md P4): package.json's bin is the built JavaScript since M5-S7.
+const binPath = (): string => mcpSourceBin();
 
 // What the client would send: each fetch call's URL, as a string.
 const recordingClient = async (): Promise<{ client: DataApiClient; urls: () => string[]; fetchMock: jest.Mock<FetchLike> }> => {
@@ -55,7 +51,7 @@ const recordingClient = async (): Promise<{ client: DataApiClient; urls: () => s
 
 const lastParam = (url: string): string | undefined => [...new URL(url).searchParams.keys()].pop();
 
-describe('M4-S1b R-S1b §6: the Data API URL path prefix (stdio config and data-api-client)', () => {
+describe('M4-S1b R-S1b §6: the Data API URL path prefix (stdio config and notestead-mcp/data-api-client)', () => {
 	test('up01 `http://h:8080/api` and `http://h:8080/api/` give the same base; a deeper prefix of allowed characters is kept', async () => {
 		const { parseDataApiUrl } = await loadStdioConfigModule();
 		const parsed = (raw: string): string => {

@@ -5,8 +5,8 @@
 //     metadata, and its body goes by `PUT /notes/:id` (M4-AC22's sibling rule, fb01).
 //   - A result's text is ours: constants with only the caller's ids in them, or the Data API's data. A CLI error body never reaches a
 //     result (R-S2 §9): a 404 is "not found" in our words, any other failure is thrown for the caller's mapper.
-import { DataApiHttpError } from 'data-api-client';
-import type { ApiAccess, DataApiClient, DataApiResponse } from 'data-api-client';
+import { DataApiHttpError } from './data-api-client/index.ts';
+import type { ApiAccess, DataApiClient, DataApiResponse } from './data-api-client/index.ts';
 import { parseDue } from './due.ts';
 import { allItems, encryptedListItem, encryptedText, failure } from './encryptedGuard.ts';
 import { partialRefusal } from './bodyGuard.ts';

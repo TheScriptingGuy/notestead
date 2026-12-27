@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { createDataApiClient } from 'data-api-client';
+import { createDataApiClient } from './data-api-client/index.ts';
 import { createLimiter } from './rateLimit.ts';
 import { createRegistry } from './registry.ts';
 import { syncTools } from './syncTools.ts';
@@ -40,6 +40,8 @@ export interface McpServerOptions {
 	// result with `{synced, next_sync_eta}`; without it (stdio) there is neither.
 	sync?: McpSync;
 	now?: () => number;
+	// The version `initialize` reports (ADR-0006 R-M5-S7 §12, C-S7-1): the supervisor reads notestead-mcp's package.json once at start. Absent: `serverVersion`.
+	serverVersion?: string;
 }
 
 export interface McpSync {
@@ -123,7 +125,7 @@ export const createMcpServer = (options: McpServerOptions): McpServerHandle => {
 	const calls = createLimiter(config.callsPerMinute);
 	const writes = createLimiter(config.writesPerMinute);
 
-	const sdkServer = (): Server => createSdkServer({ tools: currentTools(), readOnly: config.readOnly, dataApi: options.dataApi, log: options.log, describeRefusal: options.describeRefusal, ...(sync ? { writeResultItem: () => JSON.stringify({ synced: false, next_sync_eta: sync.nextSyncEta() }) } : {}) });
+	const sdkServer = (): Server => createSdkServer({ tools: currentTools(), version: options.serverVersion, readOnly: config.readOnly, dataApi: options.dataApi, log: options.log, describeRefusal: options.describeRefusal, ...(sync ? { writeResultItem: () => JSON.stringify({ synced: false, next_sync_eta: sync.nextSyncEta() }) } : {}) });
 
 	// The rate limits (R-S1a §3): every tools/call counts, a known write tool counts a second time; a batch is judged as a whole.
 	const rateLimited = (parsed: unknown): number | null => {
