@@ -11,7 +11,7 @@
 // (checked and unpacked) into a dist that becomes the Containerfile's `dist` build context.
 // Exit 0: built. 64: a wrong call. 1: a build failure.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { buildArgs, kinds, root } from './build-args.ts';
@@ -65,15 +65,27 @@ if (skipLocal && ociOut === undefined) fail('--skip-local needs --oci-out <archi
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
 
 // A native, single-platform BuildKit build to a local OCI archive: SBOM (scanner pinned by digest) and max-mode provenance, no push.
+// podman reads the context's `.containerignore`; `docker buildx` ignores it and reads only `.dockerignore` or `<Containerfile>.dockerignore`
+// (next to the file given to -f). So the build runs from a temporary copy of the Containerfile with `<name>.dockerignore` written from the
+// context's `.containerignore`: one list of exclusions for both builds, with no second file in the repository to drift.
 const buildOci = (containerfile: string, context: string, extra: string[]): void => {
 	const docker = process.env.NOTESTEAD_BUILDX_ENGINE ?? 'docker';
 	const have = spawnSync(docker, ['buildx', 'inspect', builder], { stdio: 'ignore', timeout: 60_000, killSignal: 'SIGKILL' });
 	if (have.status !== 0) run(docker, ['buildx', 'create', '--name', builder, '--driver', 'docker-container', '--driver-opt', `image=${buildkitImage}`, '--bootstrap'], 15 * 60_000);
 	mkdirSync(dirname(resolve(ociOut as string)), { recursive: true });
-	run(docker, ['buildx', 'build', '--builder', builder, '--platform', `linux/${arch}`, '-f', containerfile, ...buildArgFlags, ...extra,
-		'--attest', 'type=sbom,generator=docker/buildkit-syft-scanner@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430',
-		'--attest', 'type=provenance,mode=max',
-		'--output', `type=oci,dest=${resolve(ociOut as string)},name=${tag}`, context], 45 * 60_000);
+	const ignoreSource = join(context, '.containerignore');
+	const work = mkdtempSync(join(tmpdir(), 'nst-buildx-'));
+	try {
+		const file = join(work, 'Containerfile');
+		copyFileSync(containerfile, file);
+		if (existsSync(ignoreSource)) copyFileSync(ignoreSource, `${file}.dockerignore`);
+		run(docker, ['buildx', 'build', '--builder', builder, '--platform', `linux/${arch}`, '-f', file, ...buildArgFlags, ...extra,
+			'--attest', 'type=sbom,generator=docker/buildkit-syft-scanner@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430',
+			'--attest', 'type=provenance,mode=max',
+			'--output', `type=oci,dest=${resolve(ociOut as string)},name=${tag}`, context], 45 * 60_000);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
 };
 
 if (kind === 'headless') {
