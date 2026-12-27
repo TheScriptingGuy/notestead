@@ -31,9 +31,7 @@
   "devDependencies": {
     "data-api-client": "workspace:*"
   },
-  "bin": {
-    "notestead-mcp": "dist/notestead-mcp.js"
-  },
+  "bin": "dist/notestead-mcp.js",
   "publishConfig": {
     "exports": {
       "./package.json": "./package.json"
