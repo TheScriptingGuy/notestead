@@ -71,6 +71,17 @@
 	}
 }
 
+# ADR-0002 rule 3, M5-AC18: nothing Cloudflare Access adds, and no cookie, reaches an upstream. Access is never a credential for the
+# services behind `web` (the supervisor authenticates its own token; the Joplin Server its own session), so all four Cf-Access headers
+# and Cookie are dropped on every proxied route. Import it inside a reverse_proxy block.
+(strip_access_headers) {
+	header_up -Cookie
+	header_up -Cf-Access-Jwt-Assertion
+	header_up -Cf-Access-Authenticated-User-Email
+	header_up -Cf-Access-Client-Id
+	header_up -Cf-Access-Client-Secret
+}
+
 # Rules 1, 3, 4, 5 and 8 for /joplin-server/api/* (prefix already stripped), on both listeners.
 # ADR-0004 R-M4 §6: the route to the MCP endpoint of the supervisor. The path is relayed unchanged; the supervisor authenticates the
 # bearer token, the Origin and the rate limits itself, so a Cloudflare Access header is never a credential and is dropped here. The route
@@ -78,10 +89,7 @@
 (mcp_route) {
 	header Cache-Control "no-store, no-transform"
 	reverse_proxy headless:8090 {
-		header_up -Cookie
-		header_up -Cf-Access-Jwt-Assertion
-		header_up -Cf-Access-Authenticated-User-Email
-		header_up -Cf-Access-Client-Secret
+		import strip_access_headers
 		header_down -Cache-Control
 		flush_interval -1
 		transport http {
@@ -96,9 +104,7 @@
 		header_up X-Real-IP {client_ip}
 		header_up -Origin
 		header_up -Referer
-		header_up -Cookie
-		header_up -Cf-Access-Jwt-Assertion
-		header_up -Cf-Access-Authenticated-User-Email
+		import strip_access_headers
 		header_down -Set-Cookie
 		# The route sets Cache-Control: no-store, no-transform; the upstream's own value must not be added to it.
 		header_down -Cache-Control
@@ -165,10 +171,7 @@
 	handle @data_api {
 		header Cache-Control "no-store, no-transform"
 		reverse_proxy headless:8090 {
-			header_up -Cookie
-			header_up -Cf-Access-Jwt-Assertion
-			header_up -Cf-Access-Authenticated-User-Email
-			header_up -Cf-Access-Client-Secret
+			import strip_access_headers
 			header_down -Cache-Control
 			flush_interval -1
 			transport http {
@@ -207,6 +210,17 @@
 		header @wasm Content-Type application/wasm
 		encode zstd gzip
 		file_server
+	}
+
+	# M5-AC18: file_server reports a missing file as an error, and the deferred header above is never written for an error, so a
+	# static 404 had no Cache-Control and a front (Cloudflare caches 404s by extension) could keep it. The same value, on the error
+	# route; only for a 404 of the static handler (proxied routes answer their own statuses and keep their own Cache-Control).
+	handle_errors {
+		@static_404 expression `{err.status_code} == 404`
+		handle @static_404 {
+			header Cache-Control "no-cache, no-transform"
+			respond 404
+		}
 	}
 }
 
