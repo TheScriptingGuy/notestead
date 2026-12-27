@@ -11,7 +11,16 @@
 ARG NODE_IMAGE=docker.io/library/node:22.23.3-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c
 
 FROM ${NODE_IMAGE} AS install
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+# The toolchain that compiles sqlite3's native binding (ADR-0009 A4, R-M5 §4: built from source, never a downloaded prebuilt binary).
+# It lives in this stage only; the final stage copies the built module.
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends python3 make g++ \
+	&& rm -rf /var/lib/apt/lists/*
+# npm_config_build_from_source makes the binding's install script compile instead of fetching a prebuilt binary;
+# YARN_ENABLE_INLINE_BUILDS prints that compile's output into the build log, where the gate and a reader can see it (R-M5-S2 §8).
+ENV npm_config_build_from_source=true \
+	YARN_ENABLE_INLINE_BUILDS=1 \
+	COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
 	YARN_ENABLE_TELEMETRY=0 \
 	YARN_ENABLE_PROGRESS_BARS=0 \
 	FORCE_COLOR=0
@@ -41,11 +50,16 @@ RUN cp yarn.lock /tmp/yarn.lock.committed \
 
 FROM ${NODE_IMAGE}
 
-# Release labels (ADR-0006 R-M5-S1 §4, addendum Q11). Every value comes from the one CI recipe (packaging/images/) as a build argument;
+# Release labels (ADR-0006 R-M5-S1 §4, addendum Q11; R-M5-S2 §2 adds title, vendor, url and documentation so none of the base image's
+# org.opencontainers.image.* values survives). Every value comes from the one CI recipe (packaging/images/) as a build argument;
 # no ARG has a default, so a build without the recipe leaves a label empty and the pre-publish gate fails it. They come after FROM, so
 # they override the base image's labels.
-ARG IMAGE_SOURCE IMAGE_REVISION IMAGE_LICENSES IMAGE_VERSION IMAGE_DESCRIPTION JOPLIN_WEB_REF JOPLIN_WEB_TAG JOPLIN_CLI_VERSION JOPLIN_MINOR JOPLIN_SERVER_TESTED JOPLIN_SYNC_VERSION
-LABEL "org.opencontainers.image.source"="${IMAGE_SOURCE}" \
+ARG IMAGE_TITLE IMAGE_VENDOR IMAGE_URL IMAGE_DOCUMENTATION IMAGE_SOURCE IMAGE_REVISION IMAGE_LICENSES IMAGE_VERSION IMAGE_DESCRIPTION JOPLIN_WEB_REF JOPLIN_WEB_TAG JOPLIN_CLI_VERSION JOPLIN_MINOR JOPLIN_SERVER_TESTED JOPLIN_SYNC_VERSION
+LABEL "org.opencontainers.image.title"="${IMAGE_TITLE}" \
+	"org.opencontainers.image.vendor"="${IMAGE_VENDOR}" \
+	"org.opencontainers.image.url"="${IMAGE_URL}" \
+	"org.opencontainers.image.documentation"="${IMAGE_DOCUMENTATION}" \
+	"org.opencontainers.image.source"="${IMAGE_SOURCE}" \
 	"org.opencontainers.image.revision"="${IMAGE_REVISION}" \
 	"org.opencontainers.image.licenses"="${IMAGE_LICENSES}" \
 	"org.opencontainers.image.version"="${IMAGE_VERSION}" \
@@ -68,6 +82,9 @@ COPY upstream/joplin-version.json /app/upstream/joplin-version.json
 # The profile volume: owned by the runtime user, so a fresh named volume mounted here inherits that owner.
 RUN mkdir -p /data && chown 1000:1000 /data && chmod 0700 /data
 ENV NODE_ENV=production
+# The only paths that must stay writable under a read-only root filesystem (R-M5-S2 §9; compose's read_only list uses the same):
+# the profile volume and the tmpfs.
+# notestead:writable /data /tmp
 # The base image's `node` user.
 USER 1000:1000
 WORKDIR /data
