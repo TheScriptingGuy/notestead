@@ -9,6 +9,12 @@ name: images
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: "The release version (X.Y.Z or X.Y.Z-rc.N) the images are labelled with. Empty: a development build, 0.0.0-dev.<short sha>."
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -67,6 +73,9 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p test-results/junit
+          # M5-AC6 (reproducible tarball): every mtime in the bundle tarball is the commit's committer time, never the clock.
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
           NOTESTEAD_BUILD_OUT="$RUNNER_TEMP/web-bundle-out" NOTESTEAD_BUILD_WORK="$RUNNER_TEMP/web-build-work" \
             node --test --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=junit --test-reporter-destination=test-results/junit/m1-s2-t90.xml \
@@ -148,13 +157,14 @@ jobs:
         env:
           KIND: ${{ matrix.kind }}
           BUNDLE: ${{ runner.temp }}/web-bundle
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
           mkdir -p "$RUNNER_TEMP/images"
           extra=()
           if [ "$KIND" = web ]; then extra=(--bundle "$BUNDLE"); fi
-          node packaging/images/build-image.ts "$KIND" --tag "localhost/notestead-${KIND}:ci" --oci-out "$RUNNER_TEMP/images/${KIND}-${arch}.oci.tar" --skip-local "${extra[@]}" 2>&1 | tee "$RUNNER_TEMP/images/build-${KIND}-${arch}.log"
+          node packaging/images/build-image.ts "$KIND" --tag "localhost/notestead-${KIND}:ci" --oci-out "$RUNNER_TEMP/images/${KIND}-${arch}.oci.tar" --skip-local --version "$VERSION" "${extra[@]}" 2>&1 | tee "$RUNNER_TEMP/images/build-${KIND}-${arch}.log"
           ls -l "$RUNNER_TEMP/images"
 
       - name: The pinned base image, saved as an OCI archive (for the base-label check)

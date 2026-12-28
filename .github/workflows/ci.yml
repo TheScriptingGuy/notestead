@@ -40,6 +40,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # M5-S3 (seam R7): the release-please rows read the whole git history (about 1,750 commits); a shallow clone fails them.
+          fetch-depth: 0
 
       - name: Set up Node and install
         id: setup
