@@ -14,6 +14,21 @@ The workflow is `.github/workflows/release.yml`; the design is in `docs/delivery
 - [ ] A8: the `release` environment (required reviewer: the user; deployment branch `main`) and immutable releases are on.
 - [ ] A9: the user approves the first real run, `v0.1.0-rc.1`, in the `release` environment. It writes permanent public transparency-log entries (cosign, Rekor) and attestations naming the repository and the workflow.
 
+## After the rc: the order to 0.1.0 (ADR-0006 R-M5-S3 addendum 1)
+
+The order is fixed: A9, A10, the M5-S5 and M5-S6 smokes pass, the `chore(release): 0.1.0` commit is merged, A13, A14, A16, A15.
+
+- [ ] A10: both GHCR packages are made public (irreversible), after M5-S5's smoke passes on the rc.
+- [ ] The M5-S5 and M5-S6 smoke tests pass on the rc, on amd64 and arm64.
+- [ ] Just before A13, a reviewed config commit `chore(release): 0.1.0` is merged. It removes `prerelease` from `release-please-config.json` and sets `release-as` to `"0.1.0"`.
+- [ ] A13 is one approval with two actions: the user puts the npm bootstrap token in the `release` environment secret `NPM_BOOTSTRAP_TOKEN` (typed or pasted by the user only), and ci-cd sets the repository variable `NOTESTEAD_NPM=on`. If A13 is withdrawn, both are undone together: the secret is deleted and the variable is unset or not `on`.
+- [ ] A14: the user approves the `v0.1.0` `release` run (GitHub Release, GHCR floating tags, npm, and later the MCP Registry).
+- [ ] Right after A14, a second reviewed `chore(release)` commit removes `release-as` from `release-please-config.json`.
+- [ ] A16: the user revokes the bootstrap token at npm and ci-cd deletes the `NPM_BOOTSTRAP_TOKEN` secret.
+- [ ] A15: ci-cd adds the npm trusted publisher, then "require 2FA and disallow tokens" is set (the user's 2FA).
+
+Note: a future MCP Registry publish step sits behind the same `NOTESTEAD_NPM` guard, so it runs only when npm does.
+
 ## Every release
 
 - [ ] Re-pin cloudflared by tag and digest in `deploy/compose.yaml` (`image: docker.io/cloudflare/cloudflared:<tag>@sha256:<digest>`): read the newest stable tag, resolve its digest, check the release notes, and run the M5-S4 deploy rows (`tests/contract/m5-s4/`, shard e) on the change. Do it in its own `deps(deploy)` commit before the release PR is merged.
@@ -37,4 +52,4 @@ a write permission, uses the `release` environment, signs, or pushes. Run it bef
 | Variable | Value | Effect |
 |---|---|---|
 | `NOTESTEAD_RELEASES` | `on` | release-please runs on pushes to `main`, and `publish` may run (A6). Unset or anything else: neither does. |
-| `NOTESTEAD_NPM` | `on` | `publish` also runs `npm publish` (its step exits early otherwise) (after A13 and A14: the npm bootstrap token or trusted publishing is set up). Without it the rc run publishes GitHub Releases and GHCR only. |
+| `NOTESTEAD_NPM` | `on` | `publish` also runs `npm publish` (its step exits early otherwise) (set with A13, together with the bootstrap token; later also guards the MCP Registry step). Without it the rc run publishes GitHub Releases and GHCR only. |
