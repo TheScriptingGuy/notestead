@@ -58,6 +58,14 @@ const readPackageVersion = (path: string | undefined): { version: string } | { p
 	if (typeof version !== 'string' || version === '') return { problem: `${path} has no "version" (a non-empty string)` };
 	return { version };
 };
+const isKnownTimeZone = (zone: string): boolean => {
+	try {
+		new Intl.DateTimeFormat('en', { timeZone: zone });
+		return true;
+	} catch {
+		return false;
+	}
+};
 const defaultCliPackageDir = (): string | undefined => {
 	if (typeof __dirname !== 'string') return undefined;
 	try {
@@ -283,6 +291,9 @@ export const runSupervisor = async (options: SupervisorOptions): Promise<Supervi
 	log(`health endpoint on ${host}:${typeof address === 'object' && address ? address.port : port}; sync target ${config.serverUrl} as ${config.username}`);
 
 	if (config.mcpEnabled) log(`timezone: ${config.mcpTimezone} (${config.mcpTimezoneFrom})`);
+	// M5-AC19: the compose file passes TZ from .env. A value the runtime doesn't know leaves Node on UTC without a word, so say so once.
+	const tz = options.env.TZ;
+	if (tz !== undefined && tz !== '' && !isKnownTimeZone(tz)) log(`TZ "${tz}" is not a known time zone; using UTC`);
 	log(config.mcpEnabled ? 'MCP endpoint on /mcp (bearer token from the mcp_token secret)' : 'MCP endpoint off (no mcp_token secret)');
 
 	// R-S7 §5 steps 5-6: the snapshot (when the CLI's version changed), then the record, before the first CLI child. /healthz reads

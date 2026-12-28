@@ -1,0 +1,18 @@
+# Optional: turns the MCP endpoint on (ADR-0004, M5-AC14). Use it together with compose.yaml:
+#   podman compose -f compose.yaml -f compose.e2ee.yaml -f compose.mcp.yaml up -d
+# It needs ./secrets/mcp_token (32 to 512 characters, for example `openssl rand -hex 32`). `web` then routes /mcp to `headless`, for
+# peers on your LAN or the host; MCP_PUBLIC=true in .env also lets the tunnel use it (README, "Publish MCP through the tunnel").
+services:
+  web:
+    environment:
+      MCP_ENABLED: "true"
+  headless:
+    environment:
+      # Keep the MCP_ALLOWED_ORIGINS line in .env, even empty (podman-compose 1.3.0 leaves an unset variable of the key's own name unexpanded).
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+    secrets:
+      - mcp_token
+
+secrets:
+  mcp_token:
+    file: ./secrets/mcp_token

@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { downStack, healthOf, newStack, podmanSync, projectContainers, upCore } from '../../stack/stack.ts';
 import { parseProbeLog } from '../../support/dnsTimeline.ts';
+import { dnsWatchImage } from '../support/dnsWatch.ts';
 import { containerLogs, repoRoot, waitFor, webImageInfo } from '../support/podman.ts';
 
 const minute = 60_000;
@@ -18,8 +19,13 @@ const listOf = (resolvConf: string, key: string): string[] => resolvConf.split('
 
 describe('dns2-s1 the compose stack carries dns-watch', () => {
 	test('dns2-s1 dns-watch is healthy, sees web\'s nameservers and answers; its log and the events log are in the logs dir after down', async () => {
-		const saved = { web: process.env.NOTESTEAD_WEB_IMAGE, headless: process.env.NOTESTEAD_HEADLESS_IMAGE, device: process.env.NOTESTEAD_DEVICE_IMAGE };
+		// M5-S4 VERIFY: the contract run's own dns-watch image (lazy, shared with dns-watch.test.ts and silence.test.ts) is taken
+		// before the stack starts; the stack must leave it in place (its teardown removes only what it built itself).
+		const runDnsWatch = dnsWatchImage();
+		const saved = { web: process.env.NOTESTEAD_WEB_IMAGE, headless: process.env.NOTESTEAD_HEADLESS_IMAGE, device: process.env.NOTESTEAD_DEVICE_IMAGE, dnsWatch: process.env.NOTESTEAD_DNS_WATCH_IMAGE };
 		process.env.NOTESTEAD_WEB_IMAGE = webImageInfo().image;
+		// The stack uses the run's image as prebuilt, so it neither builds the tag again nor removes it at down.
+		process.env.NOTESTEAD_DNS_WATCH_IMAGE = runDnsWatch;
 		process.env.NOTESTEAD_HEADLESS_IMAGE = 'localhost/notestead-unused:headless';
 		process.env.NOTESTEAD_DEVICE_IMAGE = 'localhost/notestead-unused:device';
 		const logsDir = join(repoRoot, 'test-results', 'contract', 'dns-2', 'stack-probe');
@@ -53,6 +59,9 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 
 			await downStack(state);
 			downed = true;
+			// The run's dns-watch image survives the stack (with the stack building and removing the same tag, a later dns-watch.test.ts
+			// found only a stale record and podman tried to pull the tag from a registry).
+			expect({ image: runDnsWatch, exists: spawnSync('podman', ['image', 'exists', runDnsWatch]).status }).toEqual({ image: runDnsWatch, exists: 0 });
 			const files = readdirSync(logsDir);
 			expect(files.filter(f => f.endsWith('_dns-watch_1.log'))).toHaveLength(1);
 			expect(files).toContain('podman-events.jsonl');
@@ -75,7 +84,7 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 			expect(stacks[0].eventsTail).toBe('complete');
 		} finally {
 			if (!downed) await downStack(state);
-			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device]] as const) {
+			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device], ['NOTESTEAD_DNS_WATCH_IMAGE', saved.dnsWatch]] as const) {
 				if (value === undefined) delete process.env[key];
 				else process.env[key] = value;
 			}

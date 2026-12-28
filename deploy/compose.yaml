@@ -1,0 +1,147 @@
+# Notestead for Joplin (unofficial): the compose file for your own deployment (ADR-0006; M5-AC8).
+# Read deploy/README.md first. Copy deploy/.env.example to `.env` next to this file and fill it in, then put your secrets in
+# ./secrets/<name> (one file each, no trailing text; `chmod 444`, in a `chmod 700` folder):
+#   joplin_password        your Joplin Server password (the account named by JOPLIN_USERNAME)
+#   e2ee_master_password   your E2EE master password (only with compose.e2ee.yaml, below)
+#   cf_tunnel_token        only with the `tunnel` profile: the token of your own Cloudflare Tunnel
+# Start:  podman compose -f compose.yaml -f compose.e2ee.yaml up -d      (or docker compose; add `--profile tunnel` for the tunnel)
+#
+# Two networks, no pod. `web` is the only service that publishes a port (127.0.0.1 only) and the only one on a network with egress.
+# `headless` is on the `internal` backend network only: its sole way out is web's internal proxy to your Joplin Server, so the CLI
+# (which downloads any image URL it finds in a note) cannot reach the internet or your LAN (ADR-0008, ADR-0003 A20).
+# `web` has a fixed address on each network (alternative G, ADR-0012): `headless` reaches it, and the tunnel reaches it, without a
+# name lookup, which podman 4.x's DNS sometimes drops (L23). The subnets and addresses are in .env; the defaults are in 198.18.0.0/15
+# (RFC 2544 benchmarking space), which neither podman (10.88.0.0/16 and its pool 10.89.0.0 to 10.255.255.0/24) nor docker (172.16.0.0/12
+# and 192.168.0.0/16) allocates by default, and which almost no LAN uses (fake-IP DNS tools do: README). If they collide with a network you have, change all of the
+# BACKEND_SUBNET, WEB_BACKEND_ADDRESS, FRONTEND_SUBNET, WEB_FRONTEND_ADDRESS and CLOUDFLARED_ADDRESS together.
+#
+# Overlays (each adds one secret, because a compose `file:` secret must exist when it is mounted):
+#   -f compose.e2ee.yaml   the E2EE master password: the default path, for an account with end-to-end encryption on
+#   -f compose.mcp.yaml    the MCP endpoint, with its mcp_token (README, "Publish MCP through the tunnel")
+# For example: podman compose -f compose.yaml -f compose.e2ee.yaml up -d
+
+# In a pod, `web` would reach headless's Data API on 127.0.0.1:8091 (ADR-0003 A12). podman-compose defaults to one pod per project;
+# docker compose ignores x- keys.
+x-podman:
+  in_pod: false
+
+services:
+  web:
+    image: ${NOTESTEAD_WEB_IMAGE:-ghcr.io/thescriptingguy/notestead-web:0.1}
+    read_only: true
+    # Caddy's XDG_DATA_HOME and XDG_CONFIG_HOME are /tmp/caddy/*; nothing persists (deploy/web/Containerfile).
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    mem_limit: 128m
+    environment:
+      # A direct address of your Joplin Server (not a Cloudflare-proxied hostname) and its APP_BASE_URL.
+      JOPLIN_SERVER_URL: ${JOPLIN_SERVER_URL:?set JOPLIN_SERVER_URL in .env}
+      JOPLIN_SERVER_PUBLIC_URL: ${JOPLIN_SERVER_PUBLIC_URL:?set JOPLIN_SERVER_PUBLIC_URL in .env}
+      # Every front proxy in front of web must be listed here (README). The tunnel's address is fixed; a client IP header is only
+      # believed from it.
+      TRUSTED_PROXIES: ${CLOUDFLARED_ADDRESS:-198.18.241.10}/32
+      CLIENT_IP_HEADER: CF-Connecting-IP
+      # Whether a peer in TRUSTED_PROXIES (the tunnel) may use /mcp. Needs the MCP overlay; false keeps MCP on the host.
+      MCP_PUBLIC: ${MCP_PUBLIC:-false}
+    ports:
+      - "127.0.0.1:${WEB_PORT-8080}:8080"
+    networks:
+      frontend:
+        ipv4_address: ${WEB_FRONTEND_ADDRESS:-198.18.241.5}
+      backend:
+        ipv4_address: ${WEB_BACKEND_ADDRESS:-198.18.240.5}
+    healthcheck:
+      # busybox wget is in the image; a non-2xx answer fails it.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  headless:
+    image: ${NOTESTEAD_HEADLESS_IMAGE:-ghcr.io/thescriptingguy/notestead-headless:0.1}
+    # A reaping PID 1: the CLI's stopped children would otherwise stay zombies and hang the sync cycle (ADR-0006).
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    mem_limit: 768m
+    environment:
+      # Sync goes through web's internal listener, by its fixed backend address; web forwards it to your server.
+      JOPLIN_SERVER_URL: http://${WEB_BACKEND_ADDRESS:-198.18.240.5}:8089/joplin-server
+      JOPLIN_USERNAME: ${JOPLIN_USERNAME:?set JOPLIN_USERNAME in .env}
+      # The zone a to-do's due date without an offset is read in, and the container's own zone (README, "Time zone").
+      # Keep both lines in .env: podman-compose 1.3.0 leaves a variable that is unset and has the key's own name unexpanded.
+      TZ: ${TZ:-UTC}
+      MCP_TIMEZONE: ${MCP_TIMEZONE:-}
+    secrets:
+      - joplin_password
+    volumes:
+      - headless-data:/data
+    networks:
+      - backend
+    depends_on:
+      web:
+        condition: service_started
+    healthcheck:
+      # /healthz is service health (ADR-0003 A6): 200 while serving (also during a sync cycle), 503 for degraded, stalled or stopping.
+      # The long start_period covers the first sync of a large account; no restart-on-unhealthy anywhere (README).
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30m
+
+  # The default TLS front (ADR-0006): a remotely managed Cloudflare Tunnel, opt-in with `--profile tunnel`. A third-party image,
+  # pinned by digest (update the tag and the digest together). It is on `frontend` only, at a fixed address, and never on
+  # `backend`; the tunnel's token is a compose secret read through TUNNEL_TOKEN_FILE, never an environment value.
+  cloudflared:
+    profiles:
+      - tunnel
+    image: docker.io/cloudflare/cloudflared:2026.9.3@sha256:072c067d25ccbe61d46e18f0d0723255f2bb5304f7317caa95b27031520ff92c
+    command: ["tunnel", "--no-autoupdate", "run"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    mem_limit: 128m
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/cf_tunnel_token
+    secrets:
+      - cf_tunnel_token
+    networks:
+      frontend:
+        ipv4_address: ${CLOUDFLARED_ADDRESS:-198.18.241.10}
+    depends_on:
+      web:
+        condition: service_started
+
+secrets:
+  joplin_password:
+    file: ./secrets/joplin_password
+  cf_tunnel_token:
+    file: ./secrets/cf_tunnel_token
+
+volumes:
+  # The profile: the sync and E2EE passwords in plaintext (see README, "Backup and restore").
+  headless-data:
+
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: ${FRONTEND_SUBNET:-198.18.241.0/24}
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BACKEND_SUBNET:-198.18.240.0/24}

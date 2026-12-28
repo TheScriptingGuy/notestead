@@ -189,7 +189,11 @@ const dns = (id: string): Obj => {
 };
 const both = ['ubuntu-26.04', 'ubuntu-26.04-arm'];
 const check = (): Obj => ({ id: 'contract-shards', run: 'node .github/scripts/contract-shards.ts check' });
-const contractStep = (): Obj => ({ id: 'contract', 'timeout-minutes': 90, run: 'corepack yarn test:contract --verbose --runTestsByPath $(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}")' });
+// W10 (C-C1, M5-S4): the list in a variable, checked non-empty, then given to Jest.
+const shardList = 'files=$(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}")';
+const shardGuard = '[ -n "$files" ] || { echo "shard ${{ matrix.shard }} has no files"; exit 1; }';
+const contractRun = (jest = 'corepack yarn test:contract --verbose --runTestsByPath $files', guard: string | null = shardGuard): string => [shardList, ...(guard === null ? [] : [guard]), jest].join('\n');
+const contractStep = (): Obj => ({ id: 'contract', 'timeout-minutes': 90, run: contractRun() });
 const upload = (name: string): Obj => ({ uses: 'actions/upload-artifact@0000000000000000000000000000000000000000', if: "always() && steps.gate.outcome == 'success'", with: { name, path: 'test-results/' } });
 const shardJob = (steps?: Obj[]): Obj => ({
 	strategy: { matrix: { runner: both, shard: ['a', 'b'] } },
@@ -229,6 +233,8 @@ describe('M4-CI1 the workflow rules W1–W9 (inline workflows, then e2e.yml)', (
 		assert.deepEqual(shardWorkflowFindings(layout({ results: aggJob({ steps: [download({ pattern: 'test-results-*' }), results('node .github/scripts/contract-shards.ts results --dir "results"'), summary()] }) }), names), [], 'positive control: a pattern download and a quoted --dir');
 		const skipped = { id: 'results', env: { BUNDLE_RESULT: '${{ needs.bundle.result }}' }, run: 'if [ "$BUNDLE_RESULT" = skipped ]; then echo "The bundle job was skipped."; exit 0; fi\nnode .github/scripts/contract-shards.ts results --dir results' };
 		assert.deepEqual(shardWorkflowFindings(layout({ results: aggJob({ steps: [download(), skipped, summary()] }) }), names), [], 'positive control: the bundle-skipped early exit (M4-CI1 VERIFY)');
+		const ifGuard = 'if [ -z "$files" ]; then\n  echo "no files"\n  exit 1\nfi';
+		assert.deepEqual(shardWorkflowFindings(layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { ...contractStep(), run: contractRun(undefined, ifGuard) })) }), names), [], 'positive control: W10 with an if/-z guard');
 		const e2eInShard = [...defaultShardSteps().slice(0, 4), { id: 'e2e', if: "${{ !cancelled() && matrix.shard == 'a' }}", run: 'corepack yarn playwright test' }, ...defaultShardSteps().slice(4)];
 		const negs: [string, string, RegExp][] = [
 			['W1 shard names differ', layout({ contract: { ...shardJob(), strategy: { matrix: { runner: both, shard: ['a'] } } } }), /^W1: .*matrix\.shard/],
@@ -247,6 +253,10 @@ describe('M4-CI1 the workflow rules W1–W9 (inline workflows, then e2e.yml)', (
 			['W5 shard artifact name', layout({ contract: shardJob(defaultShardSteps().map(s => (s.uses ? upload('test-results-e2e-${{ matrix.runner }}') : s))) }), /^W5: job contract /],
 			['W5 E2E artifact name', layout({ test: e2eJob(defaultE2eSteps().map(s => (s.uses ? upload('results-${{ matrix.runner }}') : s))) }), /^W5: job test /],
 			['W6 step limit above 90', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { ...contractStep(), 'timeout-minutes': 120 })) }), /^W6: .*120/],
+			['W10 the list inline in the Jest command (the pre-C-C1 form)', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { ...contractStep(), run: 'corepack yarn test:contract --verbose --runTestsByPath $(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}")' })) }), /^W10: .*inline/],
+			['W10 no emptiness check', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { ...contractStep(), run: contractRun(undefined, null) })) }), /^W10: .*non-empty/],
+			['W10 a check that does not stop the step', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { ...contractStep(), run: contractRun(undefined, '[ -n "$files" ] || echo "no files"') })) }), /^W10: .*non-empty/],
+			['W10 Jest is not given the variable', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { ...contractStep(), run: contractRun('corepack yarn test:contract --verbose --runTestsByPath tests/contract') })) }), /^W10: .*to --runTestsByPath/],
 			['W6 no step limit', layout({ contract: shardJob(replaceStep(defaultShardSteps(), 'contract', { id: 'contract', run: contractStep().run })) }), /^W6: .*undefined/],
 			['W7 an unsharded contract job', wf({ contract: shardJob(), whole: { 'runs-on': 'ubuntu-26.04', steps: [{ id: 'contract-all', 'timeout-minutes': 90, run: 'corepack yarn test:contract' }] }, test: e2eJob(), results: aggJob({ needs: ['contract', 'test', 'whole'] }) }), /^W7: /],
 			['W8 no aggregating job', layout({ results: null }), /^W8: 0 jobs/],

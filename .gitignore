@@ -11,6 +11,7 @@ playwright-report/
 blob-report/
 .env
 .env.*
+!deploy/.env.example
 *.secret
 *.sqlite
 *.sqlite3

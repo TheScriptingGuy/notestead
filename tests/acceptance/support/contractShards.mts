@@ -55,6 +55,29 @@ const runsCheck = (s: Step): boolean => /contract-shards\.ts\s+check\b/.test(s.r
 const runsResults = (s: Step): boolean => /contract-shards\.ts\s+results\b/.test(s.run);
 const isUpload = (s: Step): boolean => /actions\/upload-artifact@/.test(s.uses ?? '');
 const isDownload = (s: Step): boolean => /actions\/download-artifact@/.test(s.uses ?? '');
+// W10 (M4 close-out C-C1, F-CI1-1; M5-S4): the shard's file list goes into a variable first, `VAR=$(node … files "${{ matrix.shard }}")`
+// (under the runner's `bash -e`, a failing `files` stops the step there), then an emptiness check that stops the step
+// (`[ -n "$VAR" ] || … exit <n>`, or `if [ -z "$VAR" ]; then … exit <n>`), then Jest gets `--runTestsByPath $VAR`. An inline
+// `$(… files …)` inside the Jest command that fails or prints nothing expands to no argument, and the shard then runs every file.
+export const shardListAssignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=("?)\$\(\s*node\s+\.github\/scripts\/contract-shards\.ts\s+files\s+"?\$\{\{\s*matrix\.shard\s*\}\}"?\s*\)\2\s*$/m;
+const inlineShardList = /\$\(\s*node\s+\.github\/scripts\/contract-shards\.ts\s+files\b/;
+export const shardListFindings = (run: string, where: string): string[] => {
+	const lines = run.replace(/\\\n\s*/g, ' ').split('\n');
+	const jestAt = lines.findIndex(l => /\btest:contract\b|jest\.contract\.config/.test(l));
+	if (jestAt < 0) return [];
+	if (inlineShardList.test(lines[jestAt])) return [`W10: ${where} passes the shard's file list inline ($(… files …) in the Jest command); assign it to a variable and check it is non-empty first`];
+	const assignAt = lines.findIndex(l => shardListAssignment.test(l));
+	if (assignAt < 0 || assignAt > jestAt) return [`W10: ${where} does not assign the shard's file list to a variable before Jest`];
+	const v = (shardListAssignment.exec(lines[assignAt]) as RegExpExecArray)[1];
+	const ref = `"?\\$\\{?${v}\\}?"?`;
+	const between = lines.slice(assignAt + 1, jestAt).join('\n');
+	const guarded = new RegExp(`(\\[|test)\\s+-n\\s+${ref}\\s*\\]?\\s*\\|\\|[^\\n]*\\bexit\\s+[1-9]`).test(between)
+		|| new RegExp(`(\\[|test)\\s+-z\\s+${ref}\\s*\\]?[^\\n]*(&&|then)[\\s\\S]*?\\bexit\\s+[1-9]`).test(between);
+	const out: string[] = [];
+	if (!guarded) out.push(`W10: ${where} does not check that $${v} is non-empty (and stop with a non-zero exit) before Jest`);
+	if (!new RegExp(`--runTestsByPath\\s+${ref}(\\s|$)`).test(lines[jestAt])) out.push(`W10: ${where} does not pass $${v} to --runTestsByPath`);
+	return out;
+};
 const masked = (run: string): boolean => /\|\|\s*(true|:)(\s|$)|;\s*true\s*$|\bset\s+\+e\b/m.test(run);
 const notCancelled = (cond: string | undefined): boolean => (cond ?? '').replace(/\s+/g, '') === '${{!cancelled()}}';
 
@@ -76,6 +99,7 @@ export const shardWorkflowFindings = (yamlText: string, shardNames: string[]): s
 			// W2: the shard's own files, exactly as the script lists them, by path (no Jest regex matching).
 			if (!/contract-shards\.ts\s+files\b/.test(step.run) || !/matrix\.shard/.test(step.run)) findings.push(`W2: ${label(job, step)} does not run the files of \`contract-shards.ts files <matrix.shard>\``);
 			if (!/--runTestsByPath\b/.test(step.run)) findings.push(`W2: ${label(job, step)} does not pass --runTestsByPath`);
+			findings.push(...shardListFindings(step.run, label(job, step)));
 			// W3: the check runs earlier in the same job, unconditionally and not masked.
 			const check = job.steps.find(s => runsCheck(s) && s.index < step.index);
 			if (!check) findings.push(`W3: ${label(job, step)}: no \`contract-shards.ts check\` step before it in job ${job.id}`);

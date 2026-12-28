@@ -58,7 +58,8 @@
   {
    "name": "e",
    "paths": [
-    "tests/contract/m5-s2/"
+    "tests/contract/m5-s2/",
+    "tests/contract/m5-s4/"
    ]
   }
  ]

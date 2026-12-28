@@ -211,6 +211,11 @@ jobs:
         id: podman
         uses: ./.github/actions/podman
 
+      # M5-S4 (R-M5-S4 Q5): the docker rows (`ds02`, the docker `cf*` rows) run on both runners, so Compose v2 is made sure of here.
+      - name: Docker Compose v2 (installed, pinned, when the runner lacks it)
+        id: docker-compose
+        uses: ./.github/actions/docker-compose
+
       # DNS-2 AC1 (docs/test-plans/DNS-2.md, D8): read-only evidence of the runner's podman, netavark and aardvark-dns
       # before any test runs. Every command ends in a `||` fallback that prints its exit status, because the default
       # shell is `bash -e` and a failing probe must not end the step. It creates two labelled throwaway networks and one
@@ -280,8 +285,12 @@ jobs:
           NOTESTEAD_WEB_ARTIFACT: ${{ runner.temp }}/web-bundle
         run: |
           mkdir -p test-results/contract
-          # shellcheck disable=SC2046 # one path per word: the list is the argument list
-          corepack yarn test:contract --verbose --runTestsByPath $(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}") --json --outputFile=test-results/contract/jest-results.json
+          # C-C1 (W10): the list goes in a variable and is checked first, so a failing `files` call stops the step instead of
+          # leaving Jest with no paths, which would run every file.
+          files=$(node .github/scripts/contract-shards.ts files "${{ matrix.shard }}")
+          [ -n "$files" ] || { echo "shard ${{ matrix.shard }} lists no files"; exit 1; }
+          # shellcheck disable=SC2086 # one path per word: the list is the argument list
+          corepack yarn test:contract --verbose --runTestsByPath $files --json --outputFile=test-results/contract/jest-results.json
 
       # M5-S1 (rc01 to rc03): the contract rows save the release images as OCI archives under test-results/contract/m5-s1/ for the
       # pre-publish gate. They are hundreds of MB of image layers, not result evidence: they stay out of the upload gate's scan and the

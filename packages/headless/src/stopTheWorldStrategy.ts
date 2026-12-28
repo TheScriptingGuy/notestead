@@ -98,6 +98,9 @@ export const importSettings = (config: SupervisorConfig, apiToken: string, apiPo
 	return {
 		...baseSettings(config, apiToken, apiPort),
 		'mcp.enabled': upstream,
+		// M5-AC22 (ADR-0006 R-M5-S4 addendum 2): never save geolocation with notes. With it on, the CLI's mknote, mktodo and cp fetch
+		// https://ipwho.is/ and so send the host's IP to a third party. Owned like mcp.enabled: written false at every start.
+		'trackLocation': false,
 		...Object.fromEntries(upstreamToolIds.map(id => [`ai.tool.${id}.enabled`, upstream])),
 		...Object.fromEntries(neverServedToolSettings.map(id => [`ai.tool.${id}.enabled`, false])),
 	};

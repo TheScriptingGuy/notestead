@@ -1,0 +1,13 @@
+# The default path: an account with end-to-end encryption on (ADR-0006 R-M5-S4 addendum, D2). Use it together with compose.yaml:
+#   podman compose -f compose.yaml -f compose.e2ee.yaml up -d
+# It mounts ./secrets/e2ee_master_password into `headless` only. An account without E2EE leaves this overlay out: the supervisor reads a
+# missing secret as "no E2EE" and refuses an empty file. Forgetting the overlay with an E2EE account is loud: `headless` cannot decrypt, so
+# it reports `degraded` (reason `e2ee-password`), /healthz answers 503 and /status names it.
+services:
+  headless:
+    secrets:
+      - e2ee_master_password
+
+secrets:
+  e2ee_master_password:
+    file: ./secrets/e2ee_master_password

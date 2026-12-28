@@ -9,6 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkSeededInfo } from '../../stack/seedCheck.ts';
+import { proxyErrorLines } from '../support/caddyLog.ts';
 import { baseResolvConf, noDialTimeoutCaddyfile, recordTiming, sinkQueries, startSink, timedRequest, writeResolvVariants } from '../support/dns.ts';
 import type { ResolvVariants, Sink } from '../support/dns.ts';
 import { request } from '../support/http.ts';
@@ -80,9 +81,10 @@ describe('DNS-1 the proxy survives a silent first nameserver (DNS1-AC1 to AC3)',
 	const startCase = (role: string, host: number, opts: { resolv?: string; caddyfile?: string; serverUrl?: string } = {}): Promise<Web> =>
 		startWeb(stack, { role, host, env: webEnvFor(opts.serverUrl ?? 'http://server:22300'), resolvConf: opts.resolv, caddyfile: opts.caddyfile });
 
-	const proxyErrorLog = (web: Web): Promise<string> => waitFor(`an error line in ${web.name}'s log`, async () => {
-		const log = containerLogs(web.name);
-		return /"level":"error"/.test(log) ? log : undefined;
+	// Caddy's error logger, not the access log's 5xx line (M5-S4 VERIFY: under F1 that line alone passed the old `"level":"error"` check).
+	const proxyErrorLog = (web: Web): Promise<string> => waitFor(`a proxy error line (http.log.error) in ${web.name}'s log`, async () => {
+		const lines = proxyErrorLines(containerLogs(web.name));
+		return lines.length > 0 ? lines.join('\n') : undefined;
 	}, { timeoutMs: 30_000 });
 
 	const login = (port: number) => timedRequest({ port, path: '/joplin-server/api/sessions', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(user1), timeoutMs: 60_000 });
