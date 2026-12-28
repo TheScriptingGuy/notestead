@@ -121,11 +121,12 @@ const publishingActions: [RegExp, string][] = [
 
 // A shell script's logical lines (backslash continuations joined).
 export const logicalLines = (script: string): string[] => script.replace(/\\\n/g, ' ').split('\n');
+// The last shell word of a line; an expression `${{ ... }}` (substituted by GitHub before the shell runs) is one word.
+export const lastWord = (line: string): string => line.replace(/\$\{\{[\s\S]*?\}\}/g, m => m.replace(/\s+/g, '')).trim().split(/\s+/).pop() ?? '';
 // `skopeo copy [flags] <src> <dest>` pushes when <dest>, the last argument, is a docker:// reference (a docker:// source is a pull).
 export const skopeoPushLines = (script: string): string[] => logicalLines(script).filter(l => {
 	if (!/\bskopeo\s+copy\b/.test(l)) return false;
-	const last = l.trim().split(/\s+/).pop() ?? '';
-	return /^["']?docker:\/\//.test(last);
+	return /^["']?docker:\/\//.test(lastWord(l));
 });
 
 export const publishingReasons = (st: Step): string[] => {
@@ -512,6 +513,15 @@ export const releaseGateFindings = (w: Workflow): Findings => {
 	return out;
 };
 
+export const bootstrapSecret = 'NPM_BOOTSTRAP_TOKEN';
+// A step env value, evaluated with the bootstrap secret set to a sentinel: does the step's environment hold the token?
+const tokenSentinel = 'npm_sentinel_token_m5s3';
+export const tokenIn = (value: string, vars: Record<string, string>): boolean => {
+	const ctx: Record<string, Value> = { github: { event_name: 'push', ref: mainRef, ref_name: 'main' }, inputs: {}, needs: {}, env: {}, vars, secrets: { [bootstrapSecret]: tokenSentinel } };
+	return interpolate(value, ctx).includes(tokenSentinel);
+};
+export const npmOffVars: [string, Record<string, string>][] = [['unset', { ...releasesOn }], ["'off'", { ...releasesOn, NOTESTEAD_NPM: 'off' }], ["''", { ...releasesOn, NOTESTEAD_NPM: '' }]];
+
 // rw-npm: with NOTESTEAD_NPM unset, nothing reaches npm. Either the npm publish step does not run (its own `if:`, evaluated), or its
 // script tests the variable first: an env key mapped from vars.NOTESTEAD_NPM, and a line before the first `npm publish` that exits 0
 // unless it is `on`. Its control is rw-dr2 (both switches on: the npm publish step runs).
@@ -527,6 +537,11 @@ export const npmSwitchFindings = (w: Workflow): Findings => {
 		const guard = lines.slice(0, first).some(l => keys.some(k => new RegExp(`if\\s+\\[\\[?\\s*"?\\$\\{?${k}\\}?"?\\s*!=\\s*"?on"?\\s*\\]\\]?\\s*;\\s*then\\b.*\\bexit\\s+0\\b`).test(l)));
 		if (keys.length === 0) out.push(`rw-npm: [${rcNoNpm.name}] ${where(sr.job, sr.step, sr.index)} runs and does not read vars.NOTESTEAD_NPM`);
 		else if (!guard) out.push(`rw-npm: [${rcNoNpm.name}] ${where(sr.job, sr.step, sr.index)} runs and does not exit before npm publish unless ${keys.join('/')} is on`);
+	}
+	// C2: no step that runs while NOTESTEAD_NPM is unset holds the bootstrap token in its environment (step env and job env, evaluated).
+	for (const sr of sim.steps.filter(x => x.ran)) {
+		const env = { ...((w.jobs ?? {})[sr.job].env ?? {}), ...(sr.step.env ?? {}) } as Record<string, unknown>;
+		for (const [k, v] of Object.entries(env)) if (tokenIn(String(v), rcNoNpm.vars)) out.push(`rw-npm: [${rcNoNpm.name}] ${where(sr.job, sr.step, sr.index)} runs with secrets.${bootstrapSecret} in ${k}`);
 	}
 	return out;
 };
@@ -600,7 +615,6 @@ export const concurrencyFindings = (w: Workflow): Findings => {
 // rw-sec (R-M5-S3 §3): no secret but GITHUB_TOKEN, except the npm bootstrap token: secrets.NPM_BOOTSTRAP_TOKEN appears exactly once,
 // in the env of the one npm publish step of the release job (not the job's env), and the step uses it only if it is set (a shell
 // test of the variable it is mapped to).
-export const bootstrapSecret = 'NPM_BOOTSTRAP_TOKEN';
 export const secretFindings = (w: Workflow): Findings => {
 	const out: Findings = [];
 	const text = JSON.stringify(w);
@@ -624,6 +638,11 @@ export const secretFindings = (w: Workflow): Findings => {
 			for (const k of inEnv) {
 				const tested = new RegExp(`(-[nz]\\s+"?\\$\\{?${k}\\}?"?)|\\$\\{${k}:[-+]`).test(st.run ?? '');
 				if (!tested) out.push(`rw-sec: ${where(id, st, i)} maps the token to ${k} but never tests whether it is set (-n/-z "$${k}" or \${${k}:+…})`);
+				// C2 (review M5-S3-r1): the value is evaluated. It holds the secret only when vars.NOTESTEAD_NPM == 'on', so with the npm
+				// switch off the step's environment never carries the token, whatever the script does.
+				const v = String((st.env ?? {})[k]);
+				for (const [label, vars] of npmOffVars) if (tokenIn(v, vars)) out.push(`rw-sec: ${where(id, st, i)} gives ${k} the token while vars.NOTESTEAD_NPM is ${label} (want \${{ vars.NOTESTEAD_NPM == 'on' && secrets.${bootstrapSecret} || '' }})`);
+				if (!tokenIn(v, { ...releasesOn, ...npmOn })) out.push(`rw-sec: control: ${where(id, st, i)} does not give ${k} the token when vars.NOTESTEAD_NPM is on`);
 			}
 		});
 	}
@@ -678,6 +697,137 @@ export const signingFindings = (w: Workflow, pinnedTools: Record<string, unknown
 	if (installer) {
 		if (!/^v\d+\.\d+\.\d+$/.test(String(installer.step.with?.['cosign-release'] ?? ''))) out.push(`sg05: ${where(installer.id, installer.step, installer.index)} does not pin cosign-release to an exact vX.Y.Z`);
 	} else if (!pinnedOk) out.push('sg05: cosign is neither installed by sigstore/cosign-installer with an exact cosign-release nor pinned in .github/scripts/pinned-tools.json (version and sha256 per arch)');
+	return out;
+};
+
+// ---- C3 and C4 (review M5-S3-r1): the order inside the release job ----
+// A line of a release-job step, with its position (step index, then line index) so lines of different steps compare in run order.
+interface JobLine { id: string; index: number; step: Step; line: string; at: number; script: string; lineNo: number }
+const jobLines = (w: Workflow, id: string): JobLine[] => ((w.jobs ?? {})[id].steps ?? []).flatMap((step, index) => {
+	const script = runs(step);
+	return logicalLines(script).map((line, lineNo) => ({ id, index, step, line, at: index * 100000 + lineNo, script, lineNo }));
+});
+const releaseJobIds = (w: Workflow): string[] => jobs(w).filter(([, j]) => environmentOf(j) === 'release').map(([id]) => id);
+const imageNames = ['notestead-web', 'notestead-headless'];
+// The images a line names: notestead-web / notestead-headless literally, or notestead-${v} where an earlier `for v in ...` lists them.
+const imagesNamed = (line: string, script: string): string[] => {
+	const out = imageNames.filter(n => new RegExp(`${n}(?![\\w-])`).test(line));
+	for (const m of line.matchAll(/notestead-\$\{?([A-Za-z_]\w*)\}?/g)) {
+		const loop = logicalLines(script).find(l => new RegExp(`\\bfor\\s+${m[1]}\\s+in\\b`).test(l));
+		const list = loop ? loop.replace(/^.*?\bin\b/, '') : '';
+		for (const n of ['web', 'headless']) if (new RegExp(`(^|[\\s"'])${n}([\\s"';]|$)`).test(list)) out.push(`notestead-${n}`);
+	}
+	return [...new Set(out)];
+};
+const unquote = (t: string): string => t.trim().replace(/^["']|["']$/g, '');
+// The exact version tag, provably: $VERSION / ${VERSION}, env.VERSION or a job output named version, or a literal X.Y.Z(-rc.N).
+// Anything else (a loop over the computed tags, latest, X.Y, joplinX.Y, an unknown variable) counts as floating: fail closed.
+const exactTag = /^(\$\{?VERSION\}?|\$\{\{\s*(env\.VERSION|needs\.[\w-]+\.outputs\.version)\s*\}\}|\d+\.\d+\.\d+(-rc\.\d+)?)$/i;
+const tagKind = (jl: JobLine, w: Workflow): 'exact' | 'floating' => {
+	const dest = unquote(lastWord(jl.line));
+	const name = dest.replace(/^docker:\/\//, '').split('/').pop() ?? '';
+	if (name.includes('@') && !name.includes(':')) return 'exact';
+	const tag = unquote(name.slice(name.indexOf(':') + 1));
+	if (exactTag.test(tag)) return 'exact';
+	const v = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(tag);
+	if (!v) return 'floating';
+	const before = logicalLines(jl.script).slice(0, jl.lineNo);
+	if (before.some(l => new RegExp(`\\bfor\\s+${v[1]}\\s+in\\b`).test(l))) return 'floating';
+	const assigned = [...before].reverse().map(l => new RegExp(`^\\s*(?:export\\s+|local\\s+|readonly\\s+)?${v[1]}=(.*)$`).exec(l)).find(m => m);
+	if (assigned) return exactTag.test(unquote(assigned[1])) ? 'exact' : 'floating';
+	const env = { ...((w.jobs ?? {})[jl.id].env ?? {}), ...(jl.step.env ?? {}) } as Record<string, unknown>;
+	if (typeof env[v[1]] === 'string') return exactTag.test(unquote(env[v[1]] as string)) ? 'exact' : 'floating';
+	return 'floating';
+};
+const signLine = /\bcosign\s+sign(?![-\w])/;
+
+// rw-ftag (C3): per image, the exact version tag is pushed first, then the index digest is signed, and only then are the floating tags
+// (latest, X.Y, joplinX.Y, X) pushed, so a floating tag never points at an unsigned image. A push whose tag is not provably the exact
+// version counts as floating. Its control: the floating tags are pushed at all (after signing).
+export const floatingTagFindings = (w: Workflow): Findings => {
+	const out: Findings = [];
+	for (const id of releaseJobIds(w)) {
+		const lines = jobLines(w, id);
+		const pushes = lines.filter(jl => skopeoPushLines(jl.line).length > 0 || /\b(crane|oras)\s+(copy|cp|tag|push)\b|\bregctl\s+(image\s+copy|tag)\b|\b(docker|podman)\s+(image\s+)?push\b/.test(jl.line));
+		for (const img of imageNames) {
+			const signs = lines.filter(jl => signLine.test(jl.line) && imagesNamed(jl.line, jl.script).includes(img)).map(jl => jl.at);
+			if (signs.length === 0) continue;
+			const mine = pushes.filter(jl => imagesNamed(jl.line, jl.script).includes(img)).map(jl => ({ jl, kind: tagKind(jl, w) }));
+			const firstSign = Math.min(...signs);
+			const lastSign = Math.max(...signs);
+			if (!mine.some(p => p.kind === 'exact' && p.jl.at < firstSign)) out.push(`rw-ftag: ${id}: no push of ${img}'s exact version tag before it is signed`);
+			for (const p of mine.filter(x => x.kind === 'floating' && x.jl.at < lastSign)) out.push(`rw-ftag: ${where(id, p.jl.step, p.jl.index)} pushes ${img} under a floating tag (or one not provably the exact version) before ${img} is signed: ${p.jl.line.trim()}`);
+			if (!mine.some(p => p.kind === 'floating' && p.jl.at > lastSign)) out.push(`rw-ftag: control: ${id} never pushes ${img}'s floating tags after signing`);
+		}
+	}
+	return out;
+};
+
+// rw-vfy (C4): before the un-draft step, and after signing and attesting, the release job verifies what it published, per image, on the
+// index digest: `cosign verify` with this repository's release.yml as the keyless identity and GitHub's OIDC issuer, and
+// `gh attestation verify oci://...` bound to this repository. Each fails the run on error: a plain command line (no ||, &&, ;, &, if),
+// no continue-on-error, no `set +e`, no shell without -e, a pipe only under pipefail, no --insecure-* flag. Seam R10: the digest is
+// named as an index digest (a variable or output with "index" in its name) or a literal sha256.
+export const releaseIssuer = 'https://token.actions.githubusercontent.com';
+const repoRef = (v: string): boolean => /thescriptingguy\/(notestead|joplin-web-app)(?![\w-])/i.test(v) || /\$\{?GITHUB_REPOSITORY\}?|\$\{\{\s*github\.repository\s*\}\}/.test(v);
+const flagValue = (line: string, flags: string): string[] =>
+	[...line.matchAll(new RegExp(`(?:^|\\s)(?:${flags})(?:=|\\s+)("[^"]*"|'[^']*'|\\S+)`, 'g'))].map(m => unquote(m[1]));
+const onIndex = (line: string): boolean => /notestead-[^\s"'@]*@(sha256:[0-9a-f]{64}|[^\s"']*index[^\s"']*)/i.test(line);
+const failsClosed = (w: Workflow, jl: JobLine, verb: RegExp): string[] => {
+	const out: string[] = [];
+	const t = jl.line.trim();
+	const j = (w.jobs ?? {})[jl.id] as Job & { 'continue-on-error'?: unknown };
+	const st = jl.step as Step & { 'continue-on-error'?: unknown; shell?: unknown };
+	if (!new RegExp(`^${verb.source}`).test(t)) out.push('is not a plain command line (it starts with something else: if, !, a variable, a subshell)');
+	if (/\|\||&&|;|&\s*$/.test(t)) out.push('is joined with ||, &&, ; or & (its failure does not stop the step)');
+	if (/(^|[^|])\|([^|]|$)/.test(t) && !/\bpipefail\b/.test(jl.script) && !/pipefail/.test(String(st.shell ?? ''))) out.push('is piped without pipefail');
+	if (logicalLines(jl.script).slice(0, jl.lineNo).some(l => /\bset\s+\+\w*e/.test(l))) out.push('follows set +e');
+	if (st.shell !== undefined && /\{0\}/.test(String(st.shell)) && !/(^|\s)-\w*e/.test(String(st.shell)) && !/\bset\s+-\w*e/.test(jl.script)) out.push(`runs in shell ${JSON.stringify(st.shell)} without -e`);
+	if (st['continue-on-error'] !== undefined && st['continue-on-error'] !== false) out.push('is in a step with continue-on-error');
+	if (j['continue-on-error'] !== undefined && j['continue-on-error'] !== false) out.push('is in a job with continue-on-error');
+	if (/--insecure-|--allow-insecure/.test(t)) out.push('uses an --insecure-* flag');
+	return out;
+};
+export const verifyFindings = (w: Workflow): Findings => {
+	const out: Findings = [];
+	const ran = new Set(simulate(w, positive).steps.filter(s => s.ran).map(s => `${s.job}#${s.index}`));
+	for (const id of releaseJobIds(w)) {
+		const lines = jobLines(w, id);
+		const steps = (w.jobs ?? {})[id].steps ?? [];
+		const und = steps.map((st, i) => (undraft(st) ? i : -1)).filter(i => i >= 0);
+		const firstUndraft = und.length > 0 ? Math.min(...und) : Number.POSITIVE_INFINITY;
+		for (const img of imageNames) {
+			const signs = lines.filter(jl => signLine.test(jl.line) && imagesNamed(jl.line, jl.script).includes(img)).map(jl => jl.at);
+			const attests = steps.map((st, i) => (/^actions\/attest(-build-provenance)?@/.test(st.uses ?? '') && String(st.with?.['subject-name'] ?? '').includes(img) ? i * 100000 : -1)).filter(i => i >= 0);
+			const after = Math.max(-1, ...signs, ...attests);
+			const kinds: [string, RegExp, (l: string) => string[]][] = [
+				['cosign verify', /cosign\s+verify(?![-\w])/, l => {
+					const p: string[] = [];
+					const ids = flagValue(l, '--certificate-identity|--certificate-identity-regexp').map(v => v.replace(/\\/g, ''));
+					if (!ids.some(v => /\/\.github\/workflows\/release\.yml/.test(v) && repoRef(v))) p.push('has no --certificate-identity(-regexp) naming this repository\'s .github/workflows/release.yml');
+					if (!flagValue(l, '--certificate-oidc-issuer').includes(releaseIssuer)) p.push(`has no --certificate-oidc-issuer ${releaseIssuer}`);
+					return p;
+				}],
+				['gh attestation verify', /gh\s+attestation\s+verify\b/, l => {
+					const p: string[] = [];
+					if (!/oci:\/\/ghcr\.io\//.test(l)) p.push('does not verify an oci://ghcr.io/ reference');
+					if (!flagValue(l, '-R|--repo').some(repoRef)) p.push('is not bound to this repository (-R/--repo)');
+					return p;
+				}],
+			];
+			for (const [what, verb, checks] of kinds) {
+				const found = lines.filter(jl => verb.test(jl.line) && imagesNamed(jl.line, jl.script).includes(img) && onIndex(jl.line));
+				if (found.length === 0) { out.push(`rw-vfy: ${id}: no ${what} of ${img}'s index digest`); continue; }
+				for (const jl of found) {
+					const w0 = `rw-vfy: ${where(id, jl.step, jl.index)}: ${what} of ${img}`;
+					for (const p of [...checks(jl.line), ...failsClosed(w, jl, verb)]) out.push(`${w0} ${p}`);
+					if (jl.at < after) out.push(`${w0} runs before ${img} is signed and attested`);
+					if (jl.index >= firstUndraft) out.push(`${w0} runs at or after the un-draft step (step ${firstUndraft})`);
+					if (!ran.has(`${id}#${jl.index}`)) out.push(`${w0} does not run in [${positive.name}]`);
+				}
+			}
+		}
+	}
 	return out;
 };
 

@@ -23,6 +23,7 @@ export interface PackageConfig {
 	'include-component-in-tag'?: boolean;
 	'include-v-in-tag'?: boolean;
 	draft?: boolean;
+	prerelease?: boolean;
 	'release-as'?: string;
 	component?: string;
 	'package-name'?: string;
@@ -47,6 +48,19 @@ export const loadManifest = (root: string): Record<string, string> => {
 export const option = <K extends keyof PackageConfig>(c: RpConfig, path: string, key: K): PackageConfig[K] => {
 	const own = c.packages?.[path]?.[key];
 	return own !== undefined ? own : c[key];
+};
+
+// rp06 (review M5-S3-r1 C6; ADR-0006 R-M5-S3 §5, O22): `prerelease` is true exactly when `release-as` names an rc (X.Y.Z-rc.N), in
+// both directions. The only pre-releases are rcs, so any other pre-release suffix in release-as is a finding too.
+export const prereleaseFindings = (c: RpConfig, path = '.'): string[] => {
+	const out: string[] = [];
+	const as = option(c, path, 'release-as');
+	const pre = option(c, path, 'prerelease');
+	const rc = typeof as === 'string' && /^\d+\.\d+\.\d+-rc\.\d+$/.test(as);
+	if (typeof as === 'string' && !rc && as.includes('-')) out.push(`release-as ${JSON.stringify(as)} is a pre-release that is not X.Y.Z-rc.N`);
+	if (rc && pre !== true) out.push(`release-as ${JSON.stringify(as)} is an rc but prerelease is ${JSON.stringify(pre ?? null)}, not true (the rc would be a stable GitHub release)`);
+	if (!rc && pre !== undefined && pre !== false) out.push(`prerelease is ${JSON.stringify(pre)} but release-as is ${JSON.stringify(as ?? null)}, not an rc (a stable version would be marked a pre-release)`);
+	return out;
 };
 
 export const git = (repo: string, args: string[]): string => {

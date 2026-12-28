@@ -141,11 +141,26 @@ jobs:
           subject-name: ghcr.io/thescriptingguy/notestead-web
           subject-digest: ${{ steps.push.outputs.web_digest }}
           push-to-registry: true
+      - env:
+          IMAGE_TAGS: ${{ needs.plan.outputs.image_tags }}
+        run: |
+          for tag in $(jq -r '.[]' <<<"$IMAGE_TAGS"); do
+            skopeo copy --all --preserve-digests docker://ghcr.io/thescriptingguy/notestead-web:0.3.1 "docker://ghcr.io/thescriptingguy/notestead-web:${tag}"
+            skopeo copy --all --preserve-digests docker://ghcr.io/thescriptingguy/notestead-headless:0.3.1 "docker://ghcr.io/thescriptingguy/notestead-headless:${tag}"
+          done
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" --certificate-oidc-issuer https://token.actions.githubusercontent.com "ghcr.io/thescriptingguy/notestead-web@${WEB_INDEX_DIGEST}"
+          cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" --certificate-oidc-issuer https://token.actions.githubusercontent.com "ghcr.io/thescriptingguy/notestead-headless@${HEADLESS_INDEX_DIGEST}"
+          gh attestation verify "oci://ghcr.io/thescriptingguy/notestead-web@${WEB_INDEX_DIGEST}" -R "$GITHUB_REPOSITORY"
+          gh attestation verify "oci://ghcr.io/thescriptingguy/notestead-headless@${HEADLESS_INDEX_DIGEST}" -R "$GITHUB_REPOSITORY"
       - run: corepack yarn release:notes --version "${{ needs.plan.outputs.version }}" --digest "web=${WEB_DIGEST}" --digest "headless=${HEADLESS_DIGEST}" > notes.md
       - run: gh release upload "v${{ needs.plan.outputs.version }}" assets/* --clobber=false
       - env:
           NPM_ENABLED: ${{ vars.NOTESTEAD_NPM }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ vars.NOTESTEAD_NPM == 'on' && secrets.NPM_BOOTSTRAP_TOKEN || '' }}
         run: |
           if [ "$NPM_ENABLED" != on ]; then echo "npm is off"; exit 0; fi
           npm install -g npm@11.6.2

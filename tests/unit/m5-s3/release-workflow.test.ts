@@ -22,6 +22,18 @@
 //   rw-conc concurrency group `release`, never cancel-in-progress. (AC6)
 //   rw-sec  (R-M5-S3 §3) no secret but GITHUB_TOKEN, except secrets.NPM_BOOTSTRAP_TOKEN: exactly once, in the env of the npm publish
 //           step of the release job, used only if set (the bootstrap publish, A13, goes through the workflow with provenance). (AC7)
+//           Review r1 C2: the env value is evaluated; it holds the secret only when vars.NOTESTEAD_NPM == 'on' (unset, 'off' and ''
+//           give ''), e.g. `${{ vars.NOTESTEAD_NPM == 'on' && secrets.NPM_BOOTSTRAP_TOKEN || '' }}`. rw-npm: no step that runs on the
+//           rc push (NOTESTEAD_NPM unset) has the token in its step or job env. NEG: the unconditional form.
+//   rw-ftag (review r1 C3) per image, in the release job: a push of the exact version tag ($VERSION, env.VERSION, a job output named
+//           version, or a literal X.Y.Z[-rc.N]) comes before cosign sign, and every other push (latest, X.Y, joplinX.Y, X, or a loop
+//           over the computed tags) comes after the image is signed; control: the floating tags are pushed. NEG: a floating push
+//           before cosign. (AC21)
+//   rw-vfy  (review r1 C4) per image, after its cosign sign and attestation and before the un-draft step, and run on the positive
+//           push: `cosign verify` of the index digest with --certificate-identity(-regexp) naming this repository's
+//           .github/workflows/release.yml and --certificate-oidc-issuer https://token.actions.githubusercontent.com, and
+//           `gh attestation verify oci://ghcr.io/...@<index digest> -R <this repository>`. Each fails the run on error (a plain command
+//           line, no continue-on-error, no set +e, pipefail if piped). NEG: un-draft before verify. (AC21)
 //   rw-gate (R-M5-S3 §0) NEG: a push to main with NOTESTEAD_RELEASES unset (or off) runs no release-please step, no environment job
 //           and no publishing step, and each writing job's own if: needs the variable; the control is rw-dr2 (the same push, variable on).
 //   sg01-05 keyless cosign sign --yes by digest; both images, each on its index digest (R-M5-S3 §7, seam R10); actions/attest-build-provenance with subject-digest and push-to-registry;
@@ -37,7 +49,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, environmentFindings, loadRelease, loadWorkflow, npmFindings, permissionFindings,
-	npmSwitchFindings, pipelineFindings, positiveFindings, releaseGateFindings, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
+	floatingTagFindings, npmSwitchFindings, pipelineFindings, verifyFindings, positiveFindings, releaseGateFindings, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
 } from '../../support/releaseWorkflow.ts';
 
 const pinnedTools = (): Record<string, unknown> => JSON.parse(readFileSync(join(root, '.github', 'scripts', 'pinned-tools.json'), 'utf8')) as Record<string, unknown>;
@@ -65,7 +77,7 @@ describe('M5-S3 release.yml', () => {
 	test('rw-conc one release at a time, never cancelled half-way', () => {
 		expect(concurrencyFindings(loadRelease())).toEqual([]);
 	});
-	test('rw-sec no secret but GITHUB_TOKEN, and NPM_BOOTSTRAP_TOKEN exactly once, in the npm publish step, used only if set', () => {
+	test('rw-sec no secret but GITHUB_TOKEN, and NPM_BOOTSTRAP_TOKEN exactly once, in the npm publish step, only when NOTESTEAD_NPM is on, used only if set', () => {
 		expect(secretFindings(loadRelease())).toEqual([]);
 	});
 	test('rw-npm NEG the rc with NOTESTEAD_NPM unset publishes nothing to npm (control: rw-dr2 with it on)', () => {
@@ -76,6 +88,12 @@ describe('M5-S3 release.yml', () => {
 	});
 	test('sg01-sg05 (M5-AC21) keyless signatures and attestations on the pushed digests of both images, cosign pinned', () => {
 		expect(signingFindings(loadRelease(), pinnedTools())).toEqual([]);
+	});
+	test('rw-ftag (review r1 C3) floating tags are pushed only after the exact tag is pushed and the image is signed', () => {
+		expect(floatingTagFindings(loadRelease())).toEqual([]);
+	});
+	test('rw-vfy (review r1 C4) cosign verify (this repository\'s release.yml identity) and gh attestation verify on both index digests, before the un-draft', () => {
+		expect(verifyFindings(loadRelease())).toEqual([]);
 	});
 	test('np01-np04 (M5-AC7) npm trusted publishing with provenance of the gated tarball', () => {
 		expect(npmFindings(loadRelease())).toEqual([]);

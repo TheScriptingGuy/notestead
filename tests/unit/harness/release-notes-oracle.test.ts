@@ -7,11 +7,14 @@
 //   hx-rp03 changelog-sections decide visibility (docs listed when not hidden); breaking changes are always listed; merges never.
 //   hx-rp04 a package path reads only the commits touching it.
 //   hx-rp05 a shallow clone is refused, naming seam R7.
+//   hx-rp06 prereleaseFindings (rp06, review M5-S3-r1 C6): controls (rc with prerelease true; release-as 0.1.0 without prerelease;
+//           neither; prerelease false) give nothing; NEGs (an rc without prerelease, or with prerelease false; prerelease true with
+//           release-as 0.1.0 or without release-as; a beta release-as; the package overriding the top level) each give a finding.
 import { afterAll, describe, expect, test } from '@jest/globals';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { firstReleaseNotes, git } from '../../support/releaseNotesOracle.ts';
+import { firstReleaseNotes, git, prereleaseFindings } from '../../support/releaseNotesOracle.ts';
 import type { RpConfig } from '../../support/releaseNotesOracle.ts';
 
 const base = mkdtempSync(join(tmpdir(), 'nst-m5s3-rp-'));
@@ -69,5 +72,21 @@ describe('hx-rp the first-release-notes oracle', () => {
 		const shallow = join(base, 'shallow');
 		git(base, ['clone', '-q', '--depth', '1', `file://${repo}`, shallow]);
 		expect(() => firstReleaseNotes(shallow, {}, '.')).toThrow(/shallow clone.*seam R7/);
+	});
+	test.each([
+		['rc with prerelease true (the rc config)', { 'release-as': '0.1.0-rc.1', prerelease: true }, []],
+		['release-as 0.1.0, no prerelease (the chore(release): 0.1.0 config)', { 'release-as': '0.1.0' }, []],
+		['neither (after the second chore(release) commit)', {}, []],
+		['prerelease false, no release-as', { prerelease: false }, []],
+		['the rc set on the package', { packages: { '.': { 'release-as': '0.2.0-rc.3', prerelease: true } } }, []],
+		['an rc without prerelease', { 'release-as': '0.1.0-rc.1' }, ['is an rc but prerelease is null']],
+		['an rc with prerelease false', { 'release-as': '0.1.0-rc.1', prerelease: false }, ['is an rc but prerelease is false']],
+		['prerelease true with release-as 0.1.0', { 'release-as': '0.1.0', prerelease: true }, ['prerelease is true but release-as is "0.1.0"']],
+		['prerelease true without release-as', { prerelease: true }, ['prerelease is true but release-as is null']],
+		['a beta release-as', { 'release-as': '0.1.0-beta.1', prerelease: true }, ['is a pre-release that is not X.Y.Z-rc.N', 'prerelease is true but']],
+		['the package drops prerelease the top level sets', { 'release-as': '0.1.0-rc.1', prerelease: true, packages: { '.': { prerelease: false } } }, ['is an rc but prerelease is false']],
+	] as [string, RpConfig, string[]][])('hx-rp06 prerelease iff release-as is an rc: %s', (_what, c, want) => {
+		const f = prereleaseFindings(c);
+		expect({ count: f.length, hits: want.map(w => f.some(x => x.includes(w))) }).toEqual({ count: want.length, hits: want.map(() => true) });
 	});
 });
