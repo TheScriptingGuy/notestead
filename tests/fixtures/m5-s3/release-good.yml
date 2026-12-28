@@ -1,0 +1,136 @@
+# QA fixture (docs/test-plans/M5-S3.md hx-rs00): a release workflow that satisfies every rule in tests/support/releaseWorkflow.ts.
+# It shows the rules can be met, and the NEG self-tests each change one thing in it. It is never run, and it is not the product:
+# ci-cd writes .github/workflows/release.yml. The SHAs below are placeholders in the pinned-by-SHA shape.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, pack, gate and compute everything; publish nothing.
+        type: boolean
+        default: true
+      version:
+        description: The version a dry run computes with.
+        type: string
+        default: 0.0.1
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@0000000000000000000000000000000000000001 # v4
+        with:
+          config-file: release-please-config.json
+
+  plan:
+    needs: release-please
+    if: >-
+      always() && (
+        (github.event_name == 'push' && needs.release-please.outputs.release_created == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.dry_run)
+      )
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      npm_dist_tag: ${{ steps.tags.outputs.npm_dist_tag }}
+    steps:
+      - id: v
+        run: echo "version=${{ needs.release-please.outputs.version || inputs.version }}" >> "$GITHUB_OUTPUT"
+      - id: tags
+        run: corepack yarn release:tags --version "${{ steps.v.outputs.version }}" --previous-version "$PREV" --previous-minor "$PREV_MINOR" > tags.json
+
+  build-images:
+    needs: plan
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
+  pack-mcp:
+    needs: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - run: corepack yarn workspace notestead-mcp pack --out "$RUNNER_TEMP/notestead-mcp.tgz"
+      - run: npm publish --dry-run "$RUNNER_TEMP/notestead-mcp.tgz"
+      - run: corepack yarn release:npm-sbom "$RUNNER_TEMP/notestead-mcp.tgz" --out "$RUNNER_TEMP/notestead-mcp.spdx.json"
+      - run: corepack yarn check:image sbom "$RUNNER_TEMP/notestead-mcp.spdx.json" --workspace notestead-mcp
+      - uses: actions/upload-artifact@0000000000000000000000000000000000000002 # v4
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/notestead-mcp.*
+
+  prepublish-gate:
+    needs: [plan, build-images, pack-mcp]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@0000000000000000000000000000000000000003 # v4
+        with:
+          name: npm-tarball
+      - run: |
+          v="${{ needs.plan.outputs.version }}"
+          corepack yarn check:prepublish npm notestead-mcp.tgz --release-version "$v"
+          corepack yarn check:prepublish bundle web-bundle.tar.zst --release-version "$v"
+          corepack yarn check:prepublish web-image web.oci.tar --bundle web-bundle.tar.zst --release-version "$v"
+          corepack yarn check:prepublish headless-image headless.oci.tar --release-version "$v"
+      - run: corepack yarn release:assets --version "${{ needs.plan.outputs.version }}" --commit "$GITHUB_SHA" --bundle web-bundle.tar.zst --out assets
+      - run: corepack yarn release:notes --version "${{ needs.plan.outputs.version }}" --digest web=sha256:0000000000000000000000000000000000000000000000000000000000000000 --digest headless=sha256:0000000000000000000000000000000000000000000000000000000000000000 > notes.md
+
+  publish:
+    needs: [release-please, plan, prepublish-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@0000000000000000000000000000000000000003 # v4
+        with:
+          name: npm-tarball
+      - uses: sigstore/cosign-installer@0000000000000000000000000000000000000004 # v3
+        with:
+          cosign-release: v2.5.0
+      - id: push
+        run: |
+          skopeo copy --all --preserve-digests oci-archive:web.oci.tar docker://ghcr.io/thescriptingguy/notestead-web:0.3.1
+          skopeo copy --all --preserve-digests oci-archive:headless.oci.tar docker://ghcr.io/thescriptingguy/notestead-headless:0.3.1
+      - run: |
+          cosign sign --yes "ghcr.io/thescriptingguy/notestead-web@${WEB_DIGEST}"
+          cosign sign --yes "ghcr.io/thescriptingguy/notestead-headless@${HEADLESS_DIGEST}"
+      - uses: actions/attest-build-provenance@0000000000000000000000000000000000000005 # v2
+        with:
+          subject-name: ghcr.io/thescriptingguy/notestead-web
+          subject-digest: ${{ steps.push.outputs.web_digest }}
+          push-to-registry: true
+      - run: corepack yarn release:notes --version "${{ needs.plan.outputs.version }}" --digest "web=${WEB_DIGEST}" --digest "headless=${HEADLESS_DIGEST}" > notes.md
+      - run: gh release upload "v${{ needs.plan.outputs.version }}" assets/* --clobber=false
+      - run: |
+          npm install -g npm@11.6.2
+          npm publish notestead-mcp.tgz --provenance --access public --tag "${{ needs.plan.outputs.npm_dist_tag }}"
+      - run: gh release edit "v${{ needs.plan.outputs.version }}" --draft=false --notes-file notes.md
