@@ -147,7 +147,10 @@ describe('M3-AC3 triggers, coalescing and the 30 s spacing (fake timers, scripte
 		const crowded = times.filter(t => times.filter(u => u >= t && u < t + 60_000).length > 2);
 		expect(crowded).toEqual([]);
 		expect(times.length).toBeGreaterThanOrEqual(19);
-	});
+		// 600 fake seconds of triggers over real HTTP: 1.9 s alone on the Pi, past Jest's default 5 s with four workers (M5-S3 round 2,
+		// spikes/M5-S3/r2-unit-layer.log). A timed-out body keeps advancing the shared fake clock and shifted t09, so the budget is
+		// explicit, as in rate-limited.test.ts. The assertions are unchanged.
+	}, 60_000);
 
 	test('t09 control (A2): strategy.requestSync itself is not throttled; two calls 1 s apart give two cycles 1 s apart', async () => {
 		const ctx = await h.boot({ env: { SYNC_INTERVAL: '3600' } });

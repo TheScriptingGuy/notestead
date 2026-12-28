@@ -22,6 +22,10 @@ export class Findings {
 	public ac2(id: Ac2, message: string): void {
 		this.lines.push(`M5-AC2 (${id}): ${message}`);
 	}
+	// M5-S3 (M5-S1 lead M1): an artifact whose version is not the release's.
+	public version(message: string): void {
+		this.lines.push(`M5-AC6 (version): ${message}`);
+	}
 }
 
 // Thrown for a wrong call (exit 64), never for a finding.
@@ -78,6 +82,9 @@ export const sourceFacts = (html: string, pin: Pin): SourceFacts => {
 	const commits = [...new Set(ours.map(l => /\/(?:tree|blob)\/([0-9a-f]{7,40})(?:[/?#]|$)/i.exec(l)?.[1]).filter((c): c is string => c !== undefined))];
 	return { ours, commits, linksNotices: all.some(l => l === noticesFile || l.endsWith(`/${noticesFile}`)) };
 };
+
+// A release version: X.Y.Z or X.Y.Z-rc.N (never a dev version, never a v prefix).
+export const isReleaseVersion = (v: string): boolean => /^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(v) && !/^0\.0\.0-dev/.test(v);
 
 export const isFullSha = (s: string): boolean => /^[0-9a-f]{40}$/.test(s);
 

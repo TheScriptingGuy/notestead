@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { artifactName, packageBundle } from './packageBundle.ts';
+import { artifactName, bundleMtime, packageBundle } from './packageBundle.ts';
 import type { BundleManifest } from './packageBundle.ts';
 import { distFixture, pinFor, removeTempDirs, tempDir } from './testing/fixtures.ts';
 import { hashFiles, sha256 } from './tree.ts';
@@ -69,5 +69,18 @@ describe('packageBundle', () => {
 		symlinkSync('/etc/hostname', join(linked, 'link.txt'));
 		await expect(packageBundle(linked, out, pin, ours)).rejects.toThrow(`${join(linked, 'link.txt')} is not a regular file or directory`);
 		expect(existsSync(out)).toBe(false);
+	});
+
+	describe('bundleMtime (SOURCE_DATE_EPOCH, ADR-0006 R-M5-S3 Q6)', () => {
+		test('is the whole seconds given, 0 when unset or empty (never the clock)', () => {
+			expect(bundleMtime({ SOURCE_DATE_EPOCH: '1767225600' })).toBe(1767225600);
+			expect(bundleMtime({})).toBe(0);
+			expect(bundleMtime({ SOURCE_DATE_EPOCH: '' })).toBe(0);
+		});
+
+		test('refuses anything but whole seconds', () => {
+			expect(() => bundleMtime({ SOURCE_DATE_EPOCH: '1.5' })).toThrow('whole seconds');
+			expect(() => bundleMtime({ SOURCE_DATE_EPOCH: 'now' })).toThrow('whole seconds');
+		});
 	});
 });

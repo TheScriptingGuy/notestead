@@ -29,7 +29,11 @@
     "check:licenses": "node packages/web-build/bin/check-licenses.ts",
     "check:workflows": "node .github/scripts/check-workflows.ts",
     "check:prepublish": "node packaging/checks/check-prepublish.ts",
-    "check:image": "node packaging/checks/check-image.ts"
+    "check:image": "node packaging/checks/check-image.ts",
+    "release:tags": "node packaging/release/tags.ts",
+    "release:assets": "node packaging/release/assets.ts",
+    "release:notes": "node packaging/release/notes.ts",
+    "release:npm-sbom": "node packaging/release/npm-sbom.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.4",

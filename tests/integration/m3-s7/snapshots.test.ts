@@ -385,7 +385,8 @@ describe('M3-S7 profile snapshots before a CLI version change (M3-AC14)', () => 
 		expect({ madeGeolocation: geolocationLines(profileDir) }).toEqual({ madeGeolocation: [] });
 		// The precondition of "syncs both ways" (data level): the target holds the notebook and note A in it. The CLI exits 0 even when
 		// its sync recorded an error (upstream's report keeps it as `Last error:`), so the exit code alone does not prove the upload.
-		expect({ target: targetItems(target), report: made.out.split('\n').filter(l => /Completed:|Last error/.test(l)).map(l => l.replace(/\d{2}\/\d{2}\/\d{4} \d{2}:\d{2} \(\d+ms\)/, '<time>')) })
+		// The duration is upstream's Synchronizer.completionTime: `<n>ms`, or `<n>s` once a sync takes over a second (under load).
+		expect({ target: targetItems(target), report: made.out.split('\n').filter(l => /Completed:|Last error/.test(l)).map(l => l.replace(/\d{2}\/\d{2}\/\d{4} \d{2}:\d{2} \(\d+m?s\)/, '<time>')) })
 			.toEqual({ target: [{ type: '1', title: 'nstm3s7 note A', parentIsFolder: true }, { type: '2', title: 'nstm3s7' }], report: ['Created remote items: 2. Fetched items: 2/2. Completed: <time>'] });
 		await runImage('3.7.1');
 		const preUpgrade = { db: shaTree(profileDir)['database.sqlite'], resources: shaTree(join(profileDir, 'resources')) };

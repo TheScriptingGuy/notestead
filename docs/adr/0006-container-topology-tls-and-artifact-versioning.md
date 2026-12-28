@@ -1,7 +1,7 @@
 # ADR-0006: Container topology, networking, TLS and artifact versioning
 
 ## Status
-**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule; addendum: the eleven image labels, the stdio non-JSON case left to the supervisor, the manifest read only with MCP on). Amended on 2026-12-27 by **R-M5-S2** (multi-arch images: strict base-label override, a pinned gitleaks plus a path rule, one SBOM source from BuildKit's attestation, a local index archive, signing and attestation upload moved to M5-S3's publish job, the build log shows the `sqlite3` compile, read-only proven by running, a numeric non-root UID). Amended on 2026-12-27 by **R-M5-S4** (deployment files: ADR-0012 alternative G for the user's compose, with fixed `web` addresses on both networks, overridable; `tests/contract/m5-s4/` in shard `e`; CI never starts cloudflared; the README names a Service Auth policy now, with claude.ai pending O4; Compose v2 installed on both runners; the rollback review between two local digest-pinned builds, with the pull step re-run on the rc; addendum: the E2EE master-password secret and MCP each in an overlay, with E2EE the README's default path; the 198.18 subnets accepted; addendum 2: `trackLocation` forced off in the headless settings import, the web UI already off upstream).
+**Accepted** at gate 1 (2026-10-04, tag `plan-approved-v1`), amended the same day (see Amendments): Cloudflare Tunnel is the default TLS front, the versioning rule D7 is adopted, and the public name is **Notestead**. Proposed in Phase A (2026-10-03). Channel selection (which registries and stores) belongs to `docs/delivery/channels.md` (ci-cd-specialist), approved at the same gate. Amended on 2026-12-19 by ADR-0003 A12: the Data API port is 8091, and every listener stays below 32768. Amended on 2026-12-26 by **R-M5** (M5 readiness: new story M5-S7 for the MCP npm package; carry-overs folded into M5 stories; the SBOM closure rule; `sqlite3` built from source; Cloudflare Access headers stripped on every proxied route; the user-approval list A1–A16; story order). Amended on 2026-12-27 by **R-M5-S7** (the MCP npm package: `mcpName` `io.github.TheScriptingGuy/notestead` in the login's case; the repository URL form; the stdio timeout `NOTESTEAD_DATA_API_TIMEOUT`, default 120 s; workspace code bundled with esbuild, `workspace:*` ranges; `yarn pack`; a bin-only published manifest; §12: `data-api-client` moves into `notestead-mcp` as the subpath `notestead-mcp/data-api-client`, so the image's production install works and nothing internal is published; C-S7-1 before the first release run). Amended on 2026-12-27 by **R-M5-S1** (the pre-publish gate: `packaging/checks/` over OCI archives; upstream hashes read through git at the pin, failing when unreachable; Containerfile `ARG`/`LABEL` pairs fed by one CI recipe; `LICENSE` and notice locations per artifact; an unreadable `notestead-mcp` manifest exits 64, with no version constant; the bundle stays `.tar.zst`; the exact "bare joplin" rule; addendum: the eleven image labels, the stdio non-JSON case left to the supervisor, the manifest read only with MCP on). Amended on 2026-12-27 by **R-M5-S2** (multi-arch images: strict base-label override, a pinned gitleaks plus a path rule, one SBOM source from BuildKit's attestation, a local index archive, signing and attestation upload moved to M5-S3's publish job, the build log shows the `sqlite3` compile, read-only proven by running, a numeric non-root UID). Amended on 2026-12-27 by **R-M5-S4** (deployment files: ADR-0012 alternative G for the user's compose, with fixed `web` addresses on both networks, overridable; `tests/contract/m5-s4/` in shard `e`; CI never starts cloudflared; the README names a Service Auth policy now, with claude.ai pending O4; Compose v2 installed on both runners; the rollback review between two local digest-pinned builds, with the pull step re-run on the rc; addendum: the E2EE master-password secret and MCP each in an overlay, with E2EE the README's default path; the 198.18 subnets accepted; addendum 2: `trackLocation` forced off in the headless settings import, the web UI already off upstream). Amended on 2026-12-28 by **R-M5-S3** (the release workflow: release-please and `release` gated on the repository variable `NOTESTEAD_RELEASES`, set as the last action of A8 (addendum 2); the dry run is static rows before the merge and a dispatched `dry_run` on `main` after it, with a CLI `release-pr --dry-run`; the npm bootstrap through the workflow with `NPM_BOOTSTRAP_TOKEN`; the asset name `…-joplin3.7.21.tar.zst`; rcs via `release-as`; `SOURCE_DATE_EPOCH`; cosign on the index digest instead of `attest-sbom`; one lockstep package). R-M5-S3 addendum 1 (2026-12-28): the second variable `NOTESTEAD_NPM` is set with A13, and the reviewed config commit that ends the rc comes before A13. R-M5-S3 addendum 2 (2026-12-28): `NOTESTEAD_RELEASES` moves from A6 to the end of A8.
 
 ## Context
 - **The browser needs a secure context** for OPFS, WebCrypto and service workers: HTTPS, or `localhost`/`127.0.0.1`. It also needs cross-origin isolation (COOP/COEP) for sqlite-wasm (findings §1). Phones don't trust a private CA unless it is installed manually.
@@ -75,7 +75,7 @@
   | `web` image (Caddy + overlaid bundle) | `ghcr.io/thescriptingguy/notestead-web` (Docker Hub, Phase 2: `thescriptingguy/notestead-web`) |
   | `headless` image (supervisor + pinned CLI + MCP) | `ghcr.io/thescriptingguy/notestead-headless` (Docker Hub, Phase 2: `thescriptingguy/notestead-headless`) |
   | MCP stdio package | npm `notestead-mcp`; MCP Registry `io.github.TheScriptingGuy/notestead` (case as the GitHub login, R-M5-S7 §1) |
-  | Web-bundle tarball | `notestead-web-bundle-X.Y.Z-joplin<web tag>.tar.zst` (GitHub Releases; zstd, renamed at upload, R-M5-S1 §8) |
+  | Web-bundle tarball | `notestead-web-bundle-X.Y.Z-joplin<web tag without its v>.tar.zst` (for example `…-joplin3.7.21.tar.zst`, R-M5-S3 §4) (GitHub Releases; zstd, renamed at upload, R-M5-S1 §8) |
   | Repository | `TheScriptingGuy/notestead` (after the approved rename of `Joplin-Web-App`) |
   | OCI label prefix | `io.github.thescriptingguy.notestead.` |
 
@@ -222,12 +222,12 @@ This is the M5 readiness review, done the same way as ADR-0004 R-M4. I read `doc
 | A5 | O3: confirm the npm and Docker Hub accounts `thescriptingguy` are yours, with 2FA on (step 3) | user | M5-S3 (npm) |
 | A6 | Actions settings (step 7): allowed actions, read-only token, "allow Actions to create PRs" (release-please) | CI, Mode 2 | M5-S3's first release-please PR |
 | A7 | Rulesets (step 8) and security settings (step 9) | CI, Mode 2 | the first `v*` tag (A9) |
-| A8 | The `release` environment (reviewer you, branch `main`) and immutable releases (step 10) | CI, Mode 2 | A9 |
+| A8 | The `release` environment (reviewer you, branch `main`) and immutable releases (step 10); **then**, as the last action of A8, the repository variable `NOTESTEAD_RELEASES=on` (R-M5-S3 §0, as corrected by addendum 2). Never earlier: a job that names a missing environment makes GitHub create it with no reviewers, so a release run before A8 would publish without the approval gate | CI, Mode 2 | A9 |
 | A9 | **First publish, GitHub Releases + GHCR:** approve the `v0.1.0-rc.1` `release` run (step 12; Phase 1a: a pre-release and GHCR exact tags). The run also writes permanent public transparency-log entries (cosign/Rekor) and attestations naming the repository and the release workflow (R-M5-S2 §7) | user | M5-S5, M5-S6 |
 | A10 | Make both GHCR packages **public** (step 13, irreversible), after M5-S5's smoke passes on the rc | CI, Mode 2 | M5-S6 (anonymous pull) |
 | A11 | Cloudflare: create the tunnel token, and (O4 spike) an Access application on `<host>/mcp` | user (CI opens pages) | M5-S4's O4 spike, M5-S6 |
 | A12 | Confirm that your real Joplin Server database is backed up (M5-AC11) | user | M5-S6 |
-| A13 | npm bootstrap token into the `release` secret (step 11) | user | A14 |
+| A13 | npm bootstrap token into the `release` secret (step 11), **and** the repository variable `NOTESTEAD_NPM=on` (R-M5-S3 addendum 1). Only after the rc (A9, A10) and after the reviewed `chore(release): 0.1.0` config commit is merged | user (token), CI Mode 2 (variable) | A14 |
 | A14 | **First publish, npm + MCP Registry:** approve the `v0.1.0` `release` run (Phase 1b; GitHub Release, GHCR floating tags, npm, MCP Registry in one job) | user | the end of M5 |
 | A15 | npm trusted publisher, then "require 2FA and disallow tokens" (step 14) | CI, Mode 2; your 2FA | the next npm publish |
 | A16 | Revoke the bootstrap token (you) and delete its secret (CI) (step 15) | user + CI | nothing (right after A14) |
@@ -597,3 +597,109 @@ These are QA's six questions in `docs/test-plans/M5-S4.md` (`fcb8f4f`). Two cons
 - **Not chosen:** documenting it as a limitation only. That would be accurate for the web UI, but it leaves the headless default on for no benefit, when the fix is one owned setting.
 - **Upstream-first:** none needed. Upstream already defaults it off on web, the surface where the default matters for Notestead.
 - **Backlog:** new criterion M5-AC22 under M5-S4 (owner SE; rows QA). QA's harness should not depend on it: harness profiles that run `mknote` set `trackLocation` false themselves (M5-H1).
+
+## Amendment R-M5-S3 (2026-12-28, M5-S3 rulings: the release workflow)
+These are QA's eight questions and seams R1–R9 in `docs/test-plans/M5-S3.md` (`f8b693e`). The constraints are the user's decisions O22 and O23:
+- `v0.1.0-rc.1` publishes a GitHub pre-release and GHCR exact tags only;
+- `v0.1.0` adds npm and the MCP Registry;
+- Docker Hub is Phase 2;
+- M5-S3 itself never publishes, tags, signs for real or changes settings.
+
+**0. A finding behind Q1: merging release.yml must not open a release PR.** R1's `push: main` trigger would run `release-please-action` on the merge commit. That opens a release PR and a branch, which is a write to the repository the user hasn't approved (CLAUDE.md: PRs need approval; R-M5 §5 A6). Without A6 it would also fail.
+- **Ruling:** every job that writes (release-please, and the `release` job) is also gated on the repository variable `vars.NOTESTEAD_RELEASES == 'on'`. It is unset until the `release` environment exists with its required reviewer, and setting it is the last action of A8 (addendum 2 corrects the earlier "A6": GitHub creates a missing environment without protection rules when a job names it, so before A8 a merged release PR would publish with no approval gate).
+- Until then, a push to `main` runs nothing but the dry-run-safe jobs.
+- **Rows:** QA adds the scenario "push to `main`, variable unset": release-please and `release` are skipped. The control is the same push with the variable `on` (`rw-dr2`'s scenario).
+- **R1** is confirmed with this gate. **R2** is confirmed: the publish gate sits on the `release` job, so a dry run never enters the environment.
+
+**1. Q1: what a dry run is. Option (a), as QA proposes.**
+- **Before the merge:** the static rows (the evaluated release.yml scenarios), the local helpers, `actionlint` (`check:workflows`), and a push of the story branch so CI runs the unit and integration rows on both arches.
+- **After the merge:** the first `workflow_dispatch` with `dry_run: true` on `main` runs the whole pipeline: builds, the gate, the assets, `npm publish --dry-run` and the notes. It publishes, tags, signs and uploads nothing, and never enters the `release` environment (`rw-dr1`).
+- (b) is rejected: a push trigger on story branches would put release.yml's write jobs one condition away from running on any branch. (c) is rejected: `act` isn't installed and needs docker.
+- **For the orchestrator:** the dispatch creates nothing public. I read it as a CI run under the standing approval, but a manual dispatch is not literally a push, so ask the user once.
+
+**2. Q2: QA's local-git oracle is the test. The dispatched dry run also runs the real CLI once.**
+- The dry run gets one step: `release-please release-pr --dry-run`, with the same release-please version as the action, the job's read-only `GITHUB_TOKEN` (`contents: read`, `pull-requests: read`), and the release-please config.
+- Its computed release notes go to the job summary. That is M5-AC6's "dry run: the computed first release notes" on the real tool. It also catches drift between QA's oracle and release-please, if the two disagree.
+- `--dry-run` writes nothing. `rw-dr1`'s "no release-please *action* in a dry run" stands, because the CLI dry run is a different step.
+
+**3. Q3: provenance only on the real publish. The bootstrap publish goes through the workflow, as channels.md F4 says.**
+- The dry run runs `npm publish <tgz> --dry-run` without `--provenance`. The real run uses `--provenance` (`np01`). Confirmed.
+- **Bootstrap (A13, the first `v0.1.0` run):** the user's 7-day granular token sits in the `release` environment secret `NPM_BOOTSTRAP_TOKEN` (channels.md §10 step 11). The workflow's npm publish step uses it **only if it is set**, and only in the `release` job, with `--provenance` (a GitHub-hosted runner with `id-token: write` gives provenance with a token too).
+- **Why not by hand:** a publish from the Pi has no provenance, and it comes from an unattested machine. That is the worse first impression for the package.
+- After A14, A15 adds the trusted publisher and disallows tokens, and A16 deletes the secret. The same step then publishes through OIDC.
+- **Rows:** `rw-sec` changes from "no npm token in release.yml" to "`secrets.NPM_BOOTSTRAP_TOKEN` appears exactly once, in the npm publish step of the `release` job, and no other secret but `GITHUB_TOKEN` appears anywhere".
+
+**4. Q4: the asset name uses the web tag without its `v`: `notestead-web-bundle-0.3.1-joplin3.7.21.tar.zst`.** This matches the image tags' `joplin3.7` form. The table's `<web tag>` now reads as the pin's `web.tag` without a leading `v`. **Rows:** `as01` expects `joplin3.7.21`. `release:assets` (R4) strips the `v`.
+
+**5. Q5: an rc comes from `release-as`.**
+- For a release candidate, a reviewed commit sets `"release-as": "0.1.0-rc.1"` and `"prerelease": true` in `release-please-config.json`. Release-please then proposes exactly that version, and the GitHub release is a pre-release.
+- A second commit removes both before `v0.1.0` (made precise in addendum 1 below).
+- One rc per milestone is the plan (channels.md §7), so a prerelease versioning strategy that numbers rcs automatically isn't needed.
+- `release:tags` (R3) derives `prerelease` and the npm dist-tag (`next`) from the `-rc.N` suffix, whatever release-please's flag says.
+- `tg-n5`, which judges an rc by its `X.Y.Z` for the D7 check, is confirmed.
+- **Rows:** QA may add a static row that the config on `main` has no `release-as` once a stable version is tagged. That belongs to the release checklist (R9) rather than CI, so it is optional.
+
+**6. Q6: the mtime comes from `SOURCE_DATE_EPOCH`, set by the release to the commit's committer time** (`git log -1 --format=%ct <C>`). That is the reproducible-builds convention, and it keeps the date meaningful.
+- When the variable is unset (a dev build), `packageBundle` uses `0`, never the wall clock.
+- **Rows:** QA's rows (one value for all entries) stand. Add one row: with `SOURCE_DATE_EPOCH=<x>`, every entry's mtime is `x`.
+
+**7. Q7: `actions/attest-sbom` is not required.**
+- `cosign` signs each pushed **index** digest. With buildx, the SBOM and provenance attestation manifests are entries of that index, so the signature covers them.
+- `gh attestation verify` covers provenance (`sg03`).
+- A GitHub SBOM attestation would duplicate the BuildKit SBOM (R-M5-S2 §4: one SBOM source).
+- **Rows:** `sg01`/`sg02` must sign the index digest (not only per-arch digests). `sg04` stands.
+
+**8. Q8: one release-please package `.`, with `extra-files`.** That is ADR-0006's one lockstep semver. `extra-files` carries the version into:
+- `packages/mcp/package.json` (so `serverInfo.version` follows, C-S7-1);
+- `server.json` (the MCP Registry, A14);
+- any other manifest the release reads.
+
+Linked versions per workspace would invite drift. `rp01` and `rp05` are confirmed.
+
+**Seams R1–R9:**
+- **R1:** confirmed with §0's variable gate.
+- **R2–R7:** confirmed (R4 with §4's name).
+- **R8:** confirmed, and the generator is `npm sbom --sbom-format spdx` on a clean install of the tarball (npm is already in the job; reuse first), not a second syft. `ns02` decides.
+- **R9:** `docs/delivery/release-checklist.md` confirmed.
+- **`packageBundle`:** confirmed with §6.
+
+**Rows that change:**
+- §0: a new scenario and its control;
+- §3: `rw-sec`'s rule;
+- §4: `as01`;
+- §6: one row;
+- §7: `sg01`/`sg02` on the index digest.
+
+§1, §2, §5 and §8 change none.
+
+### R-M5-S3 addendum 1 (2026-12-28): the second variable `NOTESTEAD_NPM`, and the end of the rc
+QA reviewed ci-cd's deviation and found it sound (`docs/test-plans/M5-S3.md`, row `rw-npm`, `a598603`). It is accepted.
+
+**1. What `NOTESTEAD_NPM` does.**
+- While the repository variable is unset, the npm step in `release.yml`'s `publish` job exits 0 before installing npm or publishing. So the rc run (A9) publishes only the GitHub pre-release and the GHCR exact tags, which is O22's scope.
+- The check is a guard inside the step's script, not a step-level `if:`, so the job's step list is the same in every run (`rw-dr2`).
+- `NOTESTEAD_RELEASES` (§0) gates release-please and the `release` job. `NOTESTEAD_NPM` gates only npm. Both must be `on` for the npm part of the release.
+- `release.yml` at `a598603` has no MCP Registry step yet. When one is added, it must sit behind the same `NOTESTEAD_NPM` guard, because the Registry entry needs the package on npm (O22: the rc has no Registry entry either). QA extends `rw-npm` to that step then.
+
+**2. A13 sets it, not A14.**
+- A13 is now one approval with two actions: the user puts the bootstrap token in the `release` secret, and ci-cd sets `NOTESTEAD_NPM=on` (Mode 2, through the user's browser).
+- **Why A13:** A14 is the approval of the run itself, given in the `release` environment while the run waits. By then the variable must already be set, because the run reads it then. Setting both prerequisites together also means the step never runs with the variable on and no credential.
+- **Order:** A9 (rc) → A10 (packages public) → M5-S5/M5-S6 pass → the config commit (§3) merged → A13 (token + variable) → A14 (approve the `v0.1.0` run) → A16 (revoke the token) → A15 (trusted publisher, tokens disallowed). The approvals table's A13 row says this.
+- **NEG for the checklist:** if A13 is withdrawn, ci-cd unsets `NOTESTEAD_NPM` and deletes the secret together.
+
+**3. Ending the rc: its own reviewed commit, merged just before A13.**
+- §5's rc settings (`"release-as": "0.1.0-rc.1"`, `"prerelease": true`) must leave `release-please-config.json` before release-please proposes `v0.1.0`. Otherwise it would propose the rc version again, or mark `v0.1.0` as a pre-release.
+- This is **its own commit**, `chore(release): 0.1.0`, on a story branch, reviewed by the lead and merged by the orchestrator like any story.
+- It **removes `prerelease`** and **replaces** `release-as` with `"0.1.0"`, rather than only deleting it. What release-please computes from a prerelease version without `release-as` hasn't been tested here, and `0.1.0` is the decided version (O23).
+- After `v0.1.0` is released, `release-as` itself must go, or every later release PR would propose `0.1.0` again. That is one more `chore(release)` commit, right after A14, with the same review. The release checklist (R9) carries both commits as items.
+- **It sits next to A13:** it is merged after the rc's smokes pass (M5-S5, M5-S6) and before A13. Merging it is what opens the `v0.1.0` release PR, and merging that PR starts the run that A14 approves.
+- **Optional row (QA):** with `prerelease: false` and `release-as: "0.1.0"`, `release:tags` gives the stable tag set (`tg01`'s form) and npm `latest`.
+
+### R-M5-S3 addendum 2 (2026-12-28): `NOTESTEAD_RELEASES` is set at A8, not A6
+This answers the lead's finding C1 in review `0aacf3a`. The release checklist was already fixed in `1ae94ed`.
+
+- **Correction:** §0 and the approvals table had the variable set with A6. It moves to A8, as A8's last action, after the `release` environment exists with the user as required reviewer and restricted to `main`.
+- **Reason:** when a job names an environment that doesn't exist, GitHub creates it with no protection rules. If the variable were on before A8, merging a release PR would start a `release` run in an unprotected environment that publishes without the user's approval. Setting the variable only after A8 keeps the gate in place for the first possible release run, which is A9.
+- **Order:** A6 (Actions settings) → A7 → A8 (environment and reviewer, then `NOTESTEAD_RELEASES=on`) → the first release PR → A9. A6 no longer includes the variable. Before A8 a push to `main` runs neither release-please nor `release`, which §0's row already covers.
+- **Withdrawing:** if the environment's reviewer rule is ever removed, the variable is unset first.
+- **QA rows:** none change. The static rows don't know which approval sets the variable.
