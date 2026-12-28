@@ -23,6 +23,7 @@ export const runRelease = (name: string, ac: string, args: string[], opts: { cwd
 		encoding: 'utf8',
 		env: { ...process.env, FORCE_COLOR: '0', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', ...(opts.env ?? {}) },
 		timeout: 5 * 60_000,
+		killSignal: 'SIGKILL',
 		maxBuffer: 64 * 1024 * 1024,
 	});
 	if (r.error) throw r.error;

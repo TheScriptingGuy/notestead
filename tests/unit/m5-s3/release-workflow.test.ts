@@ -12,6 +12,8 @@
 //   rw-dr1  dry runs (dispatch dry_run true, default inputs, on main and a branch) run no publishing step, no environment job, no
 //           write-permission job and not release-please; never-publish scenarios (dispatch dry_run false on a branch, push to a branch,
 //           tag push, pull request, release-PR-only push) run no publishing step and no environment job. (AC6 "no publish")
+//   rw-npm  (VERIFY, ci-cd's NOTESTEAD_NPM; O22) NEG: on the rc push with NOTESTEAD_NPM unset, the npm publish step does not run, or
+//           its script exits 0 before npm publish unless the variable is on; the control is rw-dr2 (both switches on).
 //   rw-dr2  positive control: a push to main with a created release runs the release job, release-please, cosign sign, npm publish
 //           and the un-draft step. (AC6, AC7, AC21)
 //   rw-dr3  a dry run exercises the pipeline: yarn pack, npm publish/pack --dry-run, check:prepublish, release:tags, release:assets,
@@ -35,7 +37,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, environmentFindings, loadRelease, loadWorkflow, npmFindings, permissionFindings,
-	pipelineFindings, positiveFindings, releaseGateFindings, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
+	npmSwitchFindings, pipelineFindings, positiveFindings, releaseGateFindings, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
 } from '../../support/releaseWorkflow.ts';
 
 const pinnedTools = (): Record<string, unknown> => JSON.parse(readFileSync(join(root, '.github', 'scripts', 'pinned-tools.json'), 'utf8')) as Record<string, unknown>;
@@ -65,6 +67,9 @@ describe('M5-S3 release.yml', () => {
 	});
 	test('rw-sec no secret but GITHUB_TOKEN, and NPM_BOOTSTRAP_TOKEN exactly once, in the npm publish step, used only if set', () => {
 		expect(secretFindings(loadRelease())).toEqual([]);
+	});
+	test('rw-npm NEG the rc with NOTESTEAD_NPM unset publishes nothing to npm (control: rw-dr2 with it on)', () => {
+		expect(npmSwitchFindings(loadRelease())).toEqual([]);
 	});
 	test('rw-gate NEG a push to main with NOTESTEAD_RELEASES unset runs neither release-please nor the release job (control: rw-dr2)', () => {
 		expect(releaseGateFindings(loadRelease())).toEqual([]);

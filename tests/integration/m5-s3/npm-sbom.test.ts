@@ -50,7 +50,7 @@ const sbom = (): { path: string; doc: Spdx } => {
 	return { path: sbomPath, doc: JSON.parse(readFileSync(sbomPath, 'utf8')) as Spdx };
 };
 const check = (path: string): { status: number | null; output: string } => {
-	const r = spawnSync('corepack', ['yarn', 'check:image', 'sbom', path, '--workspace', 'notestead-mcp'], { cwd: repo, encoding: 'utf8', env: { ...process.env, FORCE_COLOR: '0' }, timeout: 5 * 60_000 });
+	const r = spawnSync('corepack', ['yarn', 'check:image', 'sbom', path, '--workspace', 'notestead-mcp'], { cwd: repo, encoding: 'utf8', env: { ...process.env, FORCE_COLOR: '0' }, timeout: 5 * 60_000, killSignal: 'SIGKILL' });
 	return { status: r.status, output: `${r.stdout}\n${r.stderr}` };
 };
 
@@ -103,7 +103,7 @@ describe('M5-S3 the packed notestead-mcp tarball', () => {
 			const into = scratch.dir('nx01');
 			writeFileSync(join(into, 'package.json'), '{"private":true}\n');
 			await npmInstallTarball(tgz().tarball, into, scratch, { packageName: 'notestead-mcp' });
-			const r = spawnSync('npx', ['--no-install', 'notestead-mcp', '--help'], { cwd: into, env: scratch.env, encoding: 'utf8', timeout: 2 * 60_000 });
+			const r = spawnSync('npx', ['--no-install', 'notestead-mcp', '--help'], { cwd: into, env: scratch.env, encoding: 'utf8', timeout: 2 * 60_000, killSignal: 'SIGKILL' });
 			const out = `${r.stdout}\n${r.stderr}`;
 			expect({ status: r.status, usage: /usage/i.test(r.stdout), unofficial: /unofficial/i.test(out), output: r.status === 0 ? '' : out.slice(-2000) }).toEqual({ status: 0, usage: true, unofficial: true, output: '' });
 		});

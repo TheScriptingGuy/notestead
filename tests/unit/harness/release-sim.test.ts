@@ -21,12 +21,14 @@
 //   set; hx-rs-n23 release-please without the NOTESTEAD_RELEASES gate (rw-gate, the merge would open a PR); hx-rs-n24 the release job
 //   without its own gate; hx-rs-n25 cosign signs per-arch digests only (sg02); hx-rs-n26 the release-please CLI without --dry-run
 //   (rw-dr1); hx-rs-n27 the CLI dry run with pull-requests: write (rw-dr3, rw-dr1).
+//   NOTESTEAD_NPM (VERIFY): hx-rs-n28 no npm switch; hx-rs-n29 the guard after npm publish; hx-rs-n30 the guard on another variable;
+//   hx-rs-c1 control: the switch as the step's own if: passes every rule.
 import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, dryRuns, environmentFindings, npmFindings, outcome, parseWorkflow,
-	permissionFindings, pipelineFindings, publishingReasons, releaseGateFindings, positive, positiveFindings, root, secretFindings, signingFindings, triggerFindings,
+	npmSwitchFindings, permissionFindings, pipelineFindings, publishingReasons, releaseGateFindings, positive, positiveFindings, root, secretFindings, signingFindings, triggerFindings,
 } from '../../support/releaseWorkflow.ts';
 import type { Job, Step, Workflow } from '../../support/releaseWorkflow.ts';
 
@@ -47,7 +49,7 @@ jobs:
 
 const all = (w: Workflow): string[] => [
 	...triggerFindings(w), ...permissionFindings(w), ...environmentFindings(w), ...dryRunFindings(w), ...positiveFindings(w),
-	...dryRunCoverageFindings(w), ...concurrencyFindings(w), ...secretFindings(w), ...releaseGateFindings(w), ...signingFindings(w, {}),
+	...dryRunCoverageFindings(w), ...concurrencyFindings(w), ...secretFindings(w), ...releaseGateFindings(w), ...npmSwitchFindings(w), ...signingFindings(w, {}),
 	...npmFindings(w), ...pipelineFindings(w, imagesFixture),
 ];
 const job = (w: Workflow, id: string): Job => (w.jobs ?? {})[id];
@@ -275,5 +277,34 @@ describe('hx-rs the release workflow simulation and rules', () => {
 		const f = mutated(w => { job(w, 'release-pr-dry-run').permissions = { contents: 'read', 'pull-requests': 'write' }; });
 		expectRule(f, 'rw-dr3', 'without exactly contents: read and pull-requests: read');
 		expectRule(f, 'rw-dr1', 'runs release-pr-dry-run with write permissions');
+	});
+
+	const npmStep = (w: Workflow): Step => step(w, 'publish', /npm publish/);
+	test('hx-rs-n28 no npm switch', () => {
+		const f = mutated(w => { const st = npmStep(w); st.run = (st.run ?? '').replace('if [ "$NPM_ENABLED" != on ]; then echo "npm is off"; exit 0; fi\n', ''); });
+		expectRule(f, 'rw-npm', 'does not exit before npm publish unless NPM_ENABLED is on');
+	});
+
+	test('hx-rs-n29 the guard after npm publish', () => {
+		const f = mutated(w => {
+			const st = npmStep(w);
+			st.run = `${(st.run ?? '').replace('if [ "$NPM_ENABLED" != on ]; then echo "npm is off"; exit 0; fi\n', '')}if [ "$NPM_ENABLED" != on ]; then exit 0; fi\n`;
+		});
+		expectRule(f, 'rw-npm', 'does not exit before npm publish');
+	});
+
+	test('hx-rs-n30 the guard on another variable', () => {
+		const f = mutated(w => { const st = npmStep(w); st.env = { ...(st.env ?? {}), NPM_ENABLED: '${{ vars.NOTESTEAD_RELEASES }}' }; });
+		expectRule(f, 'rw-npm', 'does not read vars.NOTESTEAD_NPM');
+	});
+
+	test('hx-rs-c1 control: the npm switch as the step\'s own if: passes every rule', () => {
+		const f = mutated(w => {
+			const st = npmStep(w);
+			st.run = (st.run ?? '').replace('if [ "$NPM_ENABLED" != on ]; then echo "npm is off"; exit 0; fi\n', '');
+			delete (st.env ?? {}).NPM_ENABLED;
+			st.if = "vars.NOTESTEAD_NPM == 'on'";
+		});
+		expect(f).toEqual([]);
 	});
 });

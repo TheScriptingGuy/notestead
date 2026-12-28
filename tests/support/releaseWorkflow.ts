@@ -161,6 +161,9 @@ export interface Scenario {
 	vars: Record<string, string>;
 }
 export const releasesOn: Record<string, string> = { NOTESTEAD_RELEASES: 'on' };
+// ci-cd's second switch (M5-S3 worklog; O22): npm is published only once NOTESTEAD_NPM is `on` (after A13/A14), so the rc (A9) is GitHub
+// Releases and GHCR only. The positive scenario has both on; rw-npm checks the npm step with NOTESTEAD_NPM unset.
+export const npmOn: Record<string, string> = { NOTESTEAD_NPM: 'on' };
 
 export const mainRef = 'refs/heads/main';
 export const branchRef = 'refs/heads/feat/M5-S3-release-workflow';
@@ -173,7 +176,9 @@ export const releaseCreated = (version = '0.3.1'): Record<string, string> => {
 // A push to main that only opens or updates the release PR.
 export const releasePrOnly: Record<string, string> = { releases_created: 'false', prs_created: 'true', pr: '{"number":1}', paths_released: '[]' };
 
-export const positive: Scenario = { name: 'push to main, NOTESTEAD_RELEASES=on, release-please created v0.3.1', event: 'push', ref: mainRef, releasePlease: releaseCreated(), vars: releasesOn };
+export const positive: Scenario = { name: 'push to main, NOTESTEAD_RELEASES=on, NOTESTEAD_NPM=on, release-please created v0.3.1', event: 'push', ref: mainRef, releasePlease: releaseCreated(), vars: { ...releasesOn, ...npmOn } };
+// The rc (A9, O22): releases on, npm off.
+export const rcNoNpm: Scenario = { name: 'push to main, NOTESTEAD_RELEASES=on, NOTESTEAD_NPM unset, release-please created v0.1.0-rc.1', event: 'push', ref: mainRef, releasePlease: releaseCreated('0.1.0-rc.1'), vars: releasesOn };
 export const releasePr: Scenario = { name: 'push to main, NOTESTEAD_RELEASES=on, release-please updated the release PR only', event: 'push', ref: mainRef, releasePlease: releasePrOnly, vars: releasesOn };
 // R-M5-S3 §0: before approval A6 the variable is unset, and a push to main (the merge of release.yml) runs neither release-please nor
 // the release job. The control is `positive`, the same push with the variable on.
@@ -503,6 +508,25 @@ export const releaseGateFindings = (w: Workflow): Findings => {
 		const ctx = (vars: Record<string, string>): Record<string, Value> => ({ github, inputs: {}, needs: forgedNeeds(w, j), vars, secrets: {} });
 		if (runsIf(j.if, ctx({}), status)) out.push(`rw-gate: ${id} writes but its own if: holds without vars.NOTESTEAD_RELEASES == 'on'`);
 		if (!runsIf(j.if, ctx(releasesOn), status)) out.push(`rw-gate: control: ${id}'s own if: is false on a push to main with NOTESTEAD_RELEASES=on and a created release`);
+	}
+	return out;
+};
+
+// rw-npm: with NOTESTEAD_NPM unset, nothing reaches npm. Either the npm publish step does not run (its own `if:`, evaluated), or its
+// script tests the variable first: an env key mapped from vars.NOTESTEAD_NPM, and a line before the first `npm publish` that exits 0
+// unless it is `on`. Its control is rw-dr2 (both switches on: the npm publish step runs).
+const npmPublishLine = /\bnpm\s+publish\b(?![^\n]*--dry-run)/;
+export const npmSwitchFindings = (w: Workflow): Findings => {
+	const out: Findings = [];
+	const sim = simulate(w, rcNoNpm);
+	const steps = sim.steps.filter(sr => sr.ran && npmPublishLine.test(runs(sr.step)));
+	for (const sr of steps) {
+		const keys = Object.entries(sr.step.env ?? {}).filter(([, v]) => /^\s*\$\{\{\s*vars\.NOTESTEAD_NPM\s*\}\}\s*$/.test(String(v))).map(([k]) => k);
+		const lines = logicalLines(runs(sr.step));
+		const first = lines.findIndex(l => npmPublishLine.test(l));
+		const guard = lines.slice(0, first).some(l => keys.some(k => new RegExp(`if\\s+\\[\\[?\\s*"?\\$\\{?${k}\\}?"?\\s*!=\\s*"?on"?\\s*\\]\\]?\\s*;\\s*then\\b.*\\bexit\\s+0\\b`).test(l)));
+		if (keys.length === 0) out.push(`rw-npm: [${rcNoNpm.name}] ${where(sr.job, sr.step, sr.index)} runs and does not read vars.NOTESTEAD_NPM`);
+		else if (!guard) out.push(`rw-npm: [${rcNoNpm.name}] ${where(sr.job, sr.step, sr.index)} runs and does not exit before npm publish unless ${keys.join('/')} is on`);
 	}
 	return out;
 };
