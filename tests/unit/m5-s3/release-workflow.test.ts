@@ -15,10 +15,14 @@
 //   rw-dr2  positive control: a push to main with a created release runs the release job, release-please, cosign sign, npm publish
 //           and the un-draft step. (AC6, AC7, AC21)
 //   rw-dr3  a dry run exercises the pipeline: yarn pack, npm publish/pack --dry-run, check:prepublish, release:tags, release:assets,
-//           release:npm-sbom, release:notes, and the images.yml build. (AC6)
+//           release:npm-sbom, release:notes, the images.yml build, and (R-M5-S3 §2) `release-please@X.Y.Z release-pr --dry-run` with the
+//           job's GITHUB_TOKEN, contents and pull-requests read only, its output in $GITHUB_STEP_SUMMARY. (AC6)
 //   rw-conc concurrency group `release`, never cancel-in-progress. (AC6)
-//   rw-sec  no secret but GITHUB_TOKEN; no npm token (trusted publishing). (AC7, AC21)
-//   sg01-05 keyless cosign sign --yes by digest; both images; actions/attest-build-provenance with subject-digest and push-to-registry;
+//   rw-sec  (R-M5-S3 §3) no secret but GITHUB_TOKEN, except secrets.NPM_BOOTSTRAP_TOKEN: exactly once, in the env of the npm publish
+//           step of the release job, used only if set (the bootstrap publish, A13, goes through the workflow with provenance). (AC7)
+//   rw-gate (R-M5-S3 §0) NEG: a push to main with NOTESTEAD_RELEASES unset (or off) runs no release-please step, no environment job
+//           and no publishing step, and each writing job's own if: needs the variable; the control is rw-dr2 (the same push, variable on).
+//   sg01-05 keyless cosign sign --yes by digest; both images, each on its index digest (R-M5-S3 §7, seam R10); actions/attest-build-provenance with subject-digest and push-to-registry;
 //           skopeo push keeps every manifest (--all, --preserve-digests); cosign pinned. (AC21)
 //   np01-04 npm publish <tgz> --provenance --access public --tag <computed>; npm >= 11.5.1 pinned; the gate and the release job use
 //           the pack job's artifact. (AC7)
@@ -31,15 +35,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, environmentFindings, loadRelease, loadWorkflow, npmFindings, permissionFindings,
-	pipelineFindings, positiveFindings, releasePath, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
+	pipelineFindings, positiveFindings, releaseGateFindings, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
 } from '../../support/releaseWorkflow.ts';
 
 const pinnedTools = (): Record<string, unknown> => JSON.parse(readFileSync(join(root, '.github', 'scripts', 'pinned-tools.json'), 'utf8')) as Record<string, unknown>;
 const images = () => loadWorkflow(join(workflowsDir, 'images.yml'));
-const releaseText = (): string => {
-	loadRelease();
-	return readFileSync(releasePath, 'utf8');
-};
 
 describe('M5-S3 release.yml', () => {
 	test('rw-on triggers: push to main and workflow_dispatch with dry_run (boolean, default true)', () => {
@@ -63,8 +63,11 @@ describe('M5-S3 release.yml', () => {
 	test('rw-conc one release at a time, never cancelled half-way', () => {
 		expect(concurrencyFindings(loadRelease())).toEqual([]);
 	});
-	test('rw-sec no stored secret but GITHUB_TOKEN, no npm token', () => {
-		expect(secretFindings(releaseText())).toEqual([]);
+	test('rw-sec no secret but GITHUB_TOKEN, and NPM_BOOTSTRAP_TOKEN exactly once, in the npm publish step, used only if set', () => {
+		expect(secretFindings(loadRelease())).toEqual([]);
+	});
+	test('rw-gate NEG a push to main with NOTESTEAD_RELEASES unset runs neither release-please nor the release job (control: rw-dr2)', () => {
+		expect(releaseGateFindings(loadRelease())).toEqual([]);
 	});
 	test('sg01-sg05 (M5-AC21) keyless signatures and attestations on the pushed digests of both images, cosign pinned', () => {
 		expect(signingFindings(loadRelease(), pinnedTools())).toEqual([]);

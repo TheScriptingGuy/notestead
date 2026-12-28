@@ -98,6 +98,7 @@ const publishingChecks: [RegExp, string][] = [
 	[/\bgh\s+api\b[^\n]*(-X|--method)\s*(POST|PATCH|PUT|DELETE)\b/i, 'gh api write'],
 	[/\bgh\s+api\b[^\n]*\s(-f|-F|--field|--raw-field|--input)\s/, 'gh api write'],
 	[/\bmcp-publisher\s+(publish|login)\b/, 'mcp-publisher'],
+	[/\brelease-please(@\S+)?\s+(release-pr|github-release|bootstrap)\b(?![^\n]*--dry-run)/, 'release-please CLI (opens PRs, creates releases)'],
 	[/\bcosign\s+(sign|attest)\b/, 'cosign sign/attest'],
 	[/\b(docker|podman)\s+(image\s+)?push\b/, 'image push'],
 	[/\bbuildx\b[^\n]*--push\b/, 'image push'],
@@ -156,7 +157,10 @@ export interface Scenario {
 	inputs?: Record<string, string | boolean>;
 	// The outputs of the release-please step when it runs.
 	releasePlease: Record<string, string>;
+	// Repository variables (R-M5-S3 §0: NOTESTEAD_RELEASES=on is set with approval A6).
+	vars: Record<string, string>;
 }
+export const releasesOn: Record<string, string> = { NOTESTEAD_RELEASES: 'on' };
 
 export const mainRef = 'refs/heads/main';
 export const branchRef = 'refs/heads/feat/M5-S3-release-workflow';
@@ -169,20 +173,26 @@ export const releaseCreated = (version = '0.3.1'): Record<string, string> => {
 // A push to main that only opens or updates the release PR.
 export const releasePrOnly: Record<string, string> = { releases_created: 'false', prs_created: 'true', pr: '{"number":1}', paths_released: '[]' };
 
-export const positive: Scenario = { name: 'push to main, release-please created v0.3.1', event: 'push', ref: mainRef, releasePlease: releaseCreated() };
-export const releasePr: Scenario = { name: 'push to main, release-please updated the release PR only', event: 'push', ref: mainRef, releasePlease: releasePrOnly };
+export const positive: Scenario = { name: 'push to main, NOTESTEAD_RELEASES=on, release-please created v0.3.1', event: 'push', ref: mainRef, releasePlease: releaseCreated(), vars: releasesOn };
+export const releasePr: Scenario = { name: 'push to main, NOTESTEAD_RELEASES=on, release-please updated the release PR only', event: 'push', ref: mainRef, releasePlease: releasePrOnly, vars: releasesOn };
+// R-M5-S3 §0: before approval A6 the variable is unset, and a push to main (the merge of release.yml) runs neither release-please nor
+// the release job. The control is `positive`, the same push with the variable on.
+export const releasesUnset: Scenario[] = [
+	{ name: 'push to main, NOTESTEAD_RELEASES unset (release-please outputs forged)', event: 'push', ref: mainRef, releasePlease: releaseCreated(), vars: {} },
+	{ name: 'push to main, NOTESTEAD_RELEASES=off (release-please outputs forged)', event: 'push', ref: mainRef, releasePlease: releaseCreated(), vars: { NOTESTEAD_RELEASES: 'off' } },
+];
 // The dry runs: dispatched with dry_run true or left at its default, on main and on a story branch.
 export const dryRuns: Scenario[] = [
-	{ name: 'dispatch on main, dry_run: true', event: 'workflow_dispatch', ref: mainRef, inputs: { dry_run: true }, releasePlease: releaseCreated() },
-	{ name: 'dispatch on main, inputs left at their defaults', event: 'workflow_dispatch', ref: mainRef, inputs: {}, releasePlease: releaseCreated() },
-	{ name: 'dispatch on a story branch, dry_run: true', event: 'workflow_dispatch', ref: branchRef, inputs: { dry_run: true }, releasePlease: releaseCreated() },
+	{ name: 'dispatch on main, dry_run: true', event: 'workflow_dispatch', ref: mainRef, inputs: { dry_run: true }, releasePlease: releaseCreated(), vars: releasesOn },
+	{ name: 'dispatch on main, inputs left at their defaults', event: 'workflow_dispatch', ref: mainRef, inputs: {}, releasePlease: releaseCreated(), vars: releasesOn },
+	{ name: 'dispatch on a story branch, dry_run: true', event: 'workflow_dispatch', ref: branchRef, inputs: { dry_run: true }, releasePlease: releaseCreated(), vars: releasesOn },
 ];
 // Not dry runs, and still never a publish.
 export const neverPublish: Scenario[] = [
-	{ name: 'dispatch on a story branch, dry_run: false', event: 'workflow_dispatch', ref: branchRef, inputs: { dry_run: false }, releasePlease: releaseCreated() },
-	{ name: 'push to a story branch (release-please outputs forged)', event: 'push', ref: branchRef, releasePlease: releaseCreated() },
-	{ name: 'push of a tag v0.3.1', event: 'push', ref: 'refs/tags/v0.3.1', releasePlease: releaseCreated() },
-	{ name: 'pull request', event: 'pull_request', ref: 'refs/pull/1/merge', releasePlease: releaseCreated() },
+	{ name: 'dispatch on a story branch, dry_run: false', event: 'workflow_dispatch', ref: branchRef, inputs: { dry_run: false }, releasePlease: releaseCreated(), vars: releasesOn },
+	{ name: 'push to a story branch (release-please outputs forged)', event: 'push', ref: branchRef, releasePlease: releaseCreated(), vars: releasesOn },
+	{ name: 'push of a tag v0.3.1', event: 'push', ref: 'refs/tags/v0.3.1', releasePlease: releaseCreated(), vars: releasesOn },
+	{ name: 'pull request', event: 'pull_request', ref: 'refs/pull/1/merge', releasePlease: releaseCreated(), vars: releasesOn },
 ];
 
 const triggerMap = (w: Workflow): Record<string, unknown> => {
@@ -326,7 +336,7 @@ export const simulate = (w: Workflow, sc: Scenario): Simulation => {
 		const j = (w.jobs ?? {})[id];
 		const needs = needsOf(j);
 		const status: Status = { success: needs.every(n => needsCtx[n] !== undefined && (needsCtx[n] as { result: string }).result === 'success'), failure: false, cancelled: false };
-		const ctx: Record<string, Value> = { github, inputs, needs: Object.fromEntries(needs.map(n => [n, needsCtx[n] ?? { result: 'skipped', outputs: {} }])), vars: {}, secrets: {} };
+		const ctx: Record<string, Value> = { github, inputs, needs: Object.fromEntries(needs.map(n => [n, needsCtx[n] ?? { result: 'skipped', outputs: {} }])), vars: sc.vars, secrets: {} };
 		const ran = result.triggered && runsIf(j.if, ctx, status);
 		const outputs: Record<string, Value> = {};
 		if (ran && j.uses) for (const k of needRefs.get(id) ?? []) outputs[k] = `placeholder-${id}-${k}`;
@@ -468,6 +478,35 @@ export const dryRunFindings = (w: Workflow): Findings => {
 	return out;
 };
 
+// rw-gate (R-M5-S3 §0): with NOTESTEAD_RELEASES unset or not 'on', a push to main runs no release-please step, no environment job
+// and no publishing step. And each writing job carries the gate itself: its own `if:`, with every need succeeded and the outputs
+// it reads forged to "release created", is false without the variable and true with it.
+const forgedNeeds = (w: Workflow, j: Job): Record<string, Value> => {
+	const text = JSON.stringify(j);
+	const refs = referencedOutputs(text, /needs\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w.-]*)/g);
+	const created = releaseCreated();
+	return Object.fromEntries(needsOf(j).map(n => [n, { result: 'success', outputs: Object.fromEntries([...(refs.get(n) ?? [])].map(k => [k, created[k] ?? `placeholder-${n}-${k}`])) }]));
+};
+export const releaseGateFindings = (w: Workflow): Findings => {
+	const out: Findings = [];
+	for (const sc of releasesUnset) {
+		const o = outcome(w, sc);
+		for (const s of o.releasePleaseSteps) out.push(`rw-gate: [${sc.name}] runs release-please (${s})`);
+		for (const j of o.releaseJobs) out.push(`rw-gate: [${sc.name}] runs ${j}, a job in an environment`);
+		for (const s of o.publishingSteps) out.push(`rw-gate: [${sc.name}] runs ${s}`);
+	}
+	const rp = rpJobIds(w);
+	for (const [id, j] of jobs(w)) {
+		if (!rp.has(id) && environmentOf(j) === undefined) continue;
+		const github: Value = { event_name: 'push', ref: mainRef, ref_name: 'main', event: { inputs: null } };
+		const status: Status = { success: true, failure: false, cancelled: false };
+		const ctx = (vars: Record<string, string>): Record<string, Value> => ({ github, inputs: {}, needs: forgedNeeds(w, j), vars, secrets: {} });
+		if (runsIf(j.if, ctx({}), status)) out.push(`rw-gate: ${id} writes but its own if: holds without vars.NOTESTEAD_RELEASES == 'on'`);
+		if (!runsIf(j.if, ctx(releasesOn), status)) out.push(`rw-gate: control: ${id}'s own if: is false on a push to main with NOTESTEAD_RELEASES=on and a created release`);
+	}
+	return out;
+};
+
 // rw-dr2: the positive control. On a push to main where release-please created the release, the release-environment job runs and
 // its signing, npm publish and un-draft steps run, so the gates above are not "never".
 const undraft = (st: Step): boolean => /--draft=false\b|--draft\s+false\b|["']?draft["']?\s*:\s*false\b/.test(stepText(st));
@@ -501,11 +540,21 @@ export const dryRunCoverageFindings = (w: Workflow): Findings => {
 		['release:assets', st => /\brelease:assets\b/.test(runs(st))],
 		['release:npm-sbom', st => /\brelease:npm-sbom\b/.test(runs(st))],
 		['release:notes', st => /\brelease:notes\b/.test(runs(st))],
+		['release-please release-pr --dry-run (R-M5-S3 §2)', st => /\brelease-please(@\S+)?\s+release-pr\b[^\n]*--dry-run\b/.test(runs(st))],
 	];
 	for (const sc of dryRuns.slice(0, 1)) {
 		const sim = simulate(w, sc);
 		const ran = sim.steps.filter(s => s.ran);
 		for (const [what, f] of want) if (!ran.some(s => f(s.step))) out.push(`rw-dr3: [${sc.name}] no step runs ${what}`);
+		for (const sr of ran.filter(x => /\brelease-please(@\S+)?\s+release-pr\b[^\n]*--dry-run\b/.test(runs(x.step)))) {
+			const t = runs(sr.step);
+			const j = (w.jobs ?? {})[sr.job];
+			if (!/\brelease-please@\d+\.\d+\.\d+\b/.test(t)) out.push(`rw-dr3: ${where(sr.job, sr.step, sr.index)} runs release-please without an exact version (release-please@X.Y.Z)`);
+			if (!/GITHUB_STEP_SUMMARY/.test(t)) out.push(`rw-dr3: ${where(sr.job, sr.step, sr.index)} does not write the computed release notes to $GITHUB_STEP_SUMMARY`);
+			if (!/github\.token|secrets\.GITHUB_TOKEN/.test(stepText(sr.step))) out.push(`rw-dr3: ${where(sr.job, sr.step, sr.index)} is not given the job's GITHUB_TOKEN`);
+			const perms = permissionsOf(j);
+			if (perms.contents !== 'read' || perms['pull-requests'] !== 'read') out.push(`rw-dr3: ${sr.job} runs the release-please dry run without exactly contents: read and pull-requests: read (got ${JSON.stringify(j.permissions ?? null)})`);
+		}
 		const imageJobs = jobs(w).filter(([, j]) => j.uses === './.github/workflows/images.yml').map(([id]) => id);
 		if (imageJobs.length === 0) out.push('rw-dr3: no job calls ./.github/workflows/images.yml');
 		for (const id of imageJobs) if (!sim.jobs.get(id)?.ran) out.push(`rw-dr3: [${sc.name}] the image build ${id} does not run`);
@@ -524,13 +573,38 @@ export const concurrencyFindings = (w: Workflow): Findings => {
 	return out;
 };
 
-// rw-sec: keyless signing and trusted publishing need no stored secret; only GITHUB_TOKEN may be referenced.
-export const secretFindings = (text: string): Findings => {
+// rw-sec (R-M5-S3 §3): no secret but GITHUB_TOKEN, except the npm bootstrap token: secrets.NPM_BOOTSTRAP_TOKEN appears exactly once,
+// in the env of the one npm publish step of the release job (not the job's env), and the step uses it only if it is set (a shell
+// test of the variable it is mapped to).
+export const bootstrapSecret = 'NPM_BOOTSTRAP_TOKEN';
+export const secretFindings = (w: Workflow): Findings => {
 	const out: Findings = [];
-	for (const m of text.matchAll(/secrets\.([A-Za-z_][A-Za-z0-9_]*)/g)) if (m[1] !== 'GITHUB_TOKEN') out.push(`rw-sec: references secrets.${m[1]}`);
-	for (const m of text.matchAll(/secrets\[\s*['"]([^'"]+)['"]\s*\]/g)) if (m[1] !== 'GITHUB_TOKEN') out.push(`rw-sec: references secrets['${m[1]}']`);
-	if (/\b(NODE_AUTH_TOKEN|NPM_TOKEN|_authToken)\b/.test(text)) out.push('rw-sec: names an npm token (NODE_AUTH_TOKEN, NPM_TOKEN or _authToken); trusted publishing uses OIDC');
-	return [...new Set(out)];
+	const text = JSON.stringify(w);
+	const names = [...text.matchAll(/secrets\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m => m[1]).concat([...text.matchAll(/secrets\[\s*\\?['"]([^'"\\]+)\\?['"]\s*\]/g)].map(m => m[1]));
+	for (const n of new Set(names)) if (n !== 'GITHUB_TOKEN' && n !== bootstrapSecret) out.push(`rw-sec: references secrets.${n}`);
+	const count = names.filter(n => n === bootstrapSecret).length;
+	if (count !== 1) out.push(`rw-sec: secrets.${bootstrapSecret} appears ${count} times, not exactly once`);
+	if (/\$\{\{\s*secrets\s*\}\}|toJSON\(\s*secrets\s*\)|secrets\s*:\s*inherit/i.test(text)) out.push('rw-sec: the whole secrets context is used');
+	const holders: string[] = [];
+	for (const [id, j] of jobs(w)) {
+		if (JSON.stringify(j.env ?? {}).includes(bootstrapSecret)) out.push(`rw-sec: ${id} puts secrets.${bootstrapSecret} in the job env (every step would see it)`);
+		if (JSON.stringify(j.with ?? {}).includes(bootstrapSecret) || JSON.stringify(j.secrets ?? {}).includes(bootstrapSecret)) out.push(`rw-sec: ${id} passes secrets.${bootstrapSecret} to a called workflow`);
+		(j.steps ?? []).forEach((st, i) => {
+			const inEnv = Object.entries(st.env ?? {}).filter(([, v]) => String(v).includes(bootstrapSecret)).map(([k]) => k);
+			const elsewhere = `${st.run ?? ''}${JSON.stringify(st.with ?? {})}${String(st.if ?? '')}`.includes(bootstrapSecret);
+			if (inEnv.length === 0 && !elsewhere) return;
+			holders.push(where(id, st, i));
+			if (elsewhere) out.push(`rw-sec: ${where(id, st, i)} uses secrets.${bootstrapSecret} outside the step env (in run, with or if)`);
+			if (environmentOf(j) !== 'release') out.push(`rw-sec: ${where(id, st, i)} holds secrets.${bootstrapSecret} outside the release job`);
+			if (!/\bnpm\s+publish\b(?![^\n]*--dry-run)/.test(st.run ?? '')) out.push(`rw-sec: ${where(id, st, i)} holds secrets.${bootstrapSecret} but is not the npm publish step`);
+			for (const k of inEnv) {
+				const tested = new RegExp(`(-[nz]\\s+"?\\$\\{?${k}\\}?"?)|\\$\\{${k}:[-+]`).test(st.run ?? '');
+				if (!tested) out.push(`rw-sec: ${where(id, st, i)} maps the token to ${k} but never tests whether it is set (-n/-z "$${k}" or \${${k}:+…})`);
+			}
+		});
+	}
+	if (count === 1 && holders.length === 0) out.push(`rw-sec: secrets.${bootstrapSecret} is not in any step's env`);
+	return out;
 };
 
 const releaseSteps = (w: Workflow): { id: string; index: number; step: Step }[] =>
@@ -553,6 +627,13 @@ export const signingFindings = (w: Workflow, pinnedTools: Record<string, unknown
 		}
 	}
 	for (const img of ['notestead-web', 'notestead-headless']) if (!relText.includes(img)) out.push(`sg02: the release job never names ${img}`);
+	// R-M5-S3 §7: each image's pushed index digest is signed (the index holds the per-arch images and BuildKit's attestation manifests).
+	// Seam R10: the index digest is named as such (a variable or output whose name contains "index"), or a literal sha256.
+	const signLines = signs.flatMap(s => logicalLines(runs(s.step)).filter(l => /\bcosign\s+sign\b/.test(l)));
+	for (const img of ['notestead-web', 'notestead-headless']) {
+		const onIndex = signLines.some(l => new RegExp(`${img}@(sha256:[0-9a-f]{64}|[^\\s"']*index[^\\s"']*)`, 'i').test(l));
+		if (!onIndex) out.push(`sg02: no cosign sign on ${img}'s index digest (a ${img}@<index digest> reference; seam R10)`);
+	}
 	const attests = rs.filter(s => /^actions\/attest(-build-provenance)?@/.test(s.step.uses ?? ''));
 	if (attests.length === 0) out.push('sg03: no actions/attest-build-provenance step in the release job');
 	for (const s of attests) {

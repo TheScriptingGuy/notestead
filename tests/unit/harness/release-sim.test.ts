@@ -17,12 +17,16 @@
 //   hx-rs-n14 check:prepublish without --release-version (rw-ver).  hx-rs-n15 the images call without with.version (rw-ver).
 //   hx-rs-n16 a pull_request trigger (rw-on).          hx-rs-n17 the gate does not download the packed tarball (np04).
 //   hx-rs-n18 release:tags without the previous release (rw-tags).  hx-rs-n19 a dry run that skips the gate (rw-dr3).
+//   R-M5-S3: hx-rs-n20 NPM_BOOTSTRAP_TOKEN in the job env; hx-rs-n21 the token twice; hx-rs-n22 the token used without testing it is
+//   set; hx-rs-n23 release-please without the NOTESTEAD_RELEASES gate (rw-gate, the merge would open a PR); hx-rs-n24 the release job
+//   without its own gate; hx-rs-n25 cosign signs per-arch digests only (sg02); hx-rs-n26 the release-please CLI without --dry-run
+//   (rw-dr1); hx-rs-n27 the CLI dry run with pull-requests: write (rw-dr3, rw-dr1).
 import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, dryRuns, environmentFindings, npmFindings, outcome, parseWorkflow,
-	permissionFindings, pipelineFindings, publishingReasons, positive, positiveFindings, root, secretFindings, signingFindings, triggerFindings,
+	permissionFindings, pipelineFindings, publishingReasons, releaseGateFindings, positive, positiveFindings, root, secretFindings, signingFindings, triggerFindings,
 } from '../../support/releaseWorkflow.ts';
 import type { Job, Step, Workflow } from '../../support/releaseWorkflow.ts';
 
@@ -43,7 +47,7 @@ jobs:
 
 const all = (w: Workflow): string[] => [
 	...triggerFindings(w), ...permissionFindings(w), ...environmentFindings(w), ...dryRunFindings(w), ...positiveFindings(w),
-	...dryRunCoverageFindings(w), ...concurrencyFindings(w), ...secretFindings(JSON.stringify(w)), ...signingFindings(w, {}),
+	...dryRunCoverageFindings(w), ...concurrencyFindings(w), ...secretFindings(w), ...releaseGateFindings(w), ...signingFindings(w, {}),
 	...npmFindings(w), ...pipelineFindings(w, imagesFixture),
 ];
 const job = (w: Workflow, id: string): Job => (w.jobs ?? {})[id];
@@ -76,7 +80,7 @@ describe('hx-rs the release workflow simulation and rules', () => {
 			dryRan: dry.ranJobs.sort(), dryRelease: dry.releaseJobs, dryRp: dry.releasePleaseSteps.length, dryPub: dry.publishingSteps,
 		}).toEqual({
 			posRan: ['build-images', 'pack-mcp', 'plan', 'prepublish-gate', 'publish', 'release-please'], posRelease: ['publish'], posRp: 1,
-			dryRan: ['build-images', 'pack-mcp', 'plan', 'prepublish-gate'], dryRelease: [], dryRp: 0, dryPub: [],
+			dryRan: ['build-images', 'pack-mcp', 'plan', 'prepublish-gate', 'release-pr-dry-run'], dryRelease: [], dryRp: 0, dryPub: [],
 		});
 	});
 
@@ -102,6 +106,9 @@ describe('hx-rs the release workflow simulation and rules', () => {
 		['docker login ghcr.io', ['registry login']],
 		['git push origin v1', ['git push']],
 		['git tag v1', ['git tag']],
+		['npx --yes release-please@17.1.3 release-pr --dry-run --token "$T"', []],
+		['npx --yes release-please@17.1.3 release-pr --token "$T"', ['release-please CLI (opens PRs, creates releases)']],
+		['release-please github-release --token "$T"', ['release-please CLI (opens PRs, creates releases)']],
 	] as [string, string[]][])('hx-rs02 scanner: %s', (run, reasons) => {
 		expect(publishingReasons({ run: run.replace(/\\n/g, '\n') })).toEqual(reasons);
 	});
@@ -159,8 +166,8 @@ describe('hx-rs the release workflow simulation and rules', () => {
 
 	test('hx-rs-n7 an npm token secret', () => {
 		const f = mutated(w => { step(w, 'publish', /npm publish/).env = { NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}' }; });
-		expectRule(f, 'rw-sec', 'secrets.NPM_TOKEN');
-		expectRule(f, 'rw-sec', 'names an npm token');
+		expectRule(f, 'rw-sec', 'references secrets.NPM_TOKEN');
+		expectRule(f, 'rw-sec', 'appears 0 times');
 	});
 
 	test('hx-rs-n8 npm publish without provenance', () => {
@@ -221,5 +228,52 @@ describe('hx-rs the release workflow simulation and rules', () => {
 	test('hx-rs-n19 a dry run that skips the gate', () => {
 		const f = mutated(w => { job(w, 'prepublish-gate').if = "github.event_name == 'push'"; });
 		expectRule(f, 'rw-dr3', 'no step runs check:prepublish');
+	});
+
+	test('hx-rs-n20 the bootstrap token in the job env', () => {
+		const f = mutated(w => {
+			const st = step(w, 'publish', /npm publish/);
+			delete st.env;
+			job(w, 'publish').env = { NODE_AUTH_TOKEN: '${{ secrets.NPM_BOOTSTRAP_TOKEN }}' };
+		});
+		expectRule(f, 'rw-sec', 'in the job env');
+	});
+
+	test('hx-rs-n21 the bootstrap token twice', () => {
+		const f = mutated(w => { step(w, 'publish', /gh release upload/).env = { T: '${{ secrets.NPM_BOOTSTRAP_TOKEN }}' }; });
+		expectRule(f, 'rw-sec', 'appears 2 times');
+		expectRule(f, 'rw-sec', 'is not the npm publish step');
+	});
+
+	test('hx-rs-n22 the bootstrap token used without testing it is set', () => {
+		const f = mutated(w => { const st = step(w, 'publish', /npm publish/); st.run = (st.run ?? '').replace('if [ -z "$NODE_AUTH_TOKEN" ]; then unset NODE_AUTH_TOKEN; fi\n', ''); });
+		expectRule(f, 'rw-sec', 'never tests whether it is set');
+	});
+
+	test('hx-rs-n23 release-please without the NOTESTEAD_RELEASES gate', () => {
+		const f = mutated(w => { job(w, 'release-please').if = "github.event_name == 'push' && github.ref == 'refs/heads/main'"; });
+		expectRule(f, 'rw-gate', '[push to main, NOTESTEAD_RELEASES unset (release-please outputs forged)] runs release-please');
+		expectRule(f, 'rw-gate', 'release-please writes but its own if: holds without');
+	});
+
+	test('hx-rs-n24 the release job without its own gate', () => {
+		const f = mutated(w => { job(w, 'publish').if = "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true'"; });
+		expectRule(f, 'rw-gate', 'publish writes but its own if: holds without');
+	});
+
+	test('hx-rs-n25 cosign signs per-arch digests only', () => {
+		const f = mutated(w => { step(w, 'publish', /cosign sign/).run = 'cosign sign --yes "ghcr.io/thescriptingguy/notestead-web@${WEB_AMD64_DIGEST}"\ncosign sign --yes "ghcr.io/thescriptingguy/notestead-headless@${HEADLESS_INDEX_DIGEST}"\n'; });
+		expectRule(f, 'sg02', "no cosign sign on notestead-web's index digest");
+	});
+
+	test('hx-rs-n26 the release-please CLI without --dry-run', () => {
+		const f = mutated(w => { const st = step(w, 'release-pr-dry-run', /release-please@/); st.run = (st.run ?? '').replace(' --dry-run', ''); });
+		expectRule(f, 'rw-dr1', 'release-please CLI');
+	});
+
+	test('hx-rs-n27 the CLI dry run with pull-requests: write', () => {
+		const f = mutated(w => { job(w, 'release-pr-dry-run').permissions = { contents: 'read', 'pull-requests': 'write' }; });
+		expectRule(f, 'rw-dr3', 'without exactly contents: read and pull-requests: read');
+		expectRule(f, 'rw-dr1', 'runs release-pr-dry-run with write permissions');
 	});
 });

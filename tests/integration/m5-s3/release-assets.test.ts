@@ -1,12 +1,12 @@
 // M5-AC6 release assets and notes (docs/test-plans/M5-S3.md as, nt rows; M5.md M5-AC6 "a GitHub Release with the bundle tarball,
 // SHA256SUMS, the SBOM and the source offer"; ADR-0006 asset name `notestead-web-bundle-X.Y.Z-joplin<web tag>.tar.zst`, renamed at
-// upload before computing the release SHA256SUMS (R-M5-S1 §8); channels.md §6 "Release notes always carry one line naming the
+// upload before computing the release SHA256SUMS (R-M5-S1 §8; R-M5-S3 §4: the web tag without its v); channels.md §6 "Release notes always carry one line naming the
 // upstream versions"; M5-S4 review C3: the rollback runbook pins the digests the release notes list).
 // Seam R4: corepack yarn release:assets --version <V> --commit <40-hex> --bundle <web-bundle-<web tag>.tar.zst> --out <dir> [--asset <file>]…
 //   writes into <dir>: the bundle renamed (same bytes), each --asset by its base name, SOURCE.md, and SHA256SUMS over all of them.
 // Seam R5: corepack yarn release:notes --version <V> --digest web=sha256:<64 hex> --digest headless=sha256:<64 hex> [--pin <file>]
 //   prints the Markdown the release job appends to release-please's notes.
-//   as01 the bundle is renamed to notestead-web-bundle-0.3.1-joplin<web tag>.tar.zst, bytes unchanged; the build name is gone.
+//   as01 the bundle is renamed to notestead-web-bundle-0.3.1-joplin3.7.21.tar.zst (no v), bytes unchanged; the build name is gone.
 //   as02 SHA256SUMS lists every other file in <dir> once, sorted by name, and `sha256sum -c` (coreutils, independent) accepts it.
 //   as03 SOURCE.md is the AGPL source offer: our canonical repository, the full release commit, tag vV, AGPL-3.0-or-later, the
 //        unofficial notice, and the upstream repository with the pinned commit.
@@ -25,7 +25,8 @@ import { repo, runRelease, shown } from '../../support/releaseCli.ts';
 const s = scratch('m5s3-assets');
 const commit = fakeCommit('m5s3-assets');
 const version = '0.3.1';
-const releaseName = `notestead-web-bundle-${version}-joplin${pin.web.tag}.tar.zst`;
+// R-M5-S3 §4: the web tag without its v (v3.7.21 → joplin3.7.21).
+const releaseName = `notestead-web-bundle-${version}-joplin${pin.web.tag.replace(/^v/, '')}.tar.zst`;
 const digest = (seed: string): string => `sha256:${sha256(seed)}`;
 
 const bundle = makeBundle(s, { commit });
@@ -46,7 +47,8 @@ describe('M5-S3 release assets and notes', () => {
 	afterAll(() => s.cleanup());
 
 	describe('release:assets (M5-AC6)', () => {
-		test('as01 the bundle is renamed, bytes unchanged', () => {
+		test('as01 the bundle is renamed (joplin3.7.21, no v), bytes unchanged', () => {
+			expect(releaseName).toBe('notestead-web-bundle-0.3.1-joplin3.7.21.tar.zst');
 			const out = assets();
 			expect({
 				renamed: existsSync(join(out, releaseName)) ? sha256(readFileSync(join(out, releaseName))) : 'missing',

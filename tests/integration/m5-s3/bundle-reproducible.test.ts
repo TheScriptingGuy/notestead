@@ -7,9 +7,11 @@
 //   rb01 two packagings of the same content give byte-identical tarballs and identical SHA256SUMS and bundle-manifest.json.
 //   rb-n1 NEG (the AC's): one file's mtime changed, nothing else: the same bytes.
 //   rb-c1 control: one byte of one file changed gives different bytes (the equality above is not vacuous).
+//   rb03 (R-M5-S3 §6) with SOURCE_DATE_EPOCH=1767225600 (the release sets it to the commit's committer time), every entry's mtime is
+//        1767225600; rb03-u with it unset (a dev build), every mtime is 0, never the clock.
 //   rb02 the tar: regular files only, names in byte order, one mtime for every entry, uid and gid 0, empty uname and gname, modes
 //        0644/0755, no pax global header and no pax key but path/linkpath/size (so no atime, ctime, mtime, xattr or sparse key).
-import { afterAll, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -62,6 +64,13 @@ const y2001 = Date.UTC(2001, 0, 1) / 1000;
 const recent = Math.floor(Date.now() / 1000) - 3600;
 
 describe('M5-AC6 reproducible bundle tarball', () => {
+	// Each row decides SOURCE_DATE_EPOCH itself: unset unless it sets it, restored afterwards.
+	const saved = process.env.SOURCE_DATE_EPOCH;
+	beforeEach(() => { delete process.env.SOURCE_DATE_EPOCH; });
+	afterEach(() => {
+		if (saved === undefined) delete process.env.SOURCE_DATE_EPOCH;
+		else process.env.SOURCE_DATE_EPOCH = saved;
+	});
 	afterAll(() => rmSync(base, { recursive: true, force: true }));
 	test('rb01 the same content packaged twice gives the same bytes', async () => {
 		const a = await pack(makeDist({ mtime: () => y2001 }));
@@ -116,5 +125,17 @@ describe('M5-AC6 reproducible bundle tarball', () => {
 			globalHeaders: 0,
 			paxKeys: [],
 		});
+	});
+
+	const mtimesOf = (tar: Buffer): number[] => [...new Set(tarRecords(tar).entries.map(e => tarNumber(e.header.subarray(136, 148))))];
+	test('rb03 every mtime is SOURCE_DATE_EPOCH', async () => {
+		process.env.SOURCE_DATE_EPOCH = '1767225600';
+		const { tar } = await pack(makeDist({ mtime: p => recent + p.length + 0.25 }));
+		expect(mtimesOf(tar)).toEqual([1767225600]);
+	});
+
+	test('rb03-u without SOURCE_DATE_EPOCH every mtime is 0, never the clock', async () => {
+		const { tar } = await pack(makeDist({ mtime: p => recent + p.length + 0.25 }));
+		expect(mtimesOf(tar)).toEqual([0]);
 	});
 });
