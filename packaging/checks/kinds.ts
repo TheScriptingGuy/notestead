@@ -21,6 +21,8 @@ export interface Context {
 	// Upstream sha256 -> upstream path; absent when the upstream could not be read (then `upstreamError` says why, and (a) fails).
 	upstream?: Map<string, string>;
 	upstreamError?: string;
+	// M5-S3: the release's version; every artifact must carry it (M5-AC6 (version)).
+	releaseVersion?: string;
 }
 
 const small = 1024 * 1024;
@@ -30,6 +32,10 @@ const imageLicense = 'licenses/LICENSE';
 const rulesA = (ctx: Context, findings: Findings, where: string, file: FileSummary, layer?: Layer): void => {
 	const hit = ctx.upstream?.get(file.sha256);
 	if (hit !== undefined) findings.ac1('a', `${where}${file.path} is byte-identical to the upstream file ${hit}${layer ? ` (layer ${layer.digest})` : ''}`);
+};
+
+const versionFinding = (ctx: Context, findings: Findings, where: string, actual: string | undefined): void => {
+	if (ctx.releaseVersion !== undefined && actual !== ctx.releaseVersion) findings.version(`${where} is ${JSON.stringify(actual ?? null)}, the release is ${JSON.stringify(ctx.releaseVersion)}`);
 };
 
 const upstreamFinding = (ctx: Context, findings: Findings): void => {
@@ -60,6 +66,7 @@ export const checkNpm = async (path: string, ctx: Context): Promise<Findings> =>
 	const manifestFile = byPath.get('package/package.json');
 	if (!manifestFile?.content) throw new UsageError(`${path} has no package/package.json: it is not an npm tarball`);
 	const manifest = JSON.parse(manifestFile.content.toString('utf8')) as Manifest;
+	versionFinding(ctx, findings, 'the npm manifest package/package.json version', (manifest as { version?: string }).version);
 	licenseFinding(ctx, findings, 'package/LICENSE', byPath.get('package/LICENSE')?.sha256);
 	const readme = [...byPath.values()].find(f => /^package\/readme(?:\.[a-z]+)?$/i.test(f.path));
 	if (!readme?.content) findings.ac1('c', 'package/README.md is missing, so the unofficial notice is not in the README');
@@ -138,6 +145,7 @@ export const checkWebImage = async (archive: string, bundle: string, ctx: Contex
 	if (facts && !facts.linksNotices) findings.ac1('e', `${webRoot}/source.html does not link ${noticesFile}`);
 	for (const key of merged.keys()) if (basename(key) === devMarkerFile) findings.ac2('dev-build', `the image carries ${key}: a dist re-overlaid for development, not a release build`);
 	checkLabels(findings, image.labels, ctx.pin);
+	versionFinding(ctx, findings, 'the label org.opencontainers.image.version', image.labels['org.opencontainers.image.version']);
 	const revision = image.labels['org.opencontainers.image.revision'];
 	if (revision !== undefined && revision !== '' && !isFullSha(revision)) findings.ac2('full-sha', `label org.opencontainers.image.revision ${JSON.stringify(revision)} is not a full 40-hex SHA`);
 	manifestRules(findings, manifest, facts, `${webRoot}/source.html`, revision || undefined);
@@ -148,12 +156,24 @@ export const checkHeadlessImage = async (archive: string, ctx: Context): Promise
 	const findings = new Findings();
 	upstreamFinding(ctx, findings);
 	const image = openOci(archive);
-	const merged = await scanLayers(image, () => false, (layer, file) => rulesA(ctx, findings, '', file, layer));
+	const mcpManifest = 'app/packages/mcp/package.json';
+	const merged = await scanLayers(image, p => p === mcpManifest, (layer, file) => rulesA(ctx, findings, '', file, layer));
 	licenseFinding(ctx, findings, imageLicense, merged.get(imageLicense)?.sha256);
 	const description = image.labels['org.opencontainers.image.description'];
 	if (description !== undefined && description.trim() !== '' && !hasNotice(description)) findings.ac1('c', 'label org.opencontainers.image.description has no "unofficial, not affiliated with Joplin / JOPLIN SAS" notice');
 	referenceFinding(findings, image.ref);
 	checkLabels(findings, image.labels, ctx.pin);
+	if (ctx.releaseVersion !== undefined) {
+		versionFinding(ctx, findings, 'the label org.opencontainers.image.version', image.labels['org.opencontainers.image.version']);
+		const raw = merged.get(mcpManifest)?.content?.toString('utf8');
+		let actual: string | undefined;
+		try {
+			actual = raw === undefined ? undefined : (JSON.parse(raw) as { version?: string }).version;
+		} catch {
+			actual = undefined;
+		}
+		versionFinding(ctx, findings, `${mcpManifest} version (the HTTP MCP serverInfo.version)`, actual);
+	}
 	const revision = image.labels['org.opencontainers.image.revision'];
 	if (revision !== undefined && revision !== '' && !isFullSha(revision)) findings.ac2('full-sha', `label org.opencontainers.image.revision ${JSON.stringify(revision)} is not a full 40-hex SHA`);
 	return findings;

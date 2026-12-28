@@ -5,13 +5,13 @@
 // be read: rule (a) never skips). Exit 64: a wrong call. It imports nothing from tests/ or packages/; Node's type stripping runs it.
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { UsageError, readPin, repoLicenseSha, repoRoot } from './common.ts';
+import { UsageError, isReleaseVersion, readPin, repoLicenseSha, repoRoot } from './common.ts';
 import { checkBundle, checkHeadlessImage, checkNpm, checkWebImage } from './kinds.ts';
 import type { Context } from './kinds.ts';
 import { UpstreamError, overlayPaths, readOverlayRules, upstreamHashes } from './upstream.ts';
 
 const kinds = ['npm', 'bundle', 'web-image', 'headless-image'];
-const usage = `usage: corepack yarn check:prepublish <${kinds.join('|')}> <path> [--bundle <tar.zst>] [--upstream-repo <git URL or repository> --upstream-commit <sha>]
+const usage = `usage: corepack yarn check:prepublish <${kinds.join('|')}> <path> [--bundle <tar.zst>] [--upstream-repo <git URL or repository> --upstream-commit <sha>] [--release-version <X.Y.Z|X.Y.Z-rc.N>]
   npm <tgz>                    the npm tarball
   bundle <tar.zst>             the web bundle (bundle-manifest.json sits beside it)
   web-image <oci-archive>      a \`podman save --format oci-archive\` file; --bundle <tar.zst> is required
@@ -23,6 +23,7 @@ interface Args {
 	bundle?: string;
 	upstreamRepo?: string;
 	upstreamCommit?: string;
+	releaseVersion?: string;
 }
 
 const parse = (argv: string[]): Args => {
@@ -30,7 +31,7 @@ const parse = (argv: string[]): Args => {
 	const flags: Record<string, string> = {};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
-		if (a === '--bundle' || a === '--upstream-repo' || a === '--upstream-commit') {
+		if (a === '--bundle' || a === '--upstream-repo' || a === '--upstream-commit' || a === '--release-version') {
 			const value = argv[i + 1];
 			if (value === undefined || value.startsWith('--')) throw new UsageError(`${a} needs a value`);
 			flags[a] = value;
@@ -48,7 +49,9 @@ const parse = (argv: string[]): Args => {
 		if (flags['--bundle'] === undefined) throw new UsageError('web-image needs --bundle <tar.zst>: rule M5-AC2 compares the image with its bundle');
 		if (!existsSync(flags['--bundle'])) throw new UsageError(`--bundle ${flags['--bundle']} does not exist`);
 	}
-	return { kind, path: resolve(path), bundle: flags['--bundle'] && resolve(flags['--bundle']), upstreamRepo: flags['--upstream-repo'], upstreamCommit: flags['--upstream-commit'] };
+	const releaseVersion = flags['--release-version'];
+	if (releaseVersion !== undefined && !isReleaseVersion(releaseVersion)) throw new UsageError(`--release-version ${JSON.stringify(releaseVersion)} is not a release version (X.Y.Z or X.Y.Z-rc.N; a dev version or a v prefix is refused)`);
+	return { kind, path: resolve(path), bundle: flags['--bundle'] && resolve(flags['--bundle']), upstreamRepo: flags['--upstream-repo'], upstreamCommit: flags['--upstream-commit'], releaseVersion };
 };
 
 const main = async (argv: string[]): Promise<number> => {
@@ -61,7 +64,7 @@ const main = async (argv: string[]): Promise<number> => {
 		return 64;
 	}
 	const pin = readPin();
-	const ctx: Context = { root: repoRoot, pin, licenseSha: repoLicenseSha() };
+	const ctx: Context = { root: repoRoot, pin, licenseSha: repoLicenseSha(), ...(args.releaseVersion === undefined ? {} : { releaseVersion: args.releaseVersion }) };
 	try {
 		ctx.upstream = await upstreamHashes({ repo: args.upstreamRepo ?? pin.web.repo, commit: args.upstreamCommit ?? pin.web.commit }, overlayPaths(readOverlayRules(repoRoot)));
 	} catch (error) {

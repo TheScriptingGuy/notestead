@@ -36,7 +36,7 @@ for (let i = 1; i < argv.length; i++) {
 	else fail(`unexpected argument ${JSON.stringify(a)}`);
 }
 
-const { args, dirty } = buildArgs(kind, flags.get('--version'));
+const { args, dirty } = buildArgs(kind, flags.get('--version') || undefined);
 if (flags.has('--print-build-args')) {
 	for (const [name, value] of Object.entries(args)) process.stdout.write(`${name}=${value}\n`);
 	process.exit(0);
