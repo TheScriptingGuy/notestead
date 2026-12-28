@@ -22,8 +22,10 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 		// M5-S4 VERIFY: the contract run's own dns-watch image (lazy, shared with dns-watch.test.ts and silence.test.ts) is taken
 		// before the stack starts; the stack must leave it in place (its teardown removes only what it built itself).
 		const runDnsWatch = dnsWatchImage();
-		const saved = { web: process.env.NOTESTEAD_WEB_IMAGE, headless: process.env.NOTESTEAD_HEADLESS_IMAGE, device: process.env.NOTESTEAD_DEVICE_IMAGE };
+		const saved = { web: process.env.NOTESTEAD_WEB_IMAGE, headless: process.env.NOTESTEAD_HEADLESS_IMAGE, device: process.env.NOTESTEAD_DEVICE_IMAGE, dnsWatch: process.env.NOTESTEAD_DNS_WATCH_IMAGE };
 		process.env.NOTESTEAD_WEB_IMAGE = webImageInfo().image;
+		// The stack uses the run's image as prebuilt, so it neither builds the tag again nor removes it at down.
+		process.env.NOTESTEAD_DNS_WATCH_IMAGE = runDnsWatch;
 		process.env.NOTESTEAD_HEADLESS_IMAGE = 'localhost/notestead-unused:headless';
 		process.env.NOTESTEAD_DEVICE_IMAGE = 'localhost/notestead-unused:device';
 		const logsDir = join(repoRoot, 'test-results', 'contract', 'dns-2', 'stack-probe');
@@ -82,7 +84,7 @@ describe('dns2-s1 the compose stack carries dns-watch', () => {
 			expect(stacks[0].eventsTail).toBe('complete');
 		} finally {
 			if (!downed) await downStack(state);
-			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device]] as const) {
+			for (const [key, value] of [['NOTESTEAD_WEB_IMAGE', saved.web], ['NOTESTEAD_HEADLESS_IMAGE', saved.headless], ['NOTESTEAD_DEVICE_IMAGE', saved.device], ['NOTESTEAD_DNS_WATCH_IMAGE', saved.dnsWatch]] as const) {
 				if (value === undefined) delete process.env[key];
 				else process.env[key] = value;
 			}

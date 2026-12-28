@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startEventLog } from '../../stack/podmanEvents.ts';
+import type { EventLog } from '../../stack/podmanEvents.ts';
 import { buildReport, findStalls, parseProbeLog } from '../../support/dnsTimeline.ts';
 import type { PodmanEvent } from '../../support/dnsTimeline.ts';
 import { baseResolvConf, sinkQueries, startSink, writeResolvVariants } from '../support/dns.ts';
@@ -36,6 +37,18 @@ const readEvents = (file: string): (PodmanEvent & { unparsed?: boolean })[] => r
 const reportOf = (name: string, eventsFile: string, label: string) => buildReport([{ runner: 'local', stack: label, probe: probeLog(name), events: readFileSync(eventsFile, 'utf8'), caddy: '' }]).runners.local;
 
 describe('DNS2-AC2 the dns-watch probe and the events log', () => {
+	// M5-S4 VERIFY: every `podman events` child this file starts is stopped at the end, also when a step before its own stop() threw
+	// (a failed beforeAll left one running, and Jest never exited). stopSync is idempotent.
+	const openEventLogs: EventLog[] = [];
+	const eventLog = (...args: Parameters<typeof startEventLog>): EventLog => {
+		const log = startEventLog(...args);
+		openEventLogs.push(log);
+		return log;
+	};
+	afterAll(() => {
+		for (const log of openEventLogs.splice(0)) log.stopSync();
+	});
+
 	describe('dns2-c0 dns2-c1 the probe on two networks, no fault', () => {
 		let stack: Stack;
 		let second: string;
@@ -52,7 +65,7 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 			podman(['network', 'create', '--internal', '--subnet', `${prefix}.0/24`, '--label', `${testLabel}=contract`, '--label', `${runLabel}=${runId()}`, second]);
 			startTarget(stack);
 			base = resolvBaseFor(stack, [stack.net, second]);
-			const events = startEventLog(join(stack.logsDir, 'events'));
+			const events = eventLog(join(stack.logsDir, 'events'));
 			probe = startDnsWatch(stack, { role: 'probe', host: 40, networks: [stack.net, second] });
 			await waitForSamples(probe, `ns=${nameservers(base)[0]},q=ip`, 40, { timeoutMs: minute });
 			for (const ns of nameservers(base)) {
@@ -117,7 +130,7 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 		test('dns2-c2 a silent first nameserver: an episode on the sink\'s series only, started by the probe\'s own container start', async () => {
 			const sinkSeries = `ns=${sink.ip},q=ip`;
 			const before = sinkQueries(sink.name);
-			const events = startEventLog(join(stack.logsDir, 'events-c2'));
+			const events = eventLog(join(stack.logsDir, 'events-c2'));
 			const probe = startDnsWatch(stack, { role: 'probe-first', host: 41, networks: [stack.net], resolvConf: variants.sinkFirst });
 			const log = await waitForSamples(probe, sinkSeries, 4, { timeoutMs: minute });
 			const eventsFile = await events.stop();
@@ -147,7 +160,7 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 		test('dns2-c3 a silent only nameserver: the episode is all-ns and the default resolver fails at the 10 s cut', async () => {
 			const sinkSeries = `ns=${sink.ip},q=ip`;
 			const before = sinkQueries(sink.name);
-			const events = startEventLog(join(stack.logsDir, 'events-c3'));
+			const events = eventLog(join(stack.logsDir, 'events-c3'));
 			const probe = startDnsWatch(stack, { role: 'probe-only', host: 42, networks: [stack.net], resolvConf: variants.sinkOnly });
 			const log = await waitForSamples(probe, 'resolv,q=ip', 4, { timeoutMs: minute });
 			const eventsFile = await events.stop();
@@ -181,7 +194,7 @@ describe('DNS2-AC2 the dns-watch probe and the events log', () => {
 			mkdirSync(stack.logsDir, { recursive: true });
 			const workDir = mkdtempSync(join(tmpdir(), 'nst-dns2-c4-'));
 			const logsDir = join(stack.logsDir, 'events-c4');
-			const events = startEventLog(logsDir, { workDir });
+			const events = eventLog(logsDir, { workDir });
 			const began = Date.now();
 			const labelled = startContainer(stack, { role: 'target', host: 30, image: nodeImage, command: ['node', '-e', 'console.log(Date.now()); setInterval(() => {}, 1 << 30)'] });
 			podman(['network', 'connect', second, labelled]);
