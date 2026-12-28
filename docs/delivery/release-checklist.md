@@ -9,9 +9,9 @@ The workflow is `.github/workflows/release.yml`; the design is in `docs/delivery
 - [ ] A1: the EUIPO TMview (or WIPO) check for "Notestead", classes 9 and 42, is done and clean (a hard precondition, ADR-0010).
 - [ ] A2: the trademark review of the upstream Joplin Cloud logo in the sync wizard (L21, nominative use) is done.
 - [ ] A5: the npm and Docker Hub accounts `thescriptingguy` are the user's, with 2FA on.
-- [ ] A6: Actions settings: allowed actions, read-only default token, "allow Actions to create PRs" (release-please). Then the repository variable `NOTESTEAD_RELEASES` is set to `on`. Until then a push to `main` runs neither release-please nor the publish job.
+- [ ] A6: Actions settings: allowed actions, read-only default token, "allow Actions to create PRs" (release-please). The release switch is not set here: it comes with A8.
 - [ ] A7: rulesets (branch and `v*` tag protection) and the security settings (secret scanning, push protection, private vulnerability reporting).
-- [ ] A8: the `release` environment (required reviewer: the user; deployment branch `main`) and immutable releases are on.
+- [ ] A8: the `release` environment is created with its required reviewer (the user; deployment branch `main`), and immutable releases are on. Only then is the repository variable `NOTESTEAD_RELEASES` set to `on` (release-please runs on pushes to `main` and `publish` may run; until then neither does).
 - [ ] A9: the user approves the first real run, `v0.1.0-rc.1`, in the `release` environment. It writes permanent public transparency-log entries (cosign, Rekor) and attestations naming the repository and the workflow.
 
 ## After the rc: the order to 0.1.0 (ADR-0006 R-M5-S3 addendum 1)
@@ -51,5 +51,5 @@ a write permission, uses the `release` environment, signs, or pushes. Run it bef
 
 | Variable | Value | Effect |
 |---|---|---|
-| `NOTESTEAD_RELEASES` | `on` | release-please runs on pushes to `main`, and `publish` may run (A6). Unset or anything else: neither does. |
+| `NOTESTEAD_RELEASES` | `on` | release-please runs on pushes to `main`, and `publish` may run (set after A8 creates the `release` environment with its required reviewer). Unset or anything else: neither does. |
 | `NOTESTEAD_NPM` | `on` | `publish` also runs `npm publish` (its step exits early otherwise) (set with A13, together with the bootstrap token; later also guards the MCP Registry step). Without it the rc run publishes GitHub Releases and GHCR only. |

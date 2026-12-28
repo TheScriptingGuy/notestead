@@ -334,29 +334,24 @@ jobs:
         with:
           cosign-release: v2.6.6
 
-      # Every manifest of the archive (the per-arch images and BuildKit's attestation manifests) goes to GHCR with its digest kept, under
-      # every tag of the plan (R-M5-S3 §7: --all and --preserve-digests).
+      # Every manifest of the archive (the per-arch images and BuildKit's attestation manifests) goes to GHCR with its digest kept. Only the
+      # exact version tag is pushed here: it is signed and attested first, and the floating tags follow (review r1 C3, seam R11).
       - id: push
-        name: Push both images to GHCR (all tags, digests preserved)
+        name: Push the exact version tag of both images to GHCR (digests preserved)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          IMAGE_TAGS: ${{ needs.plan.outputs.image_tags }}
         run: |
           set -euo pipefail
           printf '%s' "$GITHUB_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           for kind in web headless; do
             archive=$(ls "$RUNNER_TEMP"/release/index/image-"${kind}"-index/"${kind}".index.oci.tar)
-            for tag in $(jq -r '.[]' <<<"$IMAGE_TAGS"); do
-              skopeo copy --all --preserve-digests "oci-archive:${archive}" "docker://ghcr.io/thescriptingguy/notestead-${kind}:${tag}"
-            done
+            skopeo copy --all --preserve-digests "oci-archive:${archive}" "docker://ghcr.io/thescriptingguy/notestead-${kind}:${VERSION}"
           done
 
       - name: The registry holds the digests the gate computed
-        env:
-          IMAGE_TAGS: ${{ needs.plan.outputs.image_tags }}
         run: |
           set -euo pipefail
-          first=$(jq -r '.[0]' <<<"$IMAGE_TAGS")
+          first="$VERSION"
           for kind in web headless; do
             expected="WEB_INDEX_DIGEST"; [ "$kind" = headless ] && expected="HEADLESS_INDEX_DIGEST"
             actual="sha256:$(skopeo inspect --raw "docker://ghcr.io/thescriptingguy/notestead-${kind}:${first}" | sha256sum | cut -d' ' -f1)"
@@ -383,6 +378,30 @@ jobs:
           subject-digest: ${{ needs.prepublish-gate.outputs.headless_index_digest }}
           push-to-registry: true
 
+      # The floating tags (latest, X.Y, joplinX.Y, ...) point at the digest that was just signed and attested (review r1 C3).
+      - name: Push the floating tags of both images (copied from the signed exact tag)
+        env:
+          IMAGE_TAGS: ${{ needs.plan.outputs.image_tags }}
+        run: |
+          set -euo pipefail
+          for kind in web headless; do
+            for tag in $(jq -r '.[]' <<<"$IMAGE_TAGS"); do
+              if [ "$tag" = "$VERSION" ]; then continue; fi
+              skopeo copy --all --preserve-digests "docker://ghcr.io/thescriptingguy/notestead-${kind}:${VERSION}" "docker://ghcr.io/thescriptingguy/notestead-${kind}:${tag}"
+            done
+          done
+
+      # Verify what was just signed and attested, by index digest, before anything is published (review r1 C4, seam R12). A failure fails the run.
+      - name: Verify the signatures and attestations of both images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" --certificate-oidc-issuer https://token.actions.githubusercontent.com "ghcr.io/thescriptingguy/notestead-web@${WEB_INDEX_DIGEST}"
+          cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" --certificate-oidc-issuer https://token.actions.githubusercontent.com "ghcr.io/thescriptingguy/notestead-headless@${HEADLESS_INDEX_DIGEST}"
+          gh attestation verify "oci://ghcr.io/thescriptingguy/notestead-web@${WEB_INDEX_DIGEST}" -R "$GITHUB_REPOSITORY"
+          gh attestation verify "oci://ghcr.io/thescriptingguy/notestead-headless@${HEADLESS_INDEX_DIGEST}" -R "$GITHUB_REPOSITORY"
+
       # The assets go to the DRAFT release release-please created; it is published last (immutable releases: draft, upload, publish).
       - name: Upload the assets to the draft release
         env:
@@ -397,7 +416,7 @@ jobs:
       - name: Publish notestead-mcp to npm (provenance)
         env:
           NPM_ENABLED: ${{ vars.NOTESTEAD_NPM }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ vars.NOTESTEAD_NPM == 'on' && secrets.NPM_BOOTSTRAP_TOKEN || '' }}
           NPM_DIST_TAG: ${{ needs.plan.outputs.npm_dist_tag }}
         run: |
           set -euo pipefail
