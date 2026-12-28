@@ -36,7 +36,7 @@ Neither the web app (upstream's web build, which turns location tracking off) no
 The browser needs a secure context (HTTPS, or `localhost`). Phones do not trust a private CA unless you install it on each device, so use one of these.
 
 ### Cloudflare Tunnel (default)
-`podman compose --profile tunnel up -d` starts `cloudflared`, a remotely managed tunnel, pinned by digest. It sits on `frontend` at `CLOUDFLARED_ADDRESS`, never on `backend`, and reads its token from the secret `cf_tunnel_token` (`TUNNEL_TOKEN_FILE`). `web` trusts that address (and only that address) for the client IP, through `TRUSTED_PROXIES` and `CLIENT_IP_HEADER=CF-Connecting-IP`.
+`podman compose -f compose.yaml -f compose.e2ee.yaml --profile tunnel up -d` starts `cloudflared` (an account without E2EE drops `compose.e2ee.yaml`, as in the quick start), a remotely managed tunnel, pinned by digest. It sits on `frontend` at `CLOUDFLARED_ADDRESS`, never on `backend`, and reads its token from the secret `cf_tunnel_token` (`TUNNEL_TOKEN_FILE`). `web` trusts that address (and only that address) for the client IP, through `TRUSTED_PROXIES` and `CLIENT_IP_HEADER=CF-Connecting-IP`.
 
 1. In Cloudflare Zero Trust, create a tunnel and copy its token into `secrets/cf_tunnel_token`.
 2. Add a public hostname for the tunnel (`notes.example.com`) and set its service to `http://<WEB_FRONTEND_ADDRESS>:8080`: the address, `198.18.241.5` unless you changed it. The address works on every podman version.
@@ -78,7 +78,7 @@ Use this to go back to the previous release after a bad upgrade. Keep the old im
 2. In the web app, sync and wait for it to finish.
 3. Stop the stack: `podman compose down` (the volume stays).
 4. **Profile snapshot restore.** When a newer Joplin CLI first starts, it may migrate the profile one way, so the headless image writes a snapshot of the profile before that happens, `/data/snapshots/profile-<old>-<time>.tar.zst`. Restore the newest snapshot with the block in [`packages/headless/README.md`](../packages/headless/README.md#profile-snapshots-and-rollback-adr-0005-r-s7) ("Restore"), run in a one-off container of the **old** headless image with the volume mounted. If the CLI version did not change between the two releases there is no snapshot and nothing to restore.
-5. `podman compose up -d` with the pinned old digests.
+5. Start it again with the same `-f` files as always (`podman compose -f compose.yaml -f compose.e2ee.yaml up -d`, plus `compose.mcp.yaml` and `--profile tunnel` if you use them; an account without E2EE drops `compose.e2ee.yaml`) with the pinned old digests.
 6. In the browser: close all tabs of the app, delete the site data for the app's address (browser settings, "clear site data"), open the app, sign in, enter the master password and sync. The notes download again; this is a re-sync. Unsynced offline edits, the saved master password entry and installed plugins are lost.
 7. The fresh browser profile adds the welcome notebook again (see [First login](web/README.md#first-login)); delete the extras.
 
