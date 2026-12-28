@@ -70,7 +70,10 @@ test('M5-AC9 the rollback runbook, B back to A by digest: snapshot restore, then
 	// Runbook step 1's own command.
 	const digestOf = (image: string): string => must(['image', 'inspect', '--format', '{{.Digest}}', image]).trim();
 	const pinned = (image: string): string => `${image.replace(/:[^/:]+$/, '')}@${digestOf(image)}`;
-	const runningDigest = (container: string): string => must(['inspect', '--format', '{{.ImageDigest}}', container]).trim();
+	// Which build a container runs, by image ID: for an image loaded from an OCI archive a container's .ImageDigest is the index digest,
+	// while step 1's `{{.Digest}}` is the manifest's, so the two digests differ for the same image.
+	const runningImage = (container: string): string => must(['inspect', '--format', '{{.Image}}', container]).trim();
+	const imageId = (image: string): string => must(['image', 'inspect', '--format', '{{.Id}}', image]).trim();
 	const idOf = (container: string): string => must(['inspect', '--format', '{{.Id}}', container]).trim();
 	const healthz = (container: string): { status?: number; state?: string; reason?: string; lastSync?: string } => {
 		const script = 'fetch("http://127.0.0.1:8090/healthz",{signal:AbortSignal.timeout(10000)}).then(async r=>console.log(JSON.stringify({status:r.status,body:await r.text()}))).catch(()=>console.log("{}"))';
@@ -154,7 +157,7 @@ test('M5-AC9 the rollback runbook, B back to A by digest: snapshot restore, then
 			up(run, undefined, ['headless']);
 			headless = containerOf(run, 'headless');
 			await waitReady(headless, at);
-			expect({ web: runningDigest(containerOf(run, 'web')), headless: runningDigest(headless) }).toEqual({ web: digestOf(images.webA), headless: digestOf(images.headlessA) });
+			expect({ web: runningImage(containerOf(run, 'web')), headless: runningImage(headless) }).toEqual({ web: imageId(ref.webA), headless: imageId(ref.headlessA) });
 			expect(all(headless, 'notes').find(n => n.title === seeded.title)?.encryption_applied).toBe(0);
 			await configureJoplinServerSync(app, origin, syncUrl, account);
 			await expect(app.decryptionBanner(), 'the web app synced and asks for the master password').toBeVisible({ timeout: firstSyncTimeoutMs });
@@ -173,7 +176,7 @@ test('M5-AC9 the rollback runbook, B back to A by digest: snapshot restore, then
 			up(run, undefined, ['headless']);
 			headless = containerOf(run, 'headless');
 			await waitReady(headless, at);
-			expect({ web: runningDigest(containerOf(run, 'web')), headless: runningDigest(headless), server: idOf(containerOf(run, 'server')) }).toEqual({ web: digestOf(images.webB), headless: digestOf(images.headlessB), server: serverId });
+			expect({ web: runningImage(containerOf(run, 'web')), headless: runningImage(headless), server: idOf(containerOf(run, 'server')) }).toEqual({ web: imageId(ref.webB), headless: imageId(ref.headlessB), server: serverId });
 			expect(must(['exec', headless, 'ls', '/data/snapshots']).trim().split('\n')).toEqual([expect.stringMatching(/^profile-3\.7\.0-\d{8}T\d{6}Z\.tar\.zst$/)]);
 			await page.reload();
 			await expect.poll(() => app.noteInList(seeded.title).isVisible(), { timeout: 3 * minute, intervals: [1_000] }).toBe(true);
@@ -191,7 +194,7 @@ test('M5-AC9 the rollback runbook, B back to A by digest: snapshot restore, then
 
 		let snapshot = '';
 		await test.step('runbook 1: note the running digests; pin the previous release in .env by digest', async () => {
-			expect({ web: runningDigest(containerOf(run, 'web')), headless: runningDigest(headless) }).toEqual({ web: digestOf(images.webB), headless: digestOf(images.headlessB) });
+			expect({ web: runningImage(containerOf(run, 'web')), headless: runningImage(headless) }).toEqual({ web: imageId(ref.webB), headless: imageId(ref.headlessB) });
 			setEnv(run, 'NOTESTEAD_WEB_IMAGE', ref.webA);
 			setEnv(run, 'NOTESTEAD_HEADLESS_IMAGE', ref.headlessA);
 			expect(readFileSync(run.envFile, 'utf8')).toContain(`NOTESTEAD_HEADLESS_IMAGE=${ref.headlessA}`);
@@ -208,7 +211,9 @@ test('M5-AC9 the rollback runbook, B back to A by digest: snapshot restore, then
 			const web = containerOf(run, 'web');
 			compose('podman', run.args(['stop', '-t', '30', 'headless', 'web']), { timeoutMs: 3 * minute });
 			// podman-compose 1.3.0 has no `rm`: the two stopped containers go as `down` would remove them (not their volume).
-			must(['rm', headless, web]);
+			// One at a time, the dependent first: headless depends_on web, and podman refuses to remove a container another requires.
+			must(['rm', headless]);
+			must(['rm', web]);
 			expect(must(['volume', 'exists', volume]).trim()).toBe('');
 			expect(sh(['container', 'exists', headless]).code).toBe(1);
 		});
@@ -234,7 +239,7 @@ test('M5-AC9 the rollback runbook, B back to A by digest: snapshot restore, then
 			up(run, undefined, ['headless']);
 			headless = containerOf(run, 'headless');
 			await waitReady(headless, at);
-			expect({ web: runningDigest(containerOf(run, 'web')), headless: runningDigest(headless), server: idOf(containerOf(run, 'server')) }).toEqual({ web: digestOf(images.webA), headless: digestOf(images.headlessA), server: serverId });
+			expect({ web: runningImage(containerOf(run, 'web')), headless: runningImage(headless), server: idOf(containerOf(run, 'server')) }).toEqual({ web: imageId(ref.webA), headless: imageId(ref.headlessA), server: serverId });
 			const notes = all(headless, 'notes');
 			expect({ seeded: notes.find(n => n.title === seeded.title)?.encryption_applied, madeOnB: notes.find(n => n.title === madeOnB.title)?.encryption_applied }).toEqual({ seeded: 0, madeOnB: 0 });
 		});
