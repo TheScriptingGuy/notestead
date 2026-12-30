@@ -43,12 +43,18 @@
 //   rw-ver  (M1) images.yml takes `version` and passes build-image.ts --version; release.yml passes it; every check:prepublish kind
 //           runs with --release-version before the release job. rw-tags, rw-sbom, rw-assets, rw-notes: the helpers run before or in
 //           the release job; assets uploaded to the draft, one un-draft step, last. (AC6, AC12)
+//   rw-dr4  (M5-S3a, run 52718516105) a dispatched dry run (dry_run true or the defaults, on main and a branch, with
+//           NOTESTEAD_RELEASES on and unset) runs plan, release-pr-dry-run, build-images, pack-mcp and prepublish-gate, and skips
+//           release-please and publish; a push to main that only updates the release PR runs none of plan, the builds or the gate.
+//   rw-fail (M5-S3a) on the positive push, any job above the release job failing (outputs kept) stops the release job.
+//   All rows run under GitHub's job-status rules: an if: without a status function is `success() && …`, and success() needs every
+//   job above, transitively, to have succeeded (tests/support/releaseWorkflow.ts, self-test hx-rs03).
 //   wf08    (M5-S2, unchanged) images.yml holds no publishing permission or step: tests/unit/m5-s2/images-workflow.test.ts.
 import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, environmentFindings, loadRelease, loadWorkflow, npmFindings, permissionFindings,
+	concurrencyFindings, dryRunCoverageFindings, dryRunJobFindings, failureFindings, dryRunFindings, environmentFindings, loadRelease, loadWorkflow, npmFindings, permissionFindings,
 	floatingTagFindings, npmSwitchFindings, pipelineFindings, verifyFindings, positiveFindings, releaseGateFindings, root, secretFindings, signingFindings, triggerFindings, workflowsDir,
 } from '../../support/releaseWorkflow.ts';
 
@@ -73,6 +79,12 @@ describe('M5-S3 release.yml', () => {
 	});
 	test('rw-dr3 a dry run packs, gates, computes tags, assets, SBOM and notes, and builds the images', () => {
 		expect(dryRunCoverageFindings(loadRelease())).toEqual([]);
+	});
+	test('rw-dr4 (M5-S3a) a dispatched dry run runs plan, the release-PR dry run, both builds, the pack and the gate; never release-please or publish', () => {
+		expect(dryRunJobFindings(loadRelease())).toEqual([]);
+	});
+	test('rw-fail (M5-S3a) a failed job above the release job stops the release', () => {
+		expect(failureFindings(loadRelease())).toEqual([]);
 	});
 	test('rw-conc one release at a time, never cancelled half-way', () => {
 		expect(concurrencyFindings(loadRelease())).toEqual([]);

@@ -10,6 +10,8 @@
 //   hx-rs-n2 publish gated on release_created alone, release-please unconditional (rw-dr1: the forged outputs of a dry run publish).
 //   hx-rs-n3 the string-input pitfall `github.event.inputs.dry_run != true` ('true' != true holds) (rw-dr1).
 //   hx-rs-n4 step-level gating only: the release job itself runs in a dry run (rw-dr1).
+//           Both carry `always() && needs.prepublish-gate.result == 'success'` since M5-S3a: without it GitHub skips publish under a
+//           skipped release-please, so the pitfall shows only once a fix lifts the implicit success().
 //   hx-rs-n5 id-token: write in a build job (rw-perm).   hx-rs-n6 cosign signs a tag (sg01).   hx-rs-n7 secrets.NPM_TOKEN (rw-sec).
 //   hx-rs-n8 npm publish without --provenance (np01).  hx-rs-n9 un-draft before npm publish (rw-assets).
 //   hx-rs-n10 skopeo copy without --all (sg04).       hx-rs-n11 dry_run defaults to false (rw-on).
@@ -29,11 +31,17 @@
 //   before verify; hx-rs-n38 `|| true`; hx-rs-n39 continue-on-error; hx-rs-n40 no identity, or a catch-all one; hx-rs-n41 no issuer;
 //   hx-rs-n42 no gh attestation verify; hx-rs-n43 verify before signing; hx-rs-n44 verify of a tag; hx-rs-n45 gh attestation
 //   verify not bound to the repository; hx-rs-n46 the verify step never runs; hx-rs-n47 set +e.
+//   M5-S3a (GitHub's job-status rules; run 52718516105): hx-rs03 sim: success() and failure() look at every job above, not only
+//   the direct needs; a status function in the job's own if: lifts the implicit success(); a failed job keeps its outputs.
+//   hx-rs-n48 the jobs under plan without always() (release.yml's shape at 0e35da5: the dry run builds nothing; rw-dr4, rw-dr3);
+//   hx-rs-n49 bare always() on publish (rw-dr1, rw-fail); hx-rs-n50 always() on publish with the event, variable and output gate
+//   kept (rw-fail: it publishes after a failed build); hx-rs-n51 bare always() on build-images (rw-dr4: a build on a release-PR
+//   push); hx-rs-n52 always() on the gate without the build results (rw-fail).
 import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-	concurrencyFindings, dryRunCoverageFindings, dryRunFindings, dryRuns, environmentFindings, npmFindings, outcome, parseWorkflow,
+	concurrencyFindings, dryRunCoverageFindings, dryRunJobFindings, failureFindings, simulate, dryRunFindings, dryRuns, environmentFindings, npmFindings, outcome, parseWorkflow,
 	floatingTagFindings, npmSwitchFindings, permissionFindings, verifyFindings, pipelineFindings, publishingReasons, releaseGateFindings, positive, positiveFindings, root, secretFindings, signingFindings, triggerFindings,
 } from '../../support/releaseWorkflow.ts';
 import type { Job, Step, Workflow } from '../../support/releaseWorkflow.ts';
@@ -57,6 +65,7 @@ const all = (w: Workflow): string[] => [
 	...triggerFindings(w), ...permissionFindings(w), ...environmentFindings(w), ...dryRunFindings(w), ...positiveFindings(w),
 	...dryRunCoverageFindings(w), ...concurrencyFindings(w), ...secretFindings(w), ...releaseGateFindings(w), ...npmSwitchFindings(w), ...signingFindings(w, {}),
 	...npmFindings(w), ...pipelineFindings(w, imagesFixture), ...floatingTagFindings(w), ...verifyFindings(w),
+	...dryRunJobFindings(w), ...failureFindings(w),
 ];
 const job = (w: Workflow, id: string): Job => (w.jobs ?? {})[id];
 const step = (w: Workflow, id: string, re: RegExp): Step => {
@@ -149,7 +158,8 @@ describe('hx-rs the release workflow simulation and rules', () => {
 	test('hx-rs-n3 the string-input pitfall: github.event.inputs.dry_run != true', () => {
 		const f = mutated(w => {
 			job(w, 'publish').needs = ['plan', 'prepublish-gate'];
-			job(w, 'publish').if = "github.ref == 'refs/heads/main' && github.event.inputs.dry_run != true";
+			// always() and the gate's result (M5-S3a): without them a skipped release-please skips publish under GitHub's rules anyway.
+			job(w, 'publish').if = "always() && needs.prepublish-gate.result == 'success' && github.ref == 'refs/heads/main' && github.event.inputs.dry_run != true";
 		});
 		expectRule(f, 'rw-dr1', '[dispatch on main, dry_run: true] runs publish');
 	});
@@ -158,7 +168,7 @@ describe('hx-rs the release workflow simulation and rules', () => {
 		const f = mutated(w => {
 			const p = job(w, 'publish');
 			p.needs = ['plan', 'prepublish-gate'];
-			delete p.if;
+			p.if = "always() && needs.prepublish-gate.result == 'success'";
 			for (const st of p.steps ?? []) st.if = "github.event_name == 'push'";
 		});
 		expectRule(f, 'rw-dr1', 'runs publish, a job in an environment');
@@ -432,5 +442,51 @@ describe('hx-rs the release workflow simulation and rules', () => {
 	test('hx-rs-n47 C4: set +e before the verify', () => {
 		const f = mutated(w => { const st = verifyStep(w); st.run = (st.run ?? '').replace('set -euo pipefail\n', 'set -euo pipefail\nset +e\n'); });
 		expectRule(f, 'rw-vfy', 'follows set +e');
+	});
+	const graph = (jobsYaml: string): Workflow => parseWorkflow(`on:\n  push:\n    branches: [main]\n  workflow_dispatch:\njobs:\n${jobsYaml}`);
+	const ran = (w: Workflow, fail: string[] = []): Record<string, string> => {
+		const sim = simulate(w, { ...dryRuns[0], fail });
+		return Object.fromEntries([...sim.jobs].map(([id, jr]) => [id, jr.result]));
+	};
+	const steps = '    runs-on: ubuntu-24.04\n    steps: [{ run: "true" }]\n';
+	test.each([
+		['a skipped grandparent skips a job without a status function', `  a:\n    if: github.event_name == 'push'\n${steps}  b:\n    needs: a\n    if: always()\n${steps}  c:\n    needs: b\n${steps}`, [], { a: 'skipped', b: 'success', c: 'skipped' }],
+		['always() && needs.b.result == success lifts it', `  a:\n    if: github.event_name == 'push'\n${steps}  b:\n    needs: a\n    if: always()\n${steps}  c:\n    needs: b\n    if: always() && needs.b.result == 'success'\n${steps}`, [], { a: 'skipped', b: 'success', c: 'success' }],
+		['a failed grandparent: success() false, failure() true', `  a:\n${steps}  b:\n    needs: a\n    if: always()\n${steps}  c:\n    needs: b\n${steps}  d:\n    needs: b\n    if: failure()\n${steps}`, ['a'], { a: 'failure', b: 'success', c: 'skipped', d: 'success' }],
+		['no failure: failure() false', `  a:\n${steps}  d:\n    needs: a\n    if: failure()\n${steps}`, [], { a: 'success', d: 'skipped' }],
+	] as [string, string, string[], Record<string, string>][])('hx-rs03 sim job status: %s', (_what, yaml, fail, want) => {
+		expect(ran(graph(yaml), fail)).toEqual(want);
+	});
+
+	test('hx-rs-n48 the jobs under plan without always() (release.yml at 0e35da5)', () => {
+		const f = mutated(w => { for (const id of ['build-images', 'pack-mcp', 'prepublish-gate']) delete job(w, id).if; });
+		expectRule(f, 'rw-dr4', '[dispatch on main, dry_run: true] build-images is skipped');
+		expectRule(f, 'rw-dr4', '[dispatch on main, dry_run: true, NOTESTEAD_RELEASES unset] pack-mcp is skipped');
+		expectRule(f, 'rw-dr4', 'prepublish-gate is skipped');
+		expectRule(f, 'rw-dr3', 'no step runs check:prepublish');
+	});
+
+	test('hx-rs-n49 bare always() on publish', () => {
+		const f = mutated(w => { job(w, 'publish').if = 'always()'; });
+		expectRule(f, 'rw-dr1', 'dispatch on main, dry_run: true');
+		expectRule(f, 'rw-dr4', 'publish runs');
+		expectRule(f, 'rw-fail', 'publish still runs when prepublish-gate fails');
+	});
+
+	test('hx-rs-n50 always() on publish, the event, variable and output gate kept', () => {
+		const f = mutated(w => { job(w, 'publish').if = `always() && ${String(job(w, 'publish').if)}`; });
+		expectRule(f, 'rw-fail', 'publish still runs when build-images fails');
+		expectRule(f, 'rw-fail', 'publish still runs when prepublish-gate fails');
+		expect(f.filter(x => !x.startsWith('rw-fail:'))).toEqual([]);
+	});
+
+	test('hx-rs-n51 bare always() on build-images', () => {
+		const f = mutated(w => { job(w, 'build-images').if = 'always()'; });
+		expectRule(f, 'rw-dr4', '[push to main, NOTESTEAD_RELEASES=on, release-please updated the release PR only] build-images runs');
+	});
+
+	test('hx-rs-n52 always() on the gate without the build results', () => {
+		const f = mutated(w => { job(w, 'prepublish-gate').if = "always() && needs.plan.result == 'success'"; job(w, 'publish').if = `always() && needs.prepublish-gate.result == 'success' && ${String(job(w, 'publish').if)}`; });
+		expectRule(f, 'rw-fail', 'publish still runs when build-images fails');
 	});
 });

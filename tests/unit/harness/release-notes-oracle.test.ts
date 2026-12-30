@@ -10,11 +10,13 @@
 //   hx-rp06 prereleaseFindings (rp06, review M5-S3-r1 C6): controls (rc with prerelease true; release-as 0.1.0 without prerelease;
 //           neither; prerelease false) give nothing; NEGs (an rc without prerelease, or with prerelease false; prerelease true with
 //           release-as 0.1.0 or without release-as; a beta release-as; the package overriding the top level) each give a finding.
+//   hx-rp07 searchDepthFindings (rp07, M5-S3a): a depth equal to the commits since bootstrap-sha passes; one less fails, naming the
+//           count; unset with a smaller default fails; after a v* tag only the commits since the tag count.
 import { afterAll, describe, expect, test } from '@jest/globals';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { firstReleaseNotes, git, prereleaseFindings } from '../../support/releaseNotesOracle.ts';
+import { firstReleaseNotes, git, prereleaseFindings, searchDepthFindings } from '../../support/releaseNotesOracle.ts';
 import type { RpConfig } from '../../support/releaseNotesOracle.ts';
 
 const base = mkdtempSync(join(tmpdir(), 'nst-m5s3-rp-'));
@@ -88,5 +90,23 @@ describe('hx-rp the first-release-notes oracle', () => {
 	] as [string, RpConfig, string[]][])('hx-rp06 prerelease iff release-as is an rc: %s', (_what, c, want) => {
 		const f = prereleaseFindings(c);
 		expect({ count: f.length, hits: want.map(w => f.some(x => x.includes(w))) }).toEqual({ count: want.length, hits: want.map(() => true) });
+	});
+	test('hx-rp07 commit-search-depth covers the commits since bootstrap-sha, or since the last v* tag', () => {
+		const n = Number(git(repo, ['rev-list', '--count', `${shas.c0}..HEAD`]).trim());
+		const b = shas.c0;
+		const before = {
+			equal: searchDepthFindings(repo, { 'bootstrap-sha': b, 'commit-search-depth': n }),
+			short: searchDepthFindings(repo, { 'bootstrap-sha': b, 'commit-search-depth': n - 1 }),
+			unset: searchDepthFindings(repo, { 'bootstrap-sha': b }, n - 2),
+		};
+		git(repo, [...id, 'tag', '-a', 'v0.0.1', '-m', 'v0.0.1', shas.breaking]);
+		const sinceTag = Number(git(repo, ['rev-list', '--count', 'v0.0.1..HEAD']).trim());
+		const after = searchDepthFindings(repo, { 'bootstrap-sha': b, 'commit-search-depth': sinceTag });
+		git(repo, ['tag', '-d', 'v0.0.1']);
+		expect({ n, sinceTag, ...before, after }).toEqual({
+			n: 11, sinceTag: 4, equal: [], after: [],
+			short: [`commit-search-depth is ${n - 1}, but ${n} commits follow bootstrap-sha: release-please would miss the 1 oldest`],
+			unset: [`commit-search-depth is unset (default ${n - 2}), but ${n} commits follow bootstrap-sha: release-please would miss the 2 oldest`],
+		});
 	});
 });

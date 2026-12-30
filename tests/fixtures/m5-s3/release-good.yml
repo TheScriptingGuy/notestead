@@ -71,8 +71,10 @@ jobs:
           npx --yes release-please@17.1.3 release-pr --dry-run --token "$GITHUB_TOKEN" --repo-url "$GITHUB_REPOSITORY" --config-file release-please-config.json --manifest-file .release-please-manifest.json > rp-dry-run.txt
           cat rp-dry-run.txt >> "$GITHUB_STEP_SUMMARY"
 
+  # plan needs release-please, which a dispatch skips, so the jobs below need always() and an explicit result check (M5-S3a).
   build-images:
     needs: plan
+    if: always() && needs.plan.result == 'success'
     uses: ./.github/workflows/images.yml
     permissions:
       contents: read
@@ -81,6 +83,7 @@ jobs:
 
   pack-mcp:
     needs: plan
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -96,6 +99,7 @@ jobs:
 
   prepublish-gate:
     needs: [plan, build-images, pack-mcp]
+    if: always() && needs.plan.result == 'success' && needs.build-images.result == 'success' && needs.pack-mcp.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

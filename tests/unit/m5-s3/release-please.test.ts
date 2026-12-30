@@ -12,10 +12,12 @@
 //        the stdio and the HTTP MCP serverInfo.version (C-S7-1) carry the release version; packages/mcp/server.json too if it exists.
 //   rp06 (review r1 C6; R-M5-S3 §5, addendum 1) prerelease is true exactly when release-as names an rc (X.Y.Z-rc.N), both directions,
 //        so the rc is a GitHub pre-release and v0.1.0 is not. A guard row: the rc config passes it; the NEGs are hx-rp06.
+//   rp07 (M5-S3a, run 52718516105) commit-search-depth covers every commit since the last v* tag (or bootstrap-sha before the first
+//        release), so release-please's notes are the oracle's (rp02-rp04 judge the oracle's list). NEGs: hx-rp07.
 import { describe, expect, test } from '@jest/globals';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { firstReleaseNotes, git, loadConfig, loadManifest, option, prereleaseFindings, under } from '../../support/releaseNotesOracle.ts';
+import { firstReleaseNotes, git, loadConfig, loadManifest, option, prereleaseFindings, searchDepthFindings, under } from '../../support/releaseNotesOracle.ts';
 import type { ExtraFile, RpConfig } from '../../support/releaseNotesOracle.ts';
 import { findRepoRoot } from '../../support/repoRoot.ts';
 
@@ -83,5 +85,8 @@ describe('M5-S3 release-please', () => {
 	});
 	test('rp06 prerelease is true exactly when release-as names an rc', () => {
 		expect(prereleaseFindings(loadConfig(root))).toEqual([]);
+	});
+	test('rp07 commit-search-depth covers every commit release-please must read for the next release notes', () => {
+		expect(searchDepthFindings(root, loadConfig(root))).toEqual([]);
 	});
 });
