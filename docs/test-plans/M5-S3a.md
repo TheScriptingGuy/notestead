@@ -62,3 +62,44 @@ Fix story from the user's first dispatched dry run on `main`: run 52718516105 at
 - **Lint and types:** `corepack yarn lint`, exit 0 (`s3a-lint.log`).
 
 ## Disputes
+
+## Results (VERIFY, 2026-12-30, Pi arm64, head `12d3607`)
+ci-cd's fix, `12d3607` `fix(release): …`, changes `.github/workflows/release.yml` (3 `if:` lines), `release-please-config.json` (`"commit-search-depth": 2500`) and its worklog. `version.txt` is kept, ci-cd's decision. `git log 1998ddc..12d3607 -- tests/` is empty: nothing in `tests/**` was changed by anyone else.
+
+| Row | Result | Command | Duration | Evidence |
+|---|---|---|---|---|
+| `rw-dr4` | PASS | `corepack yarn jest --verbose tests/unit/m5-s3 tests/unit/harness` | 32 s (991/991) | `~/joplin-web-app-work/spikes/M5-S3/s3a-verify-rows.log` |
+| `rw-dr3` | PASS | same | — | same |
+| `rw-fail` | PASS | same | — | same |
+| `rp07` | PASS (2500 ≥ 1615 commits since `bootstrap-sha` at `12d3607`) | same | — | same |
+| No-publish rows under the corrected model: `rw-dr1`, `rw-gate`, `rw-npm`, `rw-env`, `rw-perm`, `rw-sec`, `rw-dr2` (control) | PASS | same | — | same |
+| Every other M5-S3 row (`rw-on`, `rw-conc`, `sg01`–`05`, `np01`–`04`, `rw-ver`/pipeline, `rw-ftag`, `rw-vfy`, `rp01`–`06`, `dc01`–`04`) and every harness self-test | PASS | same | — | same |
+| Re-check on the real file, with the wrong-fix controls | PASS: every rule has 0 findings on `12d3607`; each wrong fix applied on top still trips its rules | `node ~/joplin-web-app-work/spikes/M5-S3/s3a-fixable.mts` | < 5 s | `s3a-verify-fixable.txt` |
+| publish's locks | PASS: in 21 scenarios publish never runs. Its own `if:` alone, with release-please's outputs forged as a created release, is false in all 21. The positive control publishes. | `node ~/joplin-web-app-work/spikes/M5-S3/s3a-publish-locks.mts` | < 5 s | `s3a-publish-locks.txt` |
+| Whole unit layer (P1) | PASS: 246 suites, 2673/2673 | `corepack yarn jest --verbose tests/unit packages/` (integration, acceptance and fixtures ignored) | 257 s | `s3a-verify-unit.log` |
+| Workflow lint | PASS: actionlint clean, every `uses` pinned, every job declares its permissions | `corepack yarn check:workflows` | < 1 min | `s3a-verify-workflows.log` |
+| x64 and arm64 CI | in progress at sign-off: `ci` 52723953680, `e2e` 52723953701, `build-images` 52723953688 | — | — | the orchestrator reads them before the merge |
+
+The 21 publish scenarios:
+- every dispatch: `dry_run` true, false and default, on `main` and on a branch, each with the variables unset, `NOTESTEAD_RELEASES=on`, and both on (18);
+- a push to `main` with `NOTESTEAD_RELEASES` unset, set to `off`, or with only `NOTESTEAD_NPM` on (3).
+
+**The diff, read by QA.** No gate widened:
+- `build-images` and `pack-mcp` use `always() && needs.plan.result == 'success'`, so they run only when `plan` ran and succeeded. `plan`'s own `if:` is unchanged: a push with a created release, or a dispatch with `dry_run`. On a push that only updates the release PR, `plan` is skipped and so are they (`rw-dr4`, second part).
+- `prepublish-gate` requires `plan`, `build-images` and `pack-mcp` to have succeeded.
+- `publish` is unchanged and has no status function. Its implicit `success()` needs every job above it, release-please included, to have succeeded. Its own `if:` needs a `push` to `main`, `NOTESTEAD_RELEASES == 'on'` and `release_created`. On a dispatch both locks hold independently. With the variable unset, release-please and publish's own `if:` are both false.
+- `rw-fail`: on the release push, a failure of any job above publish stops it.
+
+**Finding, minor, not blocking (ci-cd may take it or leave it).** `always()` also holds when the run is cancelled. If a run is cancelled after `plan` has succeeded, `build-images` and `pack-mcp` still start (and the gate after them), so the cancel doesn't stop the builds. GitHub recommends `!cancelled() && needs.plan.result == 'success'` for this. Publish is not affected: its implicit `success()` is false on a cancel. The rows pass either way, because the simulator has no cancel scenario. No row is added, because it's not a release-safety property.
+
+**Acceptance for the user's re-dispatched dry run after the merge** (`workflow_dispatch` on `main`, `dry_run: true`; the orchestrator fetches the run with `gh run view <id> --json jobs`):
+- **Jobs that run, each `success`:** `release-pr-dry-run`, `plan`, `build-images` (with its called jobs, named `build-images / …`, on both arches), `pack-mcp` and `prepublish-gate`.
+- **Jobs that skip:** `release-please` and `publish`.
+- The run concludes `success`. No job has `id-token`, `packages` or `contents: write`, and no environment approval is requested.
+- **Release notes:** the `release-pr-dry-run` log's commit set equals QA's oracle at the dispatched commit. Compare by sha with `node ~/joplin-web-app-work/spikes/M5-S3/s3a-notes-compare.mts <log>`; both "only" lists must be empty.
+  - At `12d3607` the oracle has **97 entries: feat 71, fix 24, perf 2**. That is the 96 of `0e35da5` plus `12d3607` itself.
+  - After the merge, the count is the oracle's at the merged commit: 97 if no other releasable commit lands first. Merge commits and docs-only commits add none.
+  - The PR title is still "chore(main): release 0.1.0-rc.1", with the same 4 updated files.
+  - A count below the oracle's means release-please still stops early (`commit-search-depth`): a defect.
+
+**Sign-off (QA):** M5-S3a passes on arm64. Every row passes, no gate widened, and publish can't run on a dispatch or with the variable unset. The one finding (`!cancelled()`) is minor and not blocking. Two conditions remain: the x64/arm64 CI runs above go green before the merge, and after the merge the user's re-dispatched dry run meets the acceptance list above. QA checks that run's job list and notes count when the orchestrator fetches it.
