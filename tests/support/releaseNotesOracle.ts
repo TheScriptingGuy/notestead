@@ -30,6 +30,7 @@ export interface PackageConfig {
 }
 export interface RpConfig extends PackageConfig {
 	'bootstrap-sha'?: string;
+	'commit-search-depth'?: number;
 	packages?: Record<string, PackageConfig>;
 	plugins?: unknown[];
 }
@@ -48,6 +49,20 @@ export const loadManifest = (root: string): Record<string, string> => {
 export const option = <K extends keyof PackageConfig>(c: RpConfig, path: string, key: K): PackageConfig[K] => {
 	const own = c.packages?.[path]?.[key];
 	return own !== undefined ? own : c[key];
+};
+
+// rp07 (M5-S3a, run 52718516105): release-please reads at most `commit-search-depth` commits (default 500) back from HEAD
+// looking for the last release, so the first release notes cover only the newest 500 of the commits since bootstrap-sha (the run
+// listed 52 entries where this oracle finds 96, none older than 500 commits). The depth must cover every commit since the last
+// release tag (v*), or since bootstrap-sha before the first release.
+export const releasePleaseDefaultDepth = 500;
+export const searchDepthFindings = (repo: string, c: RpConfig, defaultDepth = releasePleaseDefaultDepth): string[] => {
+	const tags = git(repo, ['tag', '--list', 'v*', '--merged', 'HEAD', '--sort=-creatordate']).split('\n').filter(Boolean);
+	const since = tags[0] ?? c['bootstrap-sha'];
+	if (!since) return ['no release tag and no bootstrap-sha: release-please would read the whole history'];
+	const count = Number(git(repo, ['rev-list', '--count', `${since}..HEAD`]).trim());
+	const depth = c['commit-search-depth'] ?? defaultDepth;
+	return depth >= count ? [] : [`commit-search-depth is ${c['commit-search-depth'] ?? `unset (default ${defaultDepth})`}, but ${count} commits follow ${tags[0] ? `the release tag ${tags[0]}` : 'bootstrap-sha'}: release-please would miss the ${count - depth} oldest`];
 };
 
 // rp06 (review M5-S3-r1 C6; ADR-0006 R-M5-S3 §5, O22): `prerelease` is true exactly when `release-as` names an rc (X.Y.Z-rc.N), in

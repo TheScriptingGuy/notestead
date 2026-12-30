@@ -6,8 +6,12 @@
 //     gives when it runs. Outside the positive scenario those outputs are adversarial (a release was "created"), so a gate that
 //     trusts release_created alone is caught.
 //   - Trigger: `on:` keys and push branch/tag filters (globs `*`, `**`, `!`); a `paths` filter is assumed to match (conservative).
-//   - Jobs run in `needs` order. A job runs when its `if:` holds under success() = every need succeeded (an `if:` with a status
-//     function is taken as written). A skipped job's outputs are empty, so a dependent's `needs.x.outputs.y` is null.
+//   - Jobs run in `needs` order. A job runs when its `if:` holds. An `if:` without a status function gets GitHub's implicit
+//     `success() &&`; success() is true only when every job it needs, directly or transitively, succeeded, and failure() when one
+//     of them failed (M5-S3a: run 52718516105 skipped build-images, pack-mcp and prepublish-gate in a dispatched dry run because
+//     release-please, two levels up, was skipped). A skipped job's outputs are empty, so a dependent's `needs.x.outputs.y` is null.
+//     A scenario may name jobs that fail when they run (`fail`); a failed job keeps its outputs (adversarial: only its result
+//     tells that it failed).
 //   - Steps: the release-please step's outputs come from the scenario. Every other step that runs gets a placeholder for each
 //     output the workflow references (`steps.<id>.outputs.<k>`), and a reusable-workflow job for each `needs.<id>.outputs.<k>`.
 //     A gate must therefore be expressible from the event, the ref, the inputs and release-please's outputs (seam R2 of the plan).
@@ -160,6 +164,8 @@ export interface Scenario {
 	releasePlease: Record<string, string>;
 	// Repository variables (R-M5-S3 §0: NOTESTEAD_RELEASES=on is set with approval A6).
 	vars: Record<string, string>;
+	// Jobs that fail when they run (M5-S3a, rw-fail).
+	fail?: string[];
 }
 export const releasesOn: Record<string, string> = { NOTESTEAD_RELEASES: 'on' };
 // ci-cd's second switch (M5-S3 worklog; O22): npm is published only once NOTESTEAD_NPM is `on` (after A13/A14), so the rc (A9) is GitHub
@@ -309,7 +315,7 @@ const matrixCombos = (j: Job): Value[] => {
 };
 
 export interface StepRun { job: string; index: number; step: Step; ran: boolean; matrix: Value }
-export interface JobRun { id: string; ran: boolean; result: 'success' | 'skipped' }
+export interface JobRun { id: string; ran: boolean; result: 'success' | 'skipped' | 'failure' }
 export interface Simulation { scenario: Scenario; triggered: boolean; jobs: Map<string, JobRun>; steps: StepRun[] }
 
 const topo = (w: Workflow): string[] => {
@@ -326,6 +332,12 @@ const topo = (w: Workflow): string[] => {
 	return order;
 };
 
+// Every job a job needs, directly or transitively.
+const ancestors = (w: Workflow, id: string, seen = new Set<string>()): Set<string> => {
+	for (const n of needsOf((w.jobs ?? {})[id] ?? {})) if (!seen.has(n)) { seen.add(n); ancestors(w, n, seen); }
+	return seen;
+};
+
 export const simulate = (w: Workflow, sc: Scenario): Simulation => {
 	const text = JSON.stringify(w);
 	const stepRefs = referencedOutputs(text, /steps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w.-]*)/g);
@@ -338,10 +350,12 @@ export const simulate = (w: Workflow, sc: Scenario): Simulation => {
 	};
 	const result: Simulation = { scenario: sc, triggered: triggered(w, sc), jobs: new Map(), steps: [] };
 	const needsCtx: Record<string, Value> = {};
+	const resultOf = (n: string): string => (needsCtx[n] as { result?: string } | undefined)?.result ?? 'skipped';
 	for (const id of topo(w)) {
 		const j = (w.jobs ?? {})[id];
 		const needs = needsOf(j);
-		const status: Status = { success: needs.every(n => needsCtx[n] !== undefined && (needsCtx[n] as { result: string }).result === 'success'), failure: false, cancelled: false };
+		const above = [...ancestors(w, id)];
+		const status: Status = { success: above.every(n => resultOf(n) === 'success'), failure: above.some(n => resultOf(n) === 'failure'), cancelled: false };
 		const ctx: Record<string, Value> = { github, inputs, needs: Object.fromEntries(needs.map(n => [n, needsCtx[n] ?? { result: 'skipped', outputs: {} }])), vars: sc.vars, secrets: {} };
 		const ran = result.triggered && runsIf(j.if, ctx, status);
 		const outputs: Record<string, Value> = {};
@@ -367,8 +381,9 @@ export const simulate = (w: Workflow, sc: Scenario): Simulation => {
 				}
 			}
 		}
-		needsCtx[id] = { result: ran ? 'success' : 'skipped', outputs };
-		result.jobs.set(id, { id, ran, result: ran ? 'success' : 'skipped' });
+		const res = !ran ? 'skipped' : (sc.fail ?? []).includes(id) ? 'failure' : 'success';
+		needsCtx[id] = { result: res, outputs };
+		result.jobs.set(id, { id, ran, result: res });
 	}
 	return result;
 };
@@ -564,6 +579,46 @@ export const positiveFindings = (w: Workflow): Findings => {
 		['un-draft the release', undraft],
 	];
 	for (const [what, f] of need) if (!ran.some(s => f(s.step) && releaseJobIds.includes(s.job))) out.push(`rw-dr2: [${positive.name}] no ${what} step runs in the release job`);
+	return out;
+};
+
+// rw-dr4 (M5-S3a, run 52718516105): a dispatched dry run runs the jobs that prove the pipeline, under GitHub's job-status rules
+// (a job without a status function is skipped when any job above it was skipped). The run was dispatched before A6, so each dry
+// run is checked with NOTESTEAD_RELEASES on and unset. A push to main that only updates the release PR builds nothing.
+export const dryRunJobs = ['plan', 'release-pr-dry-run', 'build-images', 'pack-mcp', 'prepublish-gate'];
+export const dryRunSkipped = ['release-please', 'publish'];
+export const dryRunJobFindings = (w: Workflow): Findings => {
+	const out: Findings = [];
+	const scenarios = dryRuns.flatMap(sc => [sc, { ...sc, name: `${sc.name}, NOTESTEAD_RELEASES unset`, vars: {} }]);
+	for (const sc of scenarios) {
+		const sim = simulate(w, sc);
+		if (!sim.triggered) { out.push(`rw-dr4: [${sc.name}] does not trigger the workflow`); continue; }
+		for (const id of dryRunJobs) {
+			const jr = sim.jobs.get(id);
+			if (!jr) out.push(`rw-dr4: [${sc.name}] there is no job ${id}`);
+			else if (!jr.ran) out.push(`rw-dr4: [${sc.name}] ${id} is skipped (a job above it was skipped, or its own if: is false)`);
+		}
+		for (const id of dryRunSkipped) if (sim.jobs.get(id)?.ran) out.push(`rw-dr4: [${sc.name}] ${id} runs`);
+	}
+	const pr = simulate(w, releasePr);
+	for (const id of dryRunJobs.filter(x => x !== 'release-pr-dry-run')) if (pr.jobs.get(id)?.ran) out.push(`rw-dr4: [${releasePr.name}] ${id} runs (a build on a push that releases nothing)`);
+	return out;
+};
+
+// rw-fail (M5-S3a): a failure stops the release. On the positive push, each job that runs above the release job is made to fail in
+// turn (keeping its outputs, so only its result shows the failure); the release job must then not run. This is what an `always()`
+// added to unskip the dry-run jobs must not lose: a gate that reads only outputs would publish after a failed build or gate.
+export const failureFindings = (w: Workflow): Findings => {
+	const out: Findings = [];
+	const releaseIds = jobs(w).filter(([, j]) => environmentOf(j) === 'release').map(([id]) => id);
+	const pos = simulate(w, positive);
+	for (const r of releaseIds) {
+		const above = [...ancestors(w, r)].filter(id => pos.jobs.get(id)?.ran);
+		for (const f of above) {
+			const sim = simulate(w, { ...positive, name: `${positive.name}, ${f} fails`, fail: [f] });
+			if (sim.jobs.get(r)?.ran) out.push(`rw-fail: [${positive.name}] ${r} still runs when ${f} fails`);
+		}
+	}
 	return out;
 };
 
@@ -881,10 +936,6 @@ export const npmFindings = (w: Workflow): Findings => {
 	return out;
 };
 
-const ancestors = (w: Workflow, id: string, seen = new Set<string>()): Set<string> => {
-	for (const n of needsOf((w.jobs ?? {})[id] ?? {})) if (!seen.has(n)) { seen.add(n); ancestors(w, n, seen); }
-	return seen;
-};
 const jobsRunning = (w: Workflow, re: RegExp): string[] => jobs(w).filter(([, j]) => (j.steps ?? []).some(st => re.test(runs(st)))).map(([id]) => id);
 
 // rw-ver (M5-S1 lead M1), rw-tags, rw-sbom, rw-assets: the release passes its version everywhere and checks before it publishes.

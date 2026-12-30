@@ -143,6 +143,8 @@ jobs:
   # Both images, built natively on both arches, with the release version (R-M5-S2; M5-S1 lead follow-up M1). No push here.
   build-images:
     needs: plan
+    # always(): in a dry run release-please is skipped and a skipped need would skip this job too (GitHub's transitive status).
+    if: always() && needs.plan.result == 'success'
     uses: ./.github/workflows/images.yml
     permissions:
       contents: read
@@ -153,6 +155,7 @@ jobs:
   # use this artifact, so the tarball that is checked is the one that is published.
   pack-mcp:
     needs: plan
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -198,6 +201,7 @@ jobs:
   # The pre-publish gate on every artifact, with the release version; then the release assets and notes.
   prepublish-gate:
     needs: [plan, build-images, pack-mcp]
+    if: always() && needs.plan.result == 'success' && needs.build-images.result == 'success' && needs.pack-mcp.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
