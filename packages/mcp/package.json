@@ -1,6 +1,6 @@
 {
   "name": "notestead-mcp",
-  "version": "0.0.0",
+  "version": "0.1.0-rc.1",
   "mcpName": "io.github.TheScriptingGuy/notestead",
   "description": "Notestead for Joplin (unofficial, not affiliated with Joplin or JOPLIN SAS): an MCP server for notes, to-dos, alarms, notebooks and tags, over stdio against a Joplin Data API",
   "license": "AGPL-3.0-or-later",
